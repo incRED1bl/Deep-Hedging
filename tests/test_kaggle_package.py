@@ -237,6 +237,43 @@ def test_training_preflight_rejects_changed_pin_and_payload(
         load_training_release(mount, pin)
 
 
+@pytest.mark.parametrize(
+    "split,seeds",
+    [
+        ("train", [19_999, 20_000]),
+        ("train", [30_001, 30_002]),
+        ("validation", [29_999, 30_000]),
+        ("validation", [30_049, 30_050]),
+    ],
+)
+def test_training_preflight_rejects_seeds_outside_protocol_ranges(
+    tmp_path: Path, replay_inputs: tuple[Path, dict], split: str, seeds: list[int]
+) -> None:
+    source, args = replay_inputs
+    protocol = json.loads(args["protocol"].read_text())
+    protocol["seed_ranges_inclusive"][split] = [min(seeds), max(seeds)]
+    args["protocol"].write_text(json.dumps(protocol))
+    (source / f"{split}-seeds.json").write_text(json.dumps(list(map(str, seeds))))
+    save_paths(source / f"{split}-paths.npz", seeds)
+    mount, pin = mount_release(tmp_path, replay_inputs)
+    verify_release(mount, pin)
+    with pytest.raises(ValueError, match=rf"{split}: seed outside protocol range"):
+        load_training_release(mount, pin)
+
+
+def test_training_preflight_accepts_inclusive_seed_bounds(
+    tmp_path: Path, replay_inputs: tuple[Path, dict]
+) -> None:
+    source, _ = replay_inputs
+    for split, seeds in (("train", [20_000, 29_999]), ("validation", [30_000, 30_049])):
+        (source / f"{split}-seeds.json").write_text(json.dumps(list(map(str, seeds))))
+        save_paths(source / f"{split}-paths.npz", seeds)
+    mount, pin = mount_release(tmp_path, replay_inputs)
+    release = load_training_release(mount, pin)
+    assert release.train.episode_seed.tolist() == [20_000, 29_999]
+    assert release.validation.episode_seed.tolist() == [30_000, 30_049]
+
+
 def test_training_preflight_rejects_pinned_config_horizon_mismatch(
     tmp_path: Path, replay_inputs: tuple[Path, dict]
 ) -> None:

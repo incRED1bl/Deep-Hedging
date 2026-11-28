@@ -51,9 +51,9 @@ def _batch(paths: ReplayPaths, terms: ReplayConfig, device: torch.device) -> Rep
         )
     ]
     return ReplayBatch(
-        torch.tensor(paths.spot, dtype=torch.float64, device=device),
-        torch.tensor(paths.vol_observed, dtype=torch.float64, device=device),
-        torch.tensor(paths.strike, dtype=torch.float64, device=device),
+        torch.tensor(paths.spot.astype(np.float64, copy=False), device=device),
+        torch.tensor(paths.vol_observed.astype(np.float64, copy=False), device=device),
+        torch.tensor(paths.strike.astype(np.float64, copy=False), device=device),
         torch.tensor(premiums, dtype=torch.float64, device=device),
     )
 

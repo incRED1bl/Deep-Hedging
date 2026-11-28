@@ -18,7 +18,14 @@ from finmath.training.kaggle_train import run_training  # noqa: E402
 
 
 @pytest.fixture
-def pinned_release(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Path, Path]:
+def path_dtype() -> np.dtype:
+    return np.dtype(np.float64)
+
+
+@pytest.fixture
+def pinned_release(
+    tmp_path: Path, request: pytest.FixtureRequest, path_dtype: np.dtype
+) -> tuple[Path, Path]:
     validation_count = getattr(request, "param", 50)
     source = tmp_path / "source"
     source.mkdir()
@@ -47,9 +54,9 @@ def pinned_release(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Path
         np.savez(
             source / f"{split}-paths.npz",
             episode_seed=np.asarray(seeds, dtype=np.uint64),
-            spot=np.asarray(closes, dtype=np.float64),
-            vol_observed=np.full((len(seeds), 21), sigma, dtype=np.float64),
-            strike=np.full(len(seeds), 100, dtype=np.float64),
+            spot=np.asarray(closes, dtype=path_dtype),
+            vol_observed=np.full((len(seeds), 21), sigma, dtype=path_dtype),
+            strike=np.full(len(seeds), 100, dtype=path_dtype),
         )
     protocol = tmp_path / "protocol.json"
     protocol.write_text(
@@ -107,10 +114,18 @@ def test_training_requires_full_validation_split_before_adam(
     assert not output.exists()
 
 
+@pytest.mark.parametrize(
+    "path_dtype",
+    [np.dtype(np.float64), np.dtype(np.float64).newbyteorder("S")],
+    ids=["native", "non-native"],
+)
 def test_trains_and_exports_reproducible_checkpoint_and_validation_pnl(
-    tmp_path: Path, pinned_release: tuple[Path, Path]
+    tmp_path: Path, pinned_release: tuple[Path, Path], path_dtype: np.dtype
 ) -> None:
     mount, pin = pinned_release
+    data = load_training_release(mount, pin)
+    for paths in (data.train, data.validation):
+        assert paths.spot.dtype == paths.vol_observed.dtype == paths.strike.dtype == path_dtype
     settings = {
         "source_commit": "b" * 40,
         "kernel": "owner/fixture",
@@ -145,7 +160,6 @@ def test_trains_and_exports_reproducible_checkpoint_and_validation_pnl(
 
     normalization = json.loads(checkpoint.read_bytes())["normalization"]
     assert normalization["mean"][2] == pytest.approx(0.2)
-    data = load_training_release(mount, pin)
     terms = ReplayConfig(**data.replay_config)
     paths = data.validation
     rate = funding_to_continuous_rate(terms.annual_funding_rate, terms.days_per_year)
