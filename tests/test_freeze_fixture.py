@@ -1,10 +1,14 @@
 # AI assistance: OpenAI ChatGPT, 2026-11-28. Pin tampering and inference regression cases.
 
 import hashlib
+import io
 import json
 import math
 import platform
+import struct
 from itertools import product
+from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
@@ -205,18 +209,52 @@ def test_rejects_incomplete_or_incorrect_reference_actions(bundle, modify, match
         _load_bundle(bundle)
 
 
+def _replay_paths(seeds):
+    """Encode the four tiny replay arrays without requiring the optional release group."""
+    episode_count = len(seeds)
+    sample_count = episode_count * 21
+    arrays = {
+        "episode_seed": ("<u8", "Q", (episode_count,), seeds),
+        "spot": ("<f8", "d", (episode_count, 21), [100.0] * sample_count),
+        "vol_observed": ("<f8", "d", (episode_count, 21), [0.2] * sample_count),
+        "strike": ("<f8", "d", (episode_count,), [100.0] * episode_count),
+    }
+    buffer = io.BytesIO()
+    with ZipFile(buffer, mode="w") as archive:
+        for name, (dtype, format_code, shape, values) in arrays.items():
+            header = repr({"descr": dtype, "fortran_order": False, "shape": shape}).encode()
+            padding = -(10 + len(header) + 1) % 64
+            header += b" " * padding + b"\n"
+            archive.writestr(
+                f"{name}.npy",
+                b"\x93NUMPY\x01\x00"
+                + struct.pack("<H", len(header))
+                + header
+                + struct.pack(f"<{len(values)}{format_code}", *values),
+            )
+    return buffer.getvalue()
+
+
 @pytest.fixture
-def research_bundle(bundle, tmp_path_factory):
+def research_bundle(bundle, tmp_path_factory, request):
     directory, manifest = bundle
     release = tmp_path_factory.mktemp("release")
+    generation_mode = getattr(request, "param", "exogenous_pretrain")
     validation_seeds = list(reversed(range(30000, 30050)))
+    config_fixture = (
+        Path(__file__).resolve().parents[1]
+        / "crates/market-sim/tests/fixtures/simulation-config.json"
+    )
     payloads = {
         "calibration.json": b"{}",
-        "simulation-config.json": b"{}",
+        "simulation-config.json": config_fixture.read_bytes(),
         "train-seeds.json": b'["20000","20001"]',
         "validation-seeds.json": json.dumps(list(map(str, validation_seeds))).encode(),
         "DATA_CARD.md": b"Synthetic provenance fixture",
     }
+    if generation_mode == "exogenous_pretrain":
+        payloads["train-paths.npz"] = _replay_paths([20000, 20001])
+        payloads["validation-paths.npz"] = _replay_paths(validation_seeds)
     for name, payload in payloads.items():
         (release / name).write_bytes(payload)
     release_manifest = _write_json(
@@ -228,7 +266,7 @@ def research_bundle(bundle, tmp_path_factory):
             "raw_market_data_included": False,
             "release_id": "synthetic-test",
             "generator_commit": "b" * 40,
-            "generation_mode": "interactive_seeded",
+            "generation_mode": generation_mode,
             "calibration_file": "calibration.json",
             "simulation_config_file": "simulation-config.json",
             "splits": {
@@ -300,7 +338,12 @@ def research_bundle(bundle, tmp_path_factory):
             ]
             payload["band_candidates_by_fee_bps"] = {
                 fee: [
-                    {"width": width, "status": "eligible", "decision": "selected"}
+                    {
+                        "width": width,
+                        "status": "eligible",
+                        "risk": 0.001,
+                        "decision": "selected",
+                    }
                     if width == selected
                     else {"width": width, "status": "failed"}
                     for width in (0.0, 0.01, 0.025, 0.05, 0.10, 0.20)
@@ -351,6 +394,72 @@ def test_loads_research_contract_with_mock_provenance(research_bundle):
     model = _load_research(research_bundle)
     [fraction] = model.target_fractions([[0.1, 10 / 252, 0.2, 0.3, 1, 0.004]])
     assert 0 < fraction < 1
+
+
+@pytest.mark.parametrize("research_bundle", ["interactive_seeded"], indirect=True)
+def test_research_requires_exogenous_replay_paths(research_bundle):
+    with pytest.raises(ValueError, match="requires an exogenous_pretrain release"):
+        _load_research(research_bundle)
+
+
+@pytest.mark.parametrize(
+    ("candidate", "risk", "reason"),
+    [
+        ((64, 0.001, 100), -0.099, "complete #16 model audit"),
+        ((32, 0.0003, 10), 0.001 + 5e-9, "complete #16 model audit"),
+        ((64, 0.001, 100), math.nan, "must declare finite risk"),
+    ],
+)
+def test_research_rechecks_model_winner(research_bundle, candidate, risk, reason):
+    directory, manifest, _ = research_bundle
+    path = directory / "selection.json"
+    selection = json.loads(path.read_bytes())
+    for row in selection["model_candidates"]:
+        if (row["width"], row["learning_rate"], row["epoch"]) == candidate:
+            row.update(status="eligible", risk=risk, decision="higher risk")
+    manifest["files"][path.name] = _write_json(path, selection)
+    with pytest.raises(ValueError, match=reason):
+        _load_research(research_bundle)
+
+
+@pytest.mark.parametrize(("width", "risk"), [(0.20, -0.099), (0.01, 0.001 + 5e-9)])
+def test_research_rechecks_band_winner_for_each_fee(research_bundle, width, risk):
+    directory, manifest, _ = research_bundle
+    path = directory / "selection.json"
+    selection = json.loads(path.read_bytes())
+    for row in selection["band_candidates_by_fee_bps"]["20"]:
+        if row["width"] == width:
+            row.update(status="eligible", risk=risk, decision="higher risk")
+    manifest["files"][path.name] = _write_json(path, selection)
+    with pytest.raises(ValueError, match="selected band at 20 bps"):
+        _load_research(research_bundle)
+
+
+def test_research_breaks_ties_against_global_minimum_independent_of_row_order(
+    research_bundle,
+):
+    directory, manifest, _ = research_bundle
+    path = directory / "selection.json"
+    selection = json.loads(path.read_bytes())
+    model_risks = {
+        (32, 0.0003, 5): 0.001 + 5e-9,
+        (32, 0.0003, 20): 0.001 - 5e-9,
+        (32, 0.001, 5): 0.001 - 5e-9,
+        (64, 0.0003, 5): 0.001 - 8e-9,
+    }
+    for row in selection["model_candidates"]:
+        key = (row["width"], row["learning_rate"], row["epoch"])
+        if key in model_risks:
+            row.update(status="eligible", risk=model_risks[key])
+    selection["model_candidates"].reverse()
+    band_risks = {0.01: 0.001 + 5e-9, 0.05: 0.001 - 8e-9}
+    for rows in selection["band_candidates_by_fee_bps"].values():
+        for row in rows:
+            if row["width"] in band_risks:
+                row.update(status="eligible", risk=band_risks[row["width"]])
+        rows.reverse()
+    manifest["files"][path.name] = _write_json(path, selection)
+    _load_research(research_bundle)
 
 
 def test_research_requires_own_profile(bundle):

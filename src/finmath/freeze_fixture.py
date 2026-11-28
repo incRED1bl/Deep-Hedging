@@ -8,6 +8,7 @@ import json
 import math
 import re
 from itertools import product
+from operator import itemgetter
 from pathlib import Path
 
 from finmath.data_release import read_seeds, verify_release
@@ -20,6 +21,7 @@ VALIDATION_SEEDS = tuple(range(30_000, 30_050))
 CHECKPOINT_GRID = set(product((32, 64), (0.0003, 0.001), range(5, 101, 5)))
 CRITERION = "mean-of-five-per-cost-entropic-risks"
 ACTION_TOLERANCE = 1e-10
+RISK_TIE_TOLERANCE = 1e-8
 SHA256 = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 KAGGLE_SLUG = re.compile(r"[A-Za-z0-9_-]+/[a-z0-9-]+")
@@ -201,7 +203,9 @@ def _verify_provenance(
     ):
         raise ValueError("Kaggle, source or runtime provenance differs from the training run")
     verify_release(release, directory / "dataset-pin.json")
-    _read_pinned(release / "manifest.json", pin["manifest_sha256"])
+    release_manifest = json.loads(_read_pinned(release / "manifest.json", pin["manifest_sha256"]))
+    if release_manifest["generation_mode"] != "exogenous_pretrain":
+        raise ValueError("research freeze requires an exogenous_pretrain release with replay paths")
     _read_pinned(release / "calibration.json", manifest["calibration_sha256"])
     for split in ("train", "validation"):
         seeds = read_seeds(release / f"{split}-seeds.json")
@@ -211,6 +215,17 @@ def _verify_provenance(
             raise ValueError("train seeds are outside the protocol scope")
         if split == "validation" and selection["validation_seeds"] != sorted(seeds):
             raise ValueError("selection validation seeds differ from the pinned dataset")
+
+
+def _selection_winner(ordered_rows: list[dict]) -> dict | None:
+    eligible = [row for row in ordered_rows if row["status"] == "eligible"]
+    if not eligible:
+        return None
+    if any(not _finite_number(row.get("risk")) for row in eligible):
+        raise ValueError("eligible selection candidates must declare finite risk")
+    minimum = min(row["risk"] for row in eligible)
+    # §7.2 applies the tolerance to the global minimum before breaking ties.
+    return next(row for row in eligible if row["risk"] - minimum <= RISK_TIE_TOLERANCE)
 
 
 def _verify_selection_scope(selection: dict, run: dict) -> None:
@@ -226,14 +241,15 @@ def _verify_selection_scope(selection: dict, run: dict) -> None:
         raise ValueError("selection does not cover the protocol validation scope")
 
     models = selection["model_candidates"]
-    model_grid = {(row["width"], row["learning_rate"], row["epoch"]) for row in models}
+    model_key = itemgetter("width", "learning_rate", "epoch")
+    model_grid = {model_key(row) for row in models}
     model_winners = [row for row in models if row.get("decision") == "selected"]
     if (
         len(models) != len(CHECKPOINT_GRID)
         or model_grid != CHECKPOINT_GRID
         or any(row["status"] not in {"eligible", "failed"} for row in models)
         or len(model_winners) != 1
-        or model_winners[0]["status"] != "eligible"
+        or model_winners[0] is not _selection_winner(sorted(models, key=model_key))
         or any(model_winners[0][key] != value for key, value in selected.items())
     ):
         raise ValueError("selected checkpoint does not match the complete #16 model audit")
@@ -249,7 +265,7 @@ def _verify_selection_scope(selection: dict, run: dict) -> None:
             or {row["width"] for row in rows} != set(BAND_WIDTHS)
             or any(row["status"] not in {"eligible", "failed"} for row in rows)
             or len(winners) != 1
-            or winners[0]["status"] != "eligible"
+            or winners[0] is not _selection_winner(sorted(rows, key=itemgetter("width")))
             or winners[0]["width"] != selected_bands[fee]
         ):
             raise ValueError(f"selected band at {fee} bps does not match the complete #16 audit")
