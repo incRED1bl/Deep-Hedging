@@ -11,6 +11,9 @@ from typing import TypedDict
 
 from finmath.data_release import ReplayPaths, _verify_release
 
+# Protocol v1 bounds are trusted here independently of the packager's --protocol.
+_REPLAY_SEED_RANGES = {"train": (20_000, 29_999), "validation": (30_000, 30_049)}
+
 
 class ReplayConfigFields(TypedDict):
     commission: float
@@ -50,6 +53,10 @@ def _rate(field: str, value: object) -> float:
 def load_training_release(directory: Path, pin: Path) -> TrainingRelease:
     """Verify before exposing arrays, then map the Rust v1 config to replay units."""
     paths = _verify_release(directory, pin, load_replay=True)
+    for split, (lower, upper) in _REPLAY_SEED_RANGES.items():
+        seeds = paths[split].episode_seed
+        if ((seeds < lower) | (seeds > upper)).any():
+            raise ValueError(f"{split}: seed outside protocol range [{lower}, {upper}]")
     train, validation = paths["train"], paths["validation"]
     config = json.loads((directory / "simulation-config.json").read_text(encoding="utf-8"))
     _integer("schema_version", config["schema_version"], 1, 1)
