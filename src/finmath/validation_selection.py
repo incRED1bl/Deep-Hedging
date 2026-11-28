@@ -1,0 +1,173 @@
+"""Выбор на replay-фикстуре по §7.2 черновика исследовательского протокола.
+
+AI assistance: OpenAI ChatGPT, 2026-11-28. Правила сверены с §7.2, формулы
+и диагностика проверяются синтетическими тестами.
+"""
+
+from collections.abc import Mapping, Set
+from dataclasses import dataclass, field
+from itertools import product
+from math import exp, fsum, isfinite, log
+
+FEES_BPS = (0, 5, 10, 20, 40)
+BAND_WIDTHS = (0.0, 0.01, 0.025, 0.05, 0.10, 0.20)
+TRAINING_SEED = 40000
+RISK_AVERSION = 50
+TIE_TOLERANCE = 1e-8
+
+type Checkpoint = tuple[int, float, int]  # ширина, learning rate, эпоха
+type Episode = tuple[int, str]  # market seed, ID эпизода в этом seed
+
+CHECKPOINTS = tuple(product((32, 64), (0.0003, 0.001), range(5, 101, 5)))
+
+
+@dataclass(frozen=True)
+class ReplayResult:
+    """Нормированный net P&L полного эпизода или зарегистрированная причина сбоя."""
+
+    pnl_by_fee_bps: Mapping[int, Mapping[Episode, float]] = field(default_factory=dict)
+    failure: str | None = None
+    checkpoint_sha256: str | None = None
+
+
+def _evaluate(
+    result: ReplayResult | None,
+    fees: tuple[int, ...],
+    episodes: Set[Episode],
+) -> dict:
+    if result is None:
+        return {"status": "unreported", "reason": "candidate result missing"}
+    if result.failure:
+        return {"status": "failed", "reason": result.failure}
+    missing_fees = sorted(set(fees) - result.pnl_by_fee_bps.keys())
+    unexpected_fees = sorted(result.pnl_by_fee_bps.keys() - set(fees))
+    if missing_fees or unexpected_fees:
+        return {
+            "status": "failed",
+            "reason": "commission grid mismatch",
+            "missing_fee_bps": missing_fees,
+            "unexpected_fee_bps": unexpected_fees,
+        }
+
+    risk_by_fee = {}
+    errors_by_fee = {}
+    for fee in fees:
+        pnl = result.pnl_by_fee_bps[fee]
+        missing = sorted(episodes - pnl.keys())
+        unexpected = sorted(pnl.keys() - episodes)
+        nonfinite = sorted(episode for episode, value in pnl.items() if not isfinite(value))
+        if missing or unexpected or nonfinite:
+            errors_by_fee[str(fee)] = {
+                "missing_episodes": missing,
+                "unexpected_episodes": unexpected,
+                "nonfinite_episodes": nonfinite,
+            }
+            continue
+
+        # Logsumexp со сдвигом в единицах P&L, до умножения на lambda.
+        worst = min(pnl.values())
+        scaled = fsum(exp(-RISK_AVERSION * (value - worst)) for value in pnl.values())
+        risk_by_fee[str(fee)] = -worst + log(scaled / len(pnl)) / RISK_AVERSION
+
+    if errors_by_fee:
+        return {
+            "status": "failed",
+            "reason": "incomplete or nonfinite paired episodes",
+            "errors_by_fee_bps": errors_by_fee,
+        }
+    return {
+        "status": "eligible",
+        "risk": fsum(value / len(fees) for value in risk_by_fee.values()),
+        "risk_by_fee_bps": risk_by_fee,
+    }
+
+
+def _select(rows: list[dict]) -> dict | None:
+    eligible = [row for row in rows if row["status"] == "eligible"]
+    if not eligible:
+        return None
+    minimum = min(row["risk"] for row in eligible)
+    # Порядок строк фиксирует приоритеты tie-break. Сравниваем с глобальным минимумом.
+    winner = next(row for row in eligible if row["risk"] - minimum <= TIE_TOLERANCE)
+    for row in eligible:
+        if row is winner:
+            row["decision"] = "selected"
+        elif row["risk"] - minimum <= TIE_TOLERANCE:
+            row["decision"] = "lost tie-break"
+        else:
+            row["decision"] = "higher risk"
+    return winner
+
+
+def select_fixture(
+    *,
+    episodes: Set[Episode],
+    checkpoints: Mapping[Checkpoint, ReplayResult],
+    bands: Mapping[tuple[int, float], ReplayResult],
+) -> dict:
+    """Возвращает JSON-совместимый аудит всех запланированных вариантов."""
+
+    if not episodes or any(not 1000 <= seed <= 1999 for seed, _ in episodes):
+        raise ValueError("expected nonempty fixture episodes with seeds 1000–1999")
+    unexpected_checkpoints = checkpoints.keys() - set(CHECKPOINTS)
+    unexpected_bands = bands.keys() - set(product(FEES_BPS, BAND_WIDTHS))
+    if unexpected_checkpoints or unexpected_bands:
+        raise ValueError("candidate outside preregistered search grid")
+
+    model_rows = []
+    for width, rate, epoch in CHECKPOINTS:
+        result = checkpoints.get((width, rate, epoch))
+        model_rows.append(
+            {
+                "width": width,
+                "learning_rate": rate,
+                "epoch": epoch,
+                "training_seed": TRAINING_SEED,
+                "checkpoint_sha256": result.checkpoint_sha256 if result else None,
+                **_evaluate(result, FEES_BPS, episodes),
+            }
+        )
+    model = _select(model_rows)
+    model_fields = (
+        "width",
+        "learning_rate",
+        "epoch",
+        "training_seed",
+        "checkpoint_sha256",
+        "risk",
+    )
+
+    band_rows = {}
+    band_width_by_fee_bps = {}
+    for fee in FEES_BPS:
+        rows = [
+            {"width": width, **_evaluate(bands.get((fee, width)), (fee,), episodes)}
+            for width in BAND_WIDTHS
+        ]
+        band_rows[str(fee)] = rows
+        winner = _select(rows)
+        if winner is not None:
+            band_width_by_fee_bps[str(fee)] = winner["width"]
+
+    blockers = []
+    if model is None:
+        blockers.append("no eligible MLP checkpoint")
+    if len(band_width_by_fee_bps) != len(FEES_BPS):
+        blockers.append("no eligible band width for at least one fee")
+    if any(
+        row["status"] == "unreported" for rows in (model_rows, *band_rows.values()) for row in rows
+    ):
+        blockers.append("unreported candidates")
+    return {
+        "schema_version": 1,
+        "split": "fixture",
+        "status": "blocked" if blockers else "selected",
+        "criterion": "mean-of-five-per-cost-entropic-risks",
+        "episode_count": len(episodes),
+        "fixture_seeds": sorted({seed for seed, _ in episodes}),
+        "blockers": blockers,
+        "model": {key: model[key] for key in model_fields} if model is not None else None,
+        "band_width_by_fee_bps": band_width_by_fee_bps,
+        "model_candidates": model_rows,
+        "band_candidates_by_fee_bps": band_rows,
+    }
