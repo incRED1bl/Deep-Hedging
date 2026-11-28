@@ -1,0 +1,129 @@
+"""Check causal replay, financial reconciliation and grouped-risk arithmetic.
+
+AI assistance: ChatGPT. Expected amounts come from hand calculation and #5.
+"""
+
+from math import cosh, log
+
+import pytest
+
+from finmath.finance import Fill, HedgeAccount, Instrument, ShortCall
+from finmath.training.replay import (
+    COMMISSION_GRID,
+    FEATURE_NAMES,
+    RISK_AVERSION,
+    ReplayConfig,
+    ReplayEpisode,
+    entropic_risk,
+    replay_booked_episode,
+    replay_episode,
+)
+
+
+def test_observation_uses_previous_close_and_actual_position_after_partial_fill():
+    rows = []
+
+    def policy(row):
+        rows.append(row)
+        return 2.0 if len(rows) == 1 else -1.0
+
+    episode = ReplayEpisode((100.0, 110.0, 90.0), (0.19, 0.21, 9.0), 100.0, 3.0)
+    config = ReplayConfig(commission=0.001, size_shares=2, max_position_shares=1.25)
+    result = replay_episode(episode, config, policy, fill_fractions=(0.5, 0.0))
+
+    assert len(FEATURE_NAMES) == 6
+    assert rows[0] == pytest.approx((0.0, 2 / 252, 0.19, 0.0, 1.0, 0.001))
+    assert rows[1] == pytest.approx((log(1.1), 1 / 252, 0.21, 0.25, 1.0, 0.001))
+    assert result.steps[0].target_shares == 1.25
+    assert result.steps[0].filled_shares == 0.5
+    assert result.steps[0].fee == pytest.approx(0.055)
+    assert result.steps[1].filled_shares == 0
+    assert result.steps[1].fee == 0
+    assert result.payoff == 0
+    assert result.terminal_stock_value == 45.0
+    assert result.pnl == pytest.approx(-4.055)
+    assert result.normalized_pnl == pytest.approx(-4.055 / 200)
+
+
+@pytest.mark.parametrize("commission", COMMISSION_GRID)
+@pytest.mark.parametrize("terminal_ticks", [9000, 10000, 11000])
+def test_replay_matches_financial_oracle_for_partial_buy_sell_funding_and_payoff(
+    commission, terminal_ticks
+):
+    instrument = Instrument(8, 1_000_000, 10_000)
+    cash_scale = 10**instrument.cash_decimal_places
+    rate = 0.252
+    config = ReplayConfig(
+        commission=commission, size_shares=2, annual_funding_rate=rate, max_order_shares=2.0
+    )
+    episode = ReplayEpisode((100.0, 100.0, terminal_ticks / 100), (0.2, 0.2, 0.2), 100.0, 2.50)
+
+    def policy(row):
+        return 1.0 if row[1] > 1 / 252 else 0.25
+
+    # Prescribe independent actual fills: buy one share out of a two-share
+    # order, then sell half a share. Count one commission per actual fill.
+    oracle = HedgeAccount(instrument, 0).issue(ShortCall(2, 10_000, 250_000_000, 0, 2))
+    options = {"commission": commission, "annual_funding_rate": rate}
+    oracle = oracle.advance_day(10_000, (Fill(100, 10_000),), **options)
+    first_day_cash = oracle.cash_units
+    oracle = oracle.advance_day(terminal_ticks, (Fill(-50, terminal_ticks),), **options)
+    oracle_pnl = oracle.pnl(0, terminal_ticks)
+
+    book, book_pnl = replay_booked_episode(
+        episode, config, policy, instrument, fill_fractions=(0.5, 1.0)
+    )
+    result = replay_episode(episode, config, policy, fill_fractions=(0.5, 1.0))
+
+    assert book == oracle
+    assert book_pnl == oracle_pnl
+    assert result.steps[0].cash * cash_scale == pytest.approx(first_day_cash)
+    assert result.steps[0].funding == pytest.approx(0.005)
+    assert result.steps[1].funding < 0  # Negative cash remains outstanding.
+    assert result.steps[1].cash * cash_scale == pytest.approx(oracle.cash_units)
+    assert result.payoff == max(0, terminal_ticks - 10_000) * 2 / 100
+    assert result.pnl * cash_scale == pytest.approx(oracle_pnl)
+    assert result.normalized_pnl == pytest.approx(oracle_pnl / (200 * cash_scale))
+
+
+def test_booked_replay_keeps_small_fees_and_does_not_cross_sub_lot_target():
+    instrument = Instrument(8, 1_000_000, 10_000)
+    episode = ReplayEpisode((100.0, 100.0, 100.0), (0.2,) * 3, 100.0, 0.0)
+    config = ReplayConfig(commission=0.0005)
+    account, pnl = replay_booked_episode(episode, config, lambda _: 0.019, instrument)
+
+    # 0.019 share target permits a single 0.01-share buy. No further trades.
+    # One-way 5 bps on the $1.00 fill = $0.0005 = 50_000 cash units.
+    assert account.net_lots == 1
+    assert pnl == -50_000
+
+
+def test_replay_validates_paths_controls_and_target_values():
+    with pytest.raises(ValueError, match="volatility per close"):
+        ReplayEpisode((100.0, 110.0), (0.2,), 100.0, 0.0)
+    with pytest.raises(ValueError, match="positive"):
+        ReplayEpisode((100.0, 0.0), (0.2, 0.2), 100.0, 0.0)
+    with pytest.raises(ValueError, match="multiplier"):
+        ReplayConfig(commission=0, annual_funding_rate=-252)
+    valid = ReplayEpisode((100.0, 110.0), (0.2, 0.2), 100.0, 0.0)
+    config = ReplayConfig(commission=0)
+    with pytest.raises(ValueError, match="fill fraction"):
+        replay_episode(valid, config, lambda _: 0.5, fill_fractions=(1.1,))
+    with pytest.raises(ValueError, match="finite"):
+        replay_episode(valid, config, lambda _: float("nan"))
+
+
+def test_entropic_risk_weights_groups_equally_and_uses_all_episodes():
+    pnl = dict.fromkeys(COMMISSION_GRID, [0.0])
+    pnl[0.0] = [-0.1, 0.1]
+    pnl[0.004] = [-0.2] * 100
+    expected = (log(cosh(0.1 * RISK_AVERSION)) / RISK_AVERSION + 0.2) / 5
+    assert entropic_risk(pnl) == pytest.approx(expected)
+    assert entropic_risk(dict.fromkeys(COMMISSION_GRID, [-1000.0, 1000.0])) == pytest.approx(
+        1000.0 - log(2) / RISK_AVERSION
+    )
+    with pytest.raises(ValueError, match="five commission groups"):
+        entropic_risk({0.0: [0.0]})
+    for invalid in ([], [float("inf")]):
+        with pytest.raises(ValueError, match="finite normalized P&L"):
+            entropic_risk(dict.fromkeys(COMMISSION_GRID, invalid))
