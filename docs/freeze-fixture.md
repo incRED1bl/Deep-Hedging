@@ -9,7 +9,9 @@
 Команда запускается после подключения загрузчика checkpoint из #12.
 
 ```bash
-uv run --no-sync python -m finmath.freeze_fixture /path/to/bundle "$MANIFEST_SHA256"
+WORKSPACE=$(mktemp -d)
+MANIFEST_SHA256=$(uv run --no-sync python examples/build_freeze_fixture.py "$WORKSPACE/bundle")
+uv run --no-sync python -m finmath.freeze_fixture "$WORKSPACE/bundle" "$MANIFEST_SHA256" --fixture
 ```
 
 `MANIFEST_SHA256` хранится отдельно от проверяемого каталога и передаётся
@@ -52,36 +54,49 @@ inference после повторной загрузки тех же байто�
 при подмене весов, нормализации или сведений о выборе модели, неполной
 сетке комиссий и несовпадении действий.
 
-## Что нужно для исследовательской фиксации
+## Исследовательский комплект v1
 
-Предлагаемый профиль исследовательского manifest использует отдельное
-назначение `purpose=research_freeze`. Поля provenance для согласования с
-#16/#21 приведены ниже. Синтетический загрузчик отклоняет этот профиль.
+После #16 команда передаёт внешне закреплённый хеш manifest, каталог
+комплекта и доступ к проверенному локальному train/validation release #21.
+Доступ к final-test для этой команды не нужен.
 
-| Поле | Что фиксируется |
+```bash
+uv run --no-sync python -m finmath.freeze_fixture /path/to/bundle "$MANIFEST_SHA256" \
+  --release /path/to/train-validation-release
+```
+
+Для использования из Python служит `load_frozen(directory, manifest_sha256,
+release)`. Функция возвращает объект inference #12 после всех проверок.
+В исследовательском manifest `purpose=research_freeze`. Базовые поля
+остаются теми же. В `source_commit` указывается commit рыночного кода, на
+котором проверяли экспорт, и который должен использоваться при оценке.
+Добавляются поля и файлы:
+
+| Поле или файл | Что фиксируется |
 | --- | --- |
-| `kaggle.dataset_pin` | Значения `dataset`, `dataset_version`, `release_id`, `manifest_sha256`, `generator_commit` из pin #21 |
-| `kaggle.kernel`, `kaggle.kernel_version` | `owner/slug` и номер фактически выполненной версии kernel |
-| `calibration_sha256` | SHA256 файла `calibration.json` из проверенного dataset |
-| `source_commit`, `run.json` | Commit кода и фактический runtime обучения. Runtime проверки действий указывается отдельно, если он отличается. |
-| `selection.json`, `files` | Отчёт #16 с `split=validation` и SHA256 всех файлов, включая материалы интерактивной валидации |
+| `manifest.kaggle` | `kernel` = `owner/slug`, `kernel_version` = положительный номер выполненной версии |
+| `manifest.calibration_sha256` | SHA256 файла `calibration.json` из release #21 |
+| `dataset-pin.json` | Внешний pin #21 с `dataset`, `dataset_version`, `release_id`, `manifest_sha256`, `generator_commit` |
+| `run.json` | `purpose=train_validation`, commit обучающего кода в `source_commit`, та же запись `kaggle`, `dataset_manifest_sha256`, точные `train_seeds` и `validation_seeds` в порядке release, фактические `runtime.python`, `runtime.pytorch`, `runtime.cuda` (null для CPU без CUDA) и `runtime.device`. `checkpoint_epoch` указывает эпоху сохранённого checkpoint, `config.epochs` задаёт верхнюю границу запуска. Seeds записываются каноническими десятичными строками. |
+| `selection.json` | Отчёт #16 с `split=validation`, точными `validation_seeds` в порядке #16, выбранным checkpoint, band widths и полным аудитом сетки по §7.2 |
+| `interactive-validation.json` | `schema_version=1`, `split=validation`, `status=passed`, `source_commit` рыночного кода, `checkpoint_sha256`, список `scenario_ids`, список имён `figures` и описание `limitations` переноса replay в рынок |
+| `actions.json` | Контрольные действия на validation. `split=validation`, у каждой записи есть `scenario_id` из проверенных рыночных сценариев. |
+| Графики | Файлы SVG/PNG с позициями и сделками. Имена из `figures` и SHA256 включаются в `manifest.files`. |
 
-Для комплекта после #16 требуются проверенные подтверждения:
+Команда проверяет состав и SHA256 комплекта, release по pin #21,
+калибровку и согласованность seed-списков с обучением и отбором.
+Интерактивная проверка публикует `status=passed` после сверки действий
+рыночного адаптера, fills и ограничений стратегии. Загрузчик сверяет
+checkpoint и commit с этим свидетельством, а контрольные действия
+повторяет независимо от отчёта. Сверка истории публикации Kaggle и
+само предметное review остаются у команды, получающей внешний pin.
 
-- Точный pin входного train/validation release #21 по контракту
-  [данных и Kaggle](data-and-kaggle.md), включая owner/slug, версию dataset,
-  внешний SHA256 manifest и SHA256 калибровки.
-- Kaggle kernel owner/slug и номер выполненной версии, commit
-  обучающего и inference-кода, фактические версии Python, PyTorch, CUDA и
-  вычислительное устройство.
-- Хеши выбранных весов и train-only нормализации, отчёт выбора с
-  checkpoint, выбранными band widths, кандидатами и правилом tie-break.
-- Зафиксированные сценарии интерактивной validation, графики позиций и
-  сделок, сведения о пределах переноса из price-taking replay и
-  сравнение действий export с действиями рыночного адаптера.
-- Внешний SHA256 окончательного комплекта и подтверждение команды о
-  границе доступа к final-test. После принятия freeze evaluation использует
-  зафиксированные веса без обновления по итоговым запускам.
+Тренировочный fixture и исследовательский комплект используют разные
+назначения manifest и признаки происхождения. Режим `--release`
+проверен локально на фиктивных metadata и синтетических весах.
+Исследовательское freeze выполняется после приёмки #16 и проверки
+фактических версий release и kernel. После freeze оценка использует
+фиксированные веса без обновления по результатам final-test.
 
 Документ и программа проверки подготовлены с помощью ChatGPT и сверены
-с draft протокола и заявленными контрактами #12/#16.
+с draft протокола и заявленными контрактами #12/#16/#21.
