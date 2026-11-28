@@ -157,3 +157,6 @@ uv run --locked --group tracking wandb sync \
 ```
 
 [Документация W&B CLI](https://github.com/wandb/wandb/blob/v0.31.2/wandb/cli/cli.py).
+
+После синхронизации кандидатов используйте [инструкцию по Workspace W&B](wandb-workspace.md)
+для локального предпросмотра панелей и сохранения отдельного view.

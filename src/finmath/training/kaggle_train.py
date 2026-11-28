@@ -3,6 +3,7 @@
 # AI assistance: OpenAI Codex. Checked against protocol §7.2 and scalar replay.
 
 import argparse
+import json
 import math
 import os
 import platform
@@ -111,6 +112,7 @@ def run_training(
         raise ValueError("train seeds must be in [20000, 29999]")
     if set(map(int, data.validation.episode_seed)) != VALIDATION_SEEDS:
         raise ValueError("validation must contain all 50 seeds in [30000, 30049]")
+    dataset_pin = json.loads(pin.read_bytes()) if tracking else {}
     if device != "cpu":
         os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
         cuda_available = torch.cuda.is_available()
@@ -173,6 +175,13 @@ def run_training(
     with offline_tracking(
         output,
         enabled=tracking,
+        width=width,
+        dataset=dataset_pin.get("dataset"),
+        release_id=dataset_pin.get("release_id"),
+        release_version=dataset_pin.get("dataset_version"),
+        dataset_manifest_sha256=metadata["dataset_manifest_sha256"],
+        source_commit=source_commit,
+        staged_run_id=run_id,
         seed=SEED,
         epochs=epochs,
         learning_rate=learning_rate,

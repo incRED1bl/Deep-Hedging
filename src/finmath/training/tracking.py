@@ -5,14 +5,20 @@
 
 from __future__ import annotations
 
+import math
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, MutableMapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Protocol
+from uuid import uuid4
+
+TRAINING_PROTOCOL = "1.0-draft §7.2"
 
 
 class _Run(Protocol):
+    summary: MutableMapping[str, int | str]
+
     def log(self, data: dict[str, int | float | str]) -> None: ...
 
 
@@ -32,7 +38,12 @@ class OfflineTracker:
     ) -> None:
         if self._run is None:
             return
-        metrics: dict[str, int | float | str] = {"epoch": epoch, "train/loss": train_loss}
+        metrics: dict[str, int | float | str] = {
+            "epoch": epoch,
+            "train/loss": train_loss,
+            "validation/mean_risk": math.fsum(validation_risk_by_fee_bps.values())
+            / len(validation_risk_by_fee_bps),
+        }
         for fee, risk in sorted(validation_risk_by_fee_bps.items()):
             metrics[f"validation/risk_{fee}bps"] = risk
         self._run.log(metrics)
@@ -42,7 +53,7 @@ class OfflineTracker:
             return
         if re.fullmatch(r"[a-f0-9]{64}", sha256) is None:
             raise ValueError("checkpoint SHA-256 must be 64 lowercase hexadecimal digits")
-        self._run.log({"epoch": epoch, "checkpoint/sha256": sha256})
+        self._run.summary.update({"checkpoint/epoch": epoch, "checkpoint/sha256": sha256})
 
 
 @contextmanager
@@ -54,6 +65,13 @@ def offline_tracking(
     epochs: int,
     learning_rate: float,
     fee_bps: Sequence[int],
+    width: int,
+    release_id: str,
+    dataset_manifest_sha256: str,
+    source_commit: str,
+    release_version: int | None = None,
+    dataset: str | None = None,
+    staged_run_id: str | None = None,
 ) -> Iterator[OfflineTracker]:
     """Open an offline-only run under an existing training output directory."""
     if not enabled:
@@ -67,7 +85,11 @@ def offline_tracking(
             raise
         raise RuntimeError("offline W&B tracking requires the 'tracking' dependency group") from exc
 
+    release_label = f"{release_id} v{release_version}" if release_version else release_id
     with wandb.init(
+        id=uuid4().hex,
+        name=f"MLP {width}×{width} · LR {learning_rate:g}",
+        group=f"Train {release_label} · seed {seed}",
         project="finmath-abm",
         job_type="hedging-training",
         mode="offline",
@@ -79,6 +101,15 @@ def offline_tracking(
             "optimizer": "Adam",
             "learning_rate": learning_rate,
             "fee_bps": list(fee_bps),
+            "width": width,
+            "layers": 2,
+            "protocol": TRAINING_PROTOCOL,
+            "dataset": dataset,
+            "release_id": release_id,
+            "release_version": release_version,
+            "dataset_manifest_sha256": dataset_manifest_sha256,
+            "source_commit": source_commit,
+            "staged_run_id": staged_run_id,
         },
         settings=wandb.Settings(
             console="off",
