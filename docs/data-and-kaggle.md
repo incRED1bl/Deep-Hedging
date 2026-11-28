@@ -2,8 +2,8 @@
 
 **Лев готовит и публикует private synthetic dataset в своём Kaggle-аккаунте,
 даёт Тиму доступ на чтение; Тим обучает модель в своём private kernel.**
-Датасеты и kernel ещё не созданы. В `kaggle/templates/` нужно заменить все
-`REPLACE_WITH_...` и `null` перед использованием.
+Для публикации dataset заполните применяемые шаблоны из `kaggle/templates/`.
+Метаданные kernel генерирует команда подготовки из [инструкции запуска](kaggle-training-workflow.md).
 
 ## Ответственность и разделение данных
 
@@ -201,11 +201,10 @@ pin, точного состава каталога, размеров, хеше�
 
 ## Тим: private training kernel
 
-`kaggle/templates/kernel-metadata.json.example` задаёт private Python script
-с GPU, без доступа в интернет и только с training dataset. Тим копирует его
-как `kaggle/local-kernel/kernel-metadata.json`: в `id` указывает **свой**
-username, в `dataset_sources` — **username Льва** и release slug. Также нужен
-реальный `train.py`; обучающий код в этот foundation не входит.
+Для подготовки кода, отправки private kernel и скачивания результатов
+конкретной версии используйте [инструкцию запуска обучения](kaggle-training-workflow.md).
+В ней есть локальный smoke на синтетическом fixture и отдельные шаги
+для запуска на замороженном релизе #21.
 
 Kaggle позволяет подключать в notebook datasets, к которым пользователь имеет
 доступ: [Adding Data Sources](https://www.kaggle.com/docs/notebooks).
@@ -218,9 +217,9 @@ dataset owner/version в pin, сохраняя прежние hashes payload. Cr
 при этом тоже не передаются.
 
 Официальная схема `dataset_sources` документирует `owner/slug`, без фиксации
-версии в этом поле. Поэтому template не обещает автоматический version pin:
-используем отдельный замороженный release slug, а в `train.py` фиксируем
-ожидаемый SHA256 manifest из внешнего `artifact-pin.json` и проверяем его
+версии в этом поле. Используем отдельный замороженный release slug,
+а подготовленный `train.py` фиксирует
+ожидаемый SHA256 manifest из внешнего `artifact-pin.json` и проверяет его
 **до первого шага оптимизатора**. Иной подключённый release должен привести
 к ошибке. [Схема kernel metadata](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels_metadata.md).
 
@@ -273,40 +272,6 @@ episode = ReplayEpisode(spot, sigma, strike, premium)
 Локальный smoke с синтетическим пакетом проверяет загрузку и параметры
 replay. Доступ к private dataset и точную версию проверяем после публикации.
 
-### Публикация кода kernel
-
-Подготовленный код можно сохранить на Kaggle без выполнения:
-
-```bash
-uv run --group kaggle kaggle kernels push -p kaggle/local-kernel --no-run
-```
-
-`kernels push` **без** `--no-run` запускает kernel. На этапе настройки
-репозитория этого не делаем. После отдельно выбранного запуска сохраняем
-реальный номер версии kernel, и результаты получаем именно из него:
-
-```bash
-FINMATH_KERNEL="REPLACE_WITH_TIM_KAGGLE_USERNAME/REPLACE_WITH_KERNEL_SLUG"
-FINMATH_KERNEL_VERSION="REPLACE_WITH_ACTUAL_KERNEL_VERSION"
-uv run --group kaggle kaggle kernels status "$FINMATH_KERNEL/$FINMATH_KERNEL_VERSION"
-uv run --group kaggle kaggle kernels output "$FINMATH_KERNEL/$FINMATH_KERNEL_VERSION" -p artifacts/kaggle-output
-```
-
-[Официальные команды kernels](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels.md).
-Локальный `uv.lock` не фиксирует предустановленный образ Kaggle. Перед
-обучением Тим проверяет совместимость и сохраняет фактические версии
-Python, PyTorch, CUDA и зависимостей. При `enable_internet=false` нужный код
-и отсутствующие зависимости должны быть заранее подготовлены для offline
-установки; сам metadata template этого не делает.
-
-### Что должно выйти из обучения
-
-Весам сопутствуют `run.json`, конфигурация модели, hash весов, версия kernel,
-pin входного dataset, commit кода, seed инициализации сети, версии runtime,
-train/validation-метрики и правило выбора checkpoint. Дополнительно нужны
-необходимые для inference параметры нормализации и их происхождение.
-Финальные тестовые метрики не участвуют в выборе checkpoint.
-
 ## Критерий готовности передачи
 
 - Лев воспроизводит пакет из указанного commit, calibration и seeds.
@@ -327,7 +292,6 @@ dataset установленным клиентом; авторизация, з�
 [dataset metadata](https://github.com/Kaggle/kaggle-cli/blob/main/docs/datasets_metadata.md),
 [kernels](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels.md),
 [kernel metadata](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels_metadata.md).
-Схема нашего manifest и протокол разделения данных — решения проекта, а не
-поля Kaggle API. Документ и `kaggle/templates/` подготовлены с помощью
-ChatGPT; перед использованием участники проверяют значения и применимость
-контракта к реализованному генератору.
+Схема manifest и протокол разделения данных описывают контракт проекта.
+Исходный документ и `kaggle/templates/` подготовлены с помощью ChatGPT.
+Перед публикацией команда сверяет контракт с реализованным генератором.
