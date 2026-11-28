@@ -1,5 +1,6 @@
 # AI assistance: OpenAI ChatGPT. All input files are synthetic fixtures.
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -7,6 +8,7 @@ import pytest
 
 from finmath.data_release import verify_release
 from finmath.kaggle_package import stage_release
+from finmath.training_input import load_training_release, main
 
 
 @pytest.fixture
@@ -161,3 +163,105 @@ def test_exogenous_checks_seed_order_before_publishing(
     stage_release(source, output, pin_output=pin, **args)
     (output / "dataset-metadata.json").unlink()
     verify_release(output, pin)
+
+
+@pytest.fixture
+def replay_inputs(inputs: tuple[Path, dict]) -> tuple[Path, dict]:
+    source, args = inputs
+    config_fixture = (
+        Path(__file__).resolve().parents[1]
+        / "crates/market-sim/tests/fixtures/simulation-config.json"
+    )
+    config = json.loads(config_fixture.read_bytes())
+    config["call"]["maturity_days"] = 2
+    config["instrument"]["lot_size_micros"] = 250_000
+    (source / "simulation-config.json").write_text(json.dumps(config))
+    args["mode"] = "exogenous_pretrain"
+    save_paths(source / "train-paths.npz", [20000, 20001])
+    save_paths(source / "validation-paths.npz", [30000], price=105)
+    return source, args
+
+
+def mount_release(tmp_path: Path, inputs: tuple[Path, dict]) -> tuple[Path, Path]:
+    source, args = inputs
+    mount, pin = tmp_path / "mounted", tmp_path / "external.json"
+    stage_release(source, mount, pin_output=pin, **args)
+    (mount / "dataset-metadata.json").unlink()
+    return mount, pin
+
+
+def test_training_preflight_hands_off_verified_paths_and_financial_terms(
+    tmp_path: Path,
+    replay_inputs: tuple[Path, dict],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    mount, pin = mount_release(tmp_path, replay_inputs)
+    release = load_training_release(mount, pin)
+    assert release.train.episode_seed.tolist() == [20000, 20001]
+    assert release.validation.episode_seed.tolist() == [30000]
+    assert release.train.spot.shape == (2, 3)
+    assert release.validation.spot.tolist() == [[105, 105, 105]]
+    assert release.train.vol_observed[0].tolist() == [0.2, 0.2, 0.2]
+    assert release.train.strike.tolist() == [100, 100]
+    assert release.replay_config == {
+        "commission": 0.001,
+        "days_per_year": 252,
+        "annual_funding_rate": 0.0,
+        "size_shares": 1,
+        "max_order_shares": 25.0,
+        "max_position_shares": 250.0,
+    }
+    assert release.instrument == {
+        "cash_decimal_places": 2,
+        "tick_value_per_share": 1,
+        "lot_size_micros": 250_000,
+    }
+    monkeypatch.setattr(sys, "argv", ["training_input", str(mount), str(pin)])
+    main()
+    assert "train=2, validation=1, horizon=2" in capsys.readouterr().out
+
+
+def test_training_preflight_rejects_changed_pin_and_payload(
+    tmp_path: Path, replay_inputs: tuple[Path, dict]
+) -> None:
+    mount, pin = mount_release(tmp_path, replay_inputs)
+    saved_pin = pin.read_bytes()
+    pin.write_text(json.dumps({**json.loads(saved_pin), "manifest_sha256": "0" * 64}))
+    with pytest.raises(ValueError, match="manifest SHA256"):
+        load_training_release(mount, pin)
+
+    pin.write_bytes(saved_pin)
+    save_paths(mount / "train-paths.npz", [20000, 20001], price=1)
+    with pytest.raises(ValueError, match="train-paths.npz: size or SHA256"):
+        load_training_release(mount, pin)
+
+
+def test_training_preflight_rejects_pinned_config_horizon_mismatch(
+    tmp_path: Path, replay_inputs: tuple[Path, dict]
+) -> None:
+    source, _ = replay_inputs
+    for split, seeds in (("train", [20000, 20001]), ("validation", [30000])):
+        save_paths(source / f"{split}-paths.npz", seeds, horizon=3)
+    mount, pin = mount_release(tmp_path, replay_inputs)
+    with pytest.raises(ValueError, match="maturity_days differs"):
+        load_training_release(mount, pin)
+
+
+def test_training_preflight_rejects_interactive_mode(tmp_path: Path, inputs: tuple[Path, dict]):
+    mount, pin = mount_release(tmp_path, inputs)
+    with pytest.raises(ValueError, match="requires an exogenous_pretrain release"):
+        load_training_release(mount, pin)
+
+
+@pytest.mark.parametrize("split,seeds", [("train", [20000, 20001]), ("validation", [30000])])
+def test_training_preflight_rejects_off_grid_path(
+    tmp_path: Path, replay_inputs: tuple[Path, dict], split: str, seeds: list[int]
+) -> None:
+    source, _ = replay_inputs
+    save_paths(source / f"{split}-paths.npz", seeds, price=100.005)
+    mount, pin = mount_release(tmp_path, replay_inputs)
+    with pytest.raises(
+        ValueError, match=rf"{split}-paths.npz: spot must be on the configured tick"
+    ):
+        load_training_release(mount, pin)

@@ -1,11 +1,32 @@
 """Verify a downloaded train/validation release against its external pin."""
 
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 from zipfile import BadZipFile
+
+if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
+
+
+@dataclass(frozen=True)
+class ReplayPaths:
+    episode_seed: NDArray[np.uint64]
+    spot: NDArray[np.float64]
+    vol_observed: NDArray[np.float64]
+    strike: NDArray[np.float64]
+
+    @property
+    def horizon(self) -> int:
+        return self.spot.shape[1] - 1
+
 
 BASE_FILES = frozenset(
     {
@@ -48,6 +69,12 @@ def sha256_file(path: Path) -> str:
 
 
 def verify_release(directory: Path, pin_path: Path) -> None:
+    _verify_release(directory, pin_path)
+
+
+def _verify_release(
+    directory: Path, pin_path: Path, *, load_replay: bool = False
+) -> dict[str, ReplayPaths]:
     pin = json.loads(pin_path.read_text(encoding="utf-8"))
     entries = {path.name: path for path in directory.iterdir()}
     if any(path.is_symlink() or not path.is_file() for path in entries.values()):
@@ -71,6 +98,8 @@ def verify_release(directory: Path, pin_path: Path) -> None:
             raise ValueError(f"{field} differs from the external pin")
 
     mode = manifest["generation_mode"]
+    if load_replay and mode != "exogenous_pretrain":
+        raise ValueError("training requires an exogenous_pretrain release with replay paths")
     expected = PAYLOADS[mode]
     listed = {entry["path"]: entry for entry in manifest["files"]}
     if listed.keys() != expected or len(listed) != len(manifest["files"]):
@@ -91,6 +120,7 @@ def verify_release(directory: Path, pin_path: Path) -> None:
 
     seeds = {}
     horizons = set()
+    paths = {}
     for name, split in manifest["splits"].items():
         filename = f"{name}-seeds.json"
         if split["seeds_file"] != filename:
@@ -100,14 +130,19 @@ def verify_release(directory: Path, pin_path: Path) -> None:
         if len(ordered_seeds) != split["episode_count"]:
             raise ValueError(f"{name}: seed count differs from the manifest")
         if mode == "exogenous_pretrain":
-            horizons.add(_verify_replay_paths(entries[f"{name}-paths.npz"], ordered_seeds))
+            split_paths = _read_replay_paths(entries[f"{name}-paths.npz"], ordered_seeds)
+            horizons.add(split_paths.horizon)
+            if load_replay:
+                paths[name] = split_paths
+            del split_paths
     if len(horizons) > 1:
         raise ValueError("train and validation episode horizons differ")
     if seeds["train"] & seeds["validation"]:
         raise ValueError("train and validation seeds overlap")
+    return paths
 
 
-def _verify_replay_paths(path: Path, seeds: list[int]) -> int:
+def _read_replay_paths(path: Path, seeds: list[int]) -> ReplayPaths:
     try:
         import numpy as np
     except ImportError as error:
@@ -141,7 +176,7 @@ def _verify_replay_paths(path: Path, seeds: list[int]) -> int:
                     raise ValueError("spot, volatility and strike must be finite float64 arrays")
             if (spot <= 0).any() or (strike <= 0).any() or (vol < 0).any():
                 raise ValueError("prices and strikes must be positive and volatility nonnegative")
-            return spot.shape[1] - 1
+            return ReplayPaths(actual_seeds, spot, vol, strike)
     except (BadZipFile, EOFError, TypeError, ValueError) as error:
         raise ValueError(f"{path.name}: {error}") from error
 
