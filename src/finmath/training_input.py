@@ -1,0 +1,132 @@
+"""Preflight a pinned, read-only Kaggle mount for training on fixed paths.
+
+AI assistance: OpenAI ChatGPT. Verified with staged synthetic releases.
+"""
+
+import argparse
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TypedDict
+
+from finmath.data_release import ReplayPaths, _verify_release
+
+
+class ReplayConfigFields(TypedDict):
+    commission: float
+    size_shares: int
+    days_per_year: int
+    annual_funding_rate: float
+    max_order_shares: float
+    max_position_shares: float
+
+
+class InstrumentFields(TypedDict):
+    cash_decimal_places: int
+    tick_value_per_share: int
+    lot_size_micros: int
+
+
+@dataclass(frozen=True)
+class TrainingRelease:
+    train: ReplayPaths
+    validation: ReplayPaths
+    replay_config: ReplayConfigFields
+    instrument: InstrumentFields
+
+
+def _integer(field: str, value: object, lower: int, upper: int) -> int:
+    if type(value) is not int or not lower <= value <= upper:
+        raise ValueError(f"{field} must be an integer in [{lower}, {upper}]")
+    return value
+
+
+def _rate(field: str, value: object) -> float:
+    if type(value) not in (int, float) or not -(2**63) <= value * 1_000_000_000 < 2**63:
+        raise ValueError(f"{field} must be a finite rate in the supported range")
+    return float(value)
+
+
+def load_training_release(directory: Path, pin: Path) -> TrainingRelease:
+    """Verify before exposing arrays, then map the Rust v1 config to replay units."""
+    paths = _verify_release(directory, pin, load_replay=True)
+    train, validation = paths["train"], paths["validation"]
+    config = json.loads((directory / "simulation-config.json").read_text(encoding="utf-8"))
+    _integer("schema_version", config["schema_version"], 1, 1)
+    call = config["call"]
+    limits = config["limits"]
+    instrument = config["instrument"]
+    u32_max = 2**32 - 1
+    horizon = _integer("call.maturity_days", call["maturity_days"], 1, u32_max)
+    if horizon != train.horizon:
+        raise ValueError("call.maturity_days differs from the replay path horizon")
+    size_shares = _integer("call.size_shares", call["size_shares"], 1, u32_max)
+    days_per_year = _integer("trading_days_per_year", config["trading_days_per_year"], 1, u32_max)
+    commission = _rate("one_way_commission", config["one_way_commission"])
+    funding = _rate("annual_funding_rate", config["annual_funding_rate"])
+    if commission < 0 or funding <= -days_per_year:
+        raise ValueError("commission must be nonnegative and the daily funding factor positive")
+
+    lot_size = _integer("instrument.lot_size_micros", instrument["lot_size_micros"], 1, u32_max)
+    decimal_places = _integer(
+        "instrument.cash_decimal_places", instrument["cash_decimal_places"], 0, 9
+    )
+    tick_value = _integer(
+        "instrument.tick_value_per_share", instrument["tick_value_per_share"], 1, 2**63 - 1
+    )
+    tick_size = tick_value / 10**decimal_places
+    _verify_tick_grid("train", train, tick_size)
+    _verify_tick_grid("validation", validation, tick_size)
+    max_order = _integer("limits.max_order_lots", limits["max_order_lots"], 1, 2**64 - 1)
+    max_position = _integer(
+        "limits.max_abs_position_lots", limits["max_abs_position_lots"], 1, 2**63 - 1
+    )
+    return TrainingRelease(
+        train=train,
+        validation=validation,
+        replay_config={
+            "commission": commission,
+            "size_shares": size_shares,
+            "days_per_year": days_per_year,
+            "annual_funding_rate": funding,
+            "max_order_shares": max_order * lot_size / 1_000_000,
+            "max_position_shares": max_position * lot_size / 1_000_000,
+        },
+        instrument={
+            "cash_decimal_places": decimal_places,
+            "tick_value_per_share": tick_value,
+            "lot_size_micros": lot_size,
+        },
+    )
+
+
+def _verify_tick_grid(split: str, paths: ReplayPaths, tick_size: float) -> None:
+    import numpy as np
+
+    # Match replay._grid_units so a successful preflight can feed booked replay.
+    for name, values in (("spot", paths.spot), ("strike", paths.strike)):
+        with np.errstate(over="ignore", invalid="ignore"):
+            ticks = values / tick_size
+            nearest = np.rint(ticks)
+            on_grid = (nearest > 0) & (np.abs(ticks - nearest) <= 1e-7)
+        if not on_grid.all():
+            raise ValueError(f"{split}-paths.npz: {name} must be on the configured tick grid")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("pin", type=Path)
+    args = parser.parse_args()
+    try:
+        release = load_training_release(args.directory, args.pin)
+    except (KeyError, AttributeError, TypeError, ValueError, OSError) as error:
+        parser.exit(1, f"Training preflight failed: {error}\n")
+    print(
+        f"Verified replay inputs: train={len(release.train.episode_seed)}, "
+        f"validation={len(release.validation.episode_seed)}, horizon={release.train.horizon}"
+    )
+
+
+if __name__ == "__main__":
+    main()
