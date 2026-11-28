@@ -3,7 +3,7 @@
 AI assistance: ChatGPT. Expected amounts come from hand calculation and #5.
 """
 
-from math import cosh, log
+from math import cosh, inf, log, nextafter
 
 import pytest
 
@@ -96,6 +96,40 @@ def test_booked_replay_keeps_small_fees_and_does_not_cross_sub_lot_target():
     # One-way 5 bps on the $1.00 fill = $0.0005 = 50_000 cash units.
     assert account.net_lots == 1
     assert pnl == -50_000
+
+
+@pytest.mark.parametrize("fraction, filled_lots", [(0.3, 3), (nextafter(0.3, -inf), 2)])
+@pytest.mark.parametrize("opening_lots, target", [(0, 0.1), (10, 0.0)])
+def test_booked_partial_fills_truncate_decimal_fraction(
+    fraction, filled_lots, opening_lots, target
+):
+    instrument = Instrument(8, 1_000_000, 10_000)
+    episode = ReplayEpisode((100.0, 100.0), (0.2, 0.2), 100.0, 0.0)
+    account, pnl = replay_booked_episode(
+        episode,
+        ReplayConfig(commission=0.001),
+        lambda _: target,
+        instrument,
+        opening_lots=opening_lots,
+        fill_fractions=(fraction,),
+    )
+    expected_lots = filled_lots if opening_lots == 0 else opening_lots - filled_lots
+    assert account.net_lots == expected_lots
+    assert pnl == -100_000 * filled_lots
+
+
+def test_booked_partial_fill_preserves_integer_lots_beyond_float_precision():
+    opening_lots = 10_000_000_000_000_009
+    max_lots = 20_000_000_000_000_000
+    account, _ = replay_booked_episode(
+        ReplayEpisode((1.0, 1.0), (0.2, 0.2), 1.0, 0.0),
+        ReplayConfig(commission=0, max_order_shares=max_lots, max_position_shares=max_lots),
+        lambda _: 0.0,
+        Instrument(0, 1, 1_000_000),
+        opening_lots=opening_lots,
+        fill_fractions=(0.3,),
+    )
+    assert account.net_lots == 7_000_000_000_000_007
 
 
 def test_replay_validates_paths_controls_and_target_values():

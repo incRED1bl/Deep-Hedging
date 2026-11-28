@@ -5,6 +5,7 @@ AI assistance: ChatGPT. See docs/dl-replay.md for conventions and checks.
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from math import exp, fsum, isfinite, log
 
 from finmath.finance import Fill, HedgeAccount, Instrument, ShortCall
@@ -200,7 +201,8 @@ def replay_booked_episode(
     """Return terminal account and P&L in cash units using the #5 ledger.
 
     Move toward the target by at most the whole lots that fit, then truncate
-    the fractional fill toward zero. At most one actual fill per day here.
+    the fractional fill toward zero after interpreting the fraction as decimal.
+    At most one actual fill per day here.
     """
     lot_micros = instrument.lot_size_micros
     lot_size = lot_micros / 1_000_000
@@ -234,7 +236,7 @@ def replay_booked_episode(
         target_lots = _directional_target_lots(target, account.net_lots, lot_micros)
         target_lots = min(max_position_lots, target_lots)
         order = _admitted_order(target_lots, account.net_lots, max_order_lots)
-        numerator, denominator = fill_fraction.as_integer_ratio()
+        numerator, denominator = Decimal(str(fill_fraction)).as_integer_ratio()
         fill_magnitude = abs(order) * numerator // denominator
         filled_lots = -fill_magnitude if order < 0 else fill_magnitude
         close_ticks = price_ticks[day + 1]
