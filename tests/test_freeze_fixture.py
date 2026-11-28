@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import platform
 
 import pytest
 
@@ -70,7 +71,18 @@ def bundle(tmp_path):
         "run.json": {
             "purpose": "synthetic_fixture",
             "seed": 40000,
-            "runtime": {"device": "cpu"},
+            "runtime": {
+                "python": platform.python_version(),
+                "pytorch": None,
+                "cuda": None,
+                "device": "cpu",
+            },
+            "config": {
+                "width": 32,
+                "learning_rate": 0.0003,
+                "epochs": 5,
+                "commissions": [fee / 10_000 for fee in fees],
+            },
             "checkpoint_sha256": checkpoint_hash,
         },
         "selection.json": {
@@ -151,6 +163,7 @@ def test_rejects_modified_normalization_even_with_recomputed_checkpoint_pin(bund
     [
         ("model", {"checkpoint_sha256": "0" * 64}),
         ("split", "validation"),
+        ("status", "blocked"),
     ],
 )
 def test_rejects_incompatible_selection_even_with_recomputed_pin(bundle, field, value):
@@ -159,6 +172,17 @@ def test_rejects_incompatible_selection_even_with_recomputed_pin(bundle, field, 
     data = json.loads(report.read_bytes())
     data[field] = value
     manifest["files"]["selection.json"] = _write_json(report, data)
+    with pytest.raises(ValueError, match="selection must match"):
+        _load_bundle(bundle)
+
+
+@pytest.mark.parametrize(("field", "value"), [("epochs", 10), ("learning_rate", 0.001)])
+def test_rejects_run_config_that_differs_from_selected_checkpoint(bundle, field, value):
+    directory, manifest = bundle
+    path = directory / "run.json"
+    run = json.loads(path.read_bytes())
+    run["config"][field] = value
+    manifest["files"]["run.json"] = _write_json(path, run)
     with pytest.raises(ValueError, match="selection must match"):
         _load_bundle(bundle)
 

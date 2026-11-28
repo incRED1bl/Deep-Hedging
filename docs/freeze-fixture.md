@@ -30,7 +30,7 @@ uv run --no-sync python -m finmath.freeze_fixture /path/to/bundle "$MANIFEST_SHA
 | Файл | Содержимое |
 | --- | --- |
 | `checkpoint.json` | Экспорт #12 v2 с весами и нормализацией. Хеш байтов фиксирует веса и их представление. |
-| `run.json` | Metadata #12 с `purpose=synthetic_fixture`, `seed`, `runtime` и `checkpoint_sha256`. |
+| `run.json` | Metadata #12 с `purpose=synthetic_fixture`, `seed`, `runtime`, `config` и `checkpoint_sha256`. Сверяются ширина, learning rate, число эпох и комиссии. |
 | `selection.json` | Отчёт выбора #16 v1 с `split=fixture`, `status=selected`, критерием `mean-of-five-per-cost-entropic-risks` и шириной band по каждому уровню комиссии. У выбранной модели указывают `checkpoint_sha256` того checkpoint, на котором рассчитан риск. |
 | `actions.json` | JSON с `schema_version=1`, `split=fixture` и `records`. Каждая запись содержит целое `fee_bps`, шесть чисел `features` и контрольный `target_fraction` от 0 до 1. |
 

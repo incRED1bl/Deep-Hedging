@@ -9,7 +9,7 @@ import math
 import re
 from pathlib import Path
 
-from finmath.mlp_checkpoint import MlpCheckpoint
+from finmath.mlp_checkpoint import FEATURES, MlpCheckpoint
 
 FIXTURE_FILES = {"actions.json", "checkpoint.json", "run.json", "selection.json"}
 FEES_BPS = (0, 5, 10, 20, 40)
@@ -48,7 +48,8 @@ def _verify_actions(actions: dict, checkpoint_bytes: bytes, model: MlpCheckpoint
         if (
             type(fee_bps) is not int
             or fee_bps not in FEES_BPS
-            or len(features) != 6
+            or not isinstance(features, list)
+            or len(features) != len(FEATURES)
             or not all(_finite_number(value) for value in features)
             or features[-1] != fee_bps / 10_000
             or not _finite_number(target_fraction)
@@ -106,19 +107,27 @@ def load_fixture(directory: Path, manifest_sha256: str) -> MlpCheckpoint:
     run = json.loads(files["run.json"])
     selection = json.loads(files["selection.json"])
     selected = selection["model"]
+    config = run["config"]
+    runtime = run["runtime"]
     checkpoint_sha256 = manifest["files"]["checkpoint.json"]
     band_widths = selection["band_width_by_fee_bps"]
     if (
         run["purpose"] != "synthetic_fixture"
         or run["checkpoint_sha256"] != checkpoint_sha256
-        or not run["runtime"]
+        or not {"python", "pytorch", "cuda", "device"} <= runtime.keys()
+        or not all(isinstance(runtime[key], str) and runtime[key] for key in ("python", "device"))
+        or config["commissions"] != [fee / 10_000 for fee in FEES_BPS]
         or selection["schema_version"] != 1
         or selection["split"] != "fixture"
         or selection["status"] != "selected"
         or selection["criterion"] != CRITERION
+        or not isinstance(selected, dict)
         or selected["checkpoint_sha256"] != checkpoint_sha256
         or selected["training_seed"] != run["seed"]
+        or selected["width"] != config["width"]
         or selected["width"] != len(checkpoint["layers"][0]["bias"])
+        or selected["learning_rate"] != config["learning_rate"]
+        or selected["epoch"] != config["epochs"]
         or not _finite_number(selected["risk"])
         or band_widths.keys() != {str(fee) for fee in FEES_BPS}
         or any(
