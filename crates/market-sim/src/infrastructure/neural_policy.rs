@@ -18,9 +18,8 @@ impl std::fmt::Display for ModelError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Json(error) => error.fmt(formatter),
-            Self::InvalidModel => {
-                formatter.write_str("invalid model version, hidden layer or day count")
-            }
+            Self::InvalidModel => formatter
+                .write_str("invalid model version, hidden layer, normalization or day count"),
         }
     }
 }
@@ -37,17 +36,133 @@ struct HiddenUnit {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Model {
-    schema_version: u32,
+struct PrototypeModel {
+    #[serde(rename = "schema_version")]
+    _schema_version: u32,
     hidden: Vec<HiddenUnit>,
     output_bias: f64,
+}
+
+// AI-assisted (OpenAI Codex). Checked against v1 regression and v2 inference tests.
+#[derive(Deserialize)]
+struct ModelVersion {
+    schema_version: u32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Normalization {
+    mean: [f64; FEATURES],
+    scale: [f64; FEATURES],
+}
+
+impl Normalization {
+    fn apply(&self, features: [f64; FEATURES]) -> [f64; FEATURES] {
+        std::array::from_fn(|column| (features[column] - self.mean[column]) / self.scale[column])
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DenseLayer {
+    weights: Vec<Vec<f64>>,
+    bias: Vec<f64>,
+}
+
+impl DenseLayer {
+    fn has_shape(&self, inputs: usize, outputs: usize) -> bool {
+        self.weights.len() == outputs
+            && self.bias.len() == outputs
+            && self.weights.iter().all(|row| row.len() == inputs)
+    }
+
+    fn evaluate(
+        &self,
+        input: &[f64],
+        output: &mut [f64],
+        activation: fn(f64) -> f64,
+    ) -> Result<(), PolicyError> {
+        for ((slot, weights), bias) in output.iter_mut().zip(&self.weights).zip(&self.bias) {
+            let value = weights
+                .iter()
+                .zip(input)
+                .fold(*bias, |sum, (weight, feature)| sum + weight * feature);
+            if !value.is_finite() {
+                return Err(PolicyError::EvaluationFailed);
+            }
+            *slot = activation(value);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PortableModel {
+    #[serde(rename = "schema_version")]
+    _schema_version: u32,
+    normalization: Normalization,
+    layers: [DenseLayer; 3],
+}
+
+impl PortableModel {
+    fn is_valid(&self) -> bool {
+        let [first, second, output] = &self.layers;
+        let width = first.bias.len();
+        width > 0
+            && first.has_shape(FEATURES, width)
+            && second.has_shape(width, width)
+            && output.has_shape(width, 1)
+            && self.normalization.scale.iter().all(|scale| *scale > 0.0)
+    }
+
+    fn evaluate_batch(&self, batch: &mut InferenceBatch) -> Result<(), PolicyError> {
+        let [first, second, output] = &self.layers;
+        let width = first.bias.len();
+        let activation_count = width * batch.rows.len();
+        batch.first.resize(activation_count, 0.0);
+        batch.second.resize(activation_count, 0.0);
+
+        for (row, activations) in batch.rows.iter().zip(batch.first.chunks_exact_mut(width)) {
+            let features = self.normalization.apply(row.features);
+            first.evaluate(&features, activations, f64::tanh)?;
+        }
+        for (input, activations) in batch
+            .first
+            .chunks_exact(width)
+            .zip(batch.second.chunks_exact_mut(width))
+        {
+            second.evaluate(input, activations, f64::tanh)?;
+        }
+        for (row, input) in batch.rows.iter_mut().zip(batch.second.chunks_exact(width)) {
+            output.evaluate(
+                input,
+                std::slice::from_mut(&mut row.logit),
+                std::convert::identity,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Model {
+    Prototype(PrototypeModel),
+    Portable(Box<PortableModel>),
 }
 
 #[derive(Clone, Debug)]
 pub struct NeuralPolicy {
     model: Model,
     days_per_year: TradingDays,
-    rows: RefCell<Vec<InferenceRow>>,
+    batch: RefCell<InferenceBatch>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct InferenceBatch {
+    rows: Vec<InferenceRow>,
+    first: Vec<f64>,
+    second: Vec<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -60,14 +175,33 @@ struct InferenceRow {
 
 impl NeuralPolicy {
     pub fn from_json(input: &str, days_per_year: TradingDays) -> Result<Self, ModelError> {
-        let model: Model = serde_json::from_str(input).map_err(ModelError::Json)?;
-        if model.schema_version != 1 || model.hidden.is_empty() || days_per_year.get() == 0 {
+        let ModelVersion { schema_version } =
+            serde_json::from_str(input).map_err(ModelError::Json)?;
+        let model = match schema_version {
+            1 => {
+                let model: PrototypeModel =
+                    serde_json::from_str(input).map_err(ModelError::Json)?;
+                if model.hidden.is_empty() {
+                    return Err(ModelError::InvalidModel);
+                }
+                Model::Prototype(model)
+            }
+            2 => {
+                let model: PortableModel = serde_json::from_str(input).map_err(ModelError::Json)?;
+                if !model.is_valid() {
+                    return Err(ModelError::InvalidModel);
+                }
+                Model::Portable(Box::new(model))
+            }
+            _ => return Err(ModelError::InvalidModel),
+        };
+        if days_per_year.get() == 0 {
             return Err(ModelError::InvalidModel);
         }
         Ok(Self {
             model,
             days_per_year,
-            rows: RefCell::new(Vec::new()),
+            batch: RefCell::new(InferenceBatch::default()),
         })
     }
 }
@@ -81,8 +215,8 @@ impl HedgingPolicy for NeuralPolicy {
         if observations.len() != targets.len() {
             return Err(PolicyError::BatchLengthMismatch);
         }
-        let mut batch = self.rows.borrow_mut();
-        batch.clear();
+        let mut batch = self.batch.borrow_mut();
+        batch.rows.clear();
         for (index, (observation, target)) in
             observations.iter().zip(targets.iter_mut()).enumerate()
         {
@@ -91,7 +225,7 @@ impl HedgingPolicy for NeuralPolicy {
                 continue;
             };
             let exposure = hedge_exposure(call.underlying_exposure);
-            batch.push(InferenceRow {
+            batch.rows.push(InferenceRow {
                 index,
                 features: [
                     call.moneyness.get().ln(),
@@ -102,10 +236,31 @@ impl HedgingPolicy for NeuralPolicy {
                     observation.commission.get(),
                 ],
                 exposure,
-                logit: self.model.output_bias,
+                logit: 0.0,
             });
         }
-        for unit in &self.model.hidden {
+        match &self.model {
+            Model::Prototype(model) => model.evaluate_batch(&mut batch.rows),
+            Model::Portable(model) => model.evaluate_batch(&mut batch)?,
+        }
+        for row in &batch.rows {
+            if !row.logit.is_finite() {
+                return Err(PolicyError::EvaluationFailed);
+            }
+            let shares = row.exposure * (0.5 + 0.5 * (row.logit / 2.0).tanh());
+            targets[row.index].target_shares =
+                Shares::new(shares).expect("sigmoid exposure is finite");
+        }
+        Ok(())
+    }
+}
+
+impl PrototypeModel {
+    fn evaluate_batch(&self, batch: &mut [InferenceRow]) {
+        for row in batch.iter_mut() {
+            row.logit = self.output_bias;
+        }
+        for unit in &self.hidden {
             for row in batch.iter_mut() {
                 let activation = unit
                     .weights
@@ -115,14 +270,5 @@ impl HedgingPolicy for NeuralPolicy {
                 row.logit += unit.output_weight * activation.tanh();
             }
         }
-        for row in batch.iter() {
-            if !row.logit.is_finite() {
-                return Err(PolicyError::EvaluationFailed);
-            }
-            let shares = row.exposure * (0.5 + 0.5 * (row.logit / 2.0).tanh());
-            targets[row.index].target_shares =
-                Shares::new(shares).expect("sigmoid exposure is finite");
-        }
-        Ok(())
     }
 }

@@ -122,3 +122,152 @@ fn classical_policies_exercise_limits_and_position_sign() {
     policy.targets(&[obs], &mut target).unwrap();
     assert_eq!(target[0].target_shares.get(), -1.0);
 }
+
+// AI-assisted (OpenAI Codex). Scalar expectations exercise both hidden layers and normalization.
+fn portable_model() -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 2,
+        "normalization": {
+            "mean": [0, 0, 0.125, 0, 0, 0],
+            "scale": [1, 1, 0.25, 1, 1, 1]
+        },
+        "layers": [
+            {"weights": [[0, 0, 1, 0, 0, 0], [0, 0, 0, 1, 0, 0]], "bias": [0, 0]},
+            {"weights": [[2, -1], [0, 0]], "bias": [0, 0]},
+            {"weights": [[1, 0]], "bias": [0]}
+        ]
+    })
+}
+
+#[test]
+fn portable_batch_matches_scalar_and_reuses_buffers() {
+    let policy = NeuralPolicy::from_json(&portable_model().to_string(), YEAR).unwrap();
+    let short = observation(1.0, 0, 0.25, 0.5, 2, 0.0);
+    let long = observation(0.9, 20, 0.0, -1.0, -4, 0.004);
+    let no_call = Observation {
+        call: None,
+        ..short
+    };
+    let mut output = [empty_target(); 3];
+
+    policy
+        .targets(&[short, no_call, long], &mut output)
+        .unwrap();
+    for (target, (volatility, fraction, exposure)) in output.iter().zip([
+        (0.25_f64, 0.25_f64, 2.0),
+        (0.0, 0.0, 0.0),
+        (0.0, -0.25, -4.0),
+    ]) {
+        let logit = (2.0 * ((volatility - 0.125) / 0.25).tanh() - fraction.tanh()).tanh();
+        let expected = exposure / (1.0 + (-logit).exp());
+        assert!((target.target_shares.get() - expected).abs() < 1e-14);
+    }
+    policy.targets(&[], &mut []).unwrap();
+    let expected = output[2];
+    policy.targets(&[long], &mut output[..1]).unwrap();
+    assert_eq!(output[0], expected);
+}
+
+#[test]
+fn portable_loader_rejects_invalid_artifacts_and_inference_overflow() {
+    use serde_json::json;
+
+    for (pointer, value) in [
+        ("/schema_version", json!(3)),
+        ("/normalization/mean", json!([0])),
+        ("/normalization/scale/2", json!(0)),
+        ("/normalization/scale/2", json!(-1)),
+        ("/layers/0/weights/0", json!([0])),
+        ("/layers/0/bias", json!([])),
+        ("/layers/1/bias", json!([0])),
+        ("/layers/2/weights/0", json!([0])),
+    ] {
+        let mut model = portable_model();
+        *model.pointer_mut(pointer).unwrap() = value;
+        assert!(
+            NeuralPolicy::from_json(&model.to_string(), YEAR).is_err(),
+            "{pointer}"
+        );
+    }
+
+    let model = portable_model();
+    let policy = NeuralPolicy::from_json(&model.to_string(), YEAR).unwrap();
+    // Normalizing a finite volatility can overflow before the first tanh.
+    let overflow = observation(1.0, 2, f64::MAX, 0.0, 1, 0.0);
+    assert_eq!(
+        policy.targets(&[overflow], &mut [empty_target()]),
+        Err(PolicyError::EvaluationFailed)
+    );
+    let input = observation(1.0, 2, 0.25, 0.0, 1, 0.0);
+    for layer in [1, 2] {
+        let mut model = portable_model();
+        model["layers"][layer]["weights"][0][0] = json!(f64::MAX);
+        model["layers"][layer]["bias"][0] = json!(f64::MAX);
+        let policy = NeuralPolicy::from_json(&model.to_string(), YEAR).unwrap();
+        assert_eq!(
+            policy.targets(&[input], &mut [empty_target()]),
+            Err(PolicyError::EvaluationFailed)
+        );
+    }
+    let safe = observation(1.0, 2, 0.125, 0.0, 1, 0.0);
+    let mut target = [empty_target()];
+    policy.targets(&[safe], &mut target).unwrap();
+    assert_eq!(target[0].target_shares.get(), 0.5);
+}
+
+#[test]
+#[ignore = "requires the exported Python checkpoint and reference rows"]
+fn external_portable_checkpoint_matches_python_targets() {
+    #[derive(serde::Deserialize)]
+    struct ReferenceRow {
+        moneyness: f64,
+        remaining: u32,
+        volatility: f64,
+        held: f64,
+        exposure: i32,
+        fee: f64,
+        expected_shares: f64,
+    }
+
+    let model = std::fs::read_to_string(std::env::var_os("NEURAL_CHECKPOINT").unwrap()).unwrap();
+    let reference = std::fs::read_to_string(std::env::var_os("NEURAL_REFERENCE").unwrap()).unwrap();
+    let rows: Vec<ReferenceRow> = serde_json::from_str(&reference).unwrap();
+    assert!(!rows.is_empty());
+    let inputs: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let mut observation = observation(
+                row.moneyness,
+                row.remaining,
+                row.volatility,
+                row.held,
+                if row.exposure == 0 { 1 } else { row.exposure },
+                row.fee,
+            );
+            if row.exposure == 0 {
+                observation.call = None;
+            }
+            observation
+        })
+        .collect();
+    let policy = NeuralPolicy::from_json(&model, YEAR).unwrap();
+    let mut targets = vec![empty_target(); rows.len()];
+    policy.targets(&inputs, &mut targets).unwrap();
+    let mut max_error = 0.0_f64;
+    for (index, (target, row)) in targets.iter().zip(&rows).enumerate() {
+        let shares = target.target_shares.get();
+        let error = (shares - row.expected_shares).abs();
+        max_error = max_error.max(error);
+        assert!(
+            error <= 1e-12,
+            "row {index}: Rust {shares}; Python {}",
+            row.expected_shares
+        );
+        let exposure = f64::from(row.exposure);
+        assert!((exposure.min(0.0)..=exposure.max(0.0)).contains(&shares));
+    }
+    println!(
+        "Compared {} rows; max absolute share error {max_error:e}",
+        rows.len()
+    );
+}
