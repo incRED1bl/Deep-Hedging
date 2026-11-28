@@ -2,6 +2,7 @@
 
 import json
 import math
+from hashlib import sha256
 
 import pytest
 
@@ -11,6 +12,7 @@ from finmath.validation_selection import (
     FEES_BPS,
     ReplayResult,
     select_fixture,
+    select_replay,
 )
 
 EPISODES = {(1000, "a"), (1001, "a")}
@@ -109,3 +111,38 @@ def test_invalid_fixture_seed_or_unregistered_candidate_is_rejected():
     search["checkpoints"][128, 0.001, 5] = replay()
     with pytest.raises(ValueError, match="search grid"):
         select_fixture(**search)
+
+
+def test_validation_requires_all_paired_seeds_and_pins_selected_checkpoint():
+    search = failed_search()
+    episodes = {(seed, "a") for seed in range(30000, 30050)}
+    search["episodes"] = episodes
+    digest = sha256(b"synthetic checkpoint bytes").hexdigest()
+
+    pnl_by_fee = {fee: dict.fromkeys(episodes, 0.0) for fee in FEES_BPS}
+    missing = dict(pnl_by_fee)
+    missing[10] = dict(pnl_by_fee[10])
+    del missing[10][30049, "a"]
+    missing[10][30049, "b"] = 0.0
+    search["checkpoints"][32, 0.0003, 5] = ReplayResult(pnl_by_fee, checkpoint_sha256="bad")
+    search["checkpoints"][32, 0.0003, 10] = ReplayResult(missing, checkpoint_sha256=digest)
+    search["checkpoints"][32, 0.0003, 15] = ReplayResult(pnl_by_fee, checkpoint_sha256=digest)
+    for fee in FEES_BPS:
+        search["bands"][fee, 0.0] = ReplayResult({fee: pnl_by_fee[fee]})
+
+    report = select_replay(split="validation", **search)
+    assert report["split"] == "validation"
+    assert report["status"] == "selected"
+    assert report["validation_seeds"] == list(range(30000, 30050))
+    assert report["model"]["epoch"] == 15
+    assert report["model"]["checkpoint_sha256"] == digest
+    first, second, *_ = report["model_candidates"]
+    assert first["reason"] == "invalid or missing checkpoint SHA256"
+    assert second["errors_by_fee_bps"]["10"]["missing_episodes"] == [(30049, "a")]
+
+    del search["checkpoints"][32, 0.0003, 15]
+    assert select_replay(split="validation", **search)["model"] is None
+
+    search["episodes"] = (episodes - {(30049, "a")}) | {(1000, "a")}
+    with pytest.raises(ValueError, match=r"missing=\[30049\], unexpected=\[1000\]"):
+        select_replay(split="validation", **search)

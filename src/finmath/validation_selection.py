@@ -1,13 +1,15 @@
-"""Выбор на replay-фикстуре по §7.2 черновика исследовательского протокола.
+"""Отбор по результатам replay по §7.2 черновика исследовательского протокола.
 
 AI assistance: OpenAI ChatGPT, 2026-11-28. Правила сверены с §7.2, формулы
 и диагностика проверяются синтетическими тестами.
 """
 
+import re
 from collections.abc import Mapping, Set
 from dataclasses import dataclass, field
 from itertools import product
 from math import exp, fsum, isfinite, log
+from typing import Literal
 
 FEES_BPS = (0, 5, 10, 20, 40)
 BAND_WIDTHS = (0.0, 0.01, 0.025, 0.05, 0.10, 0.20)
@@ -99,16 +101,28 @@ def _select(rows: list[dict]) -> dict | None:
     return winner
 
 
-def select_fixture(
+def select_replay(
     *,
+    split: Literal["fixture", "validation"],
     episodes: Set[Episode],
     checkpoints: Mapping[Checkpoint, ReplayResult],
     bands: Mapping[tuple[int, float], ReplayResult],
 ) -> dict:
-    """Возвращает JSON-совместимый аудит всех запланированных вариантов."""
+    """Возвращает аудит replay-отбора для указанного набора эпизодов."""
 
-    if not episodes or any(not 1000 <= seed <= 1999 for seed, _ in episodes):
-        raise ValueError("expected nonempty fixture episodes with seeds 1000–1999")
+    seeds = {seed for seed, _ in episodes}
+    if split == "fixture":
+        if not seeds or not seeds <= set(range(1000, 2000)):
+            raise ValueError("expected nonempty fixture episodes with seeds 1000–1999")
+    elif split == "validation":
+        expected = set(range(30000, 30050))
+        if seeds != expected:
+            raise ValueError(
+                f"validation seed mismatch: missing={sorted(expected - seeds)}, "
+                f"unexpected={sorted(seeds - expected)}"
+            )
+    else:
+        raise ValueError(f"unsupported replay split: {split}")
     unexpected_checkpoints = checkpoints.keys() - set(CHECKPOINTS)
     unexpected_bands = bands.keys() - set(product(FEES_BPS, BAND_WIDTHS))
     if unexpected_checkpoints or unexpected_bands:
@@ -117,14 +131,25 @@ def select_fixture(
     model_rows = []
     for width, rate, epoch in CHECKPOINTS:
         result = checkpoints.get((width, rate, epoch))
+        checkpoint_sha256 = result.checkpoint_sha256 if result else None
+        evaluation = _evaluate(result, FEES_BPS, episodes)
+        if (
+            split == "validation"
+            and evaluation["status"] == "eligible"
+            and (
+                not isinstance(checkpoint_sha256, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", checkpoint_sha256)
+            )
+        ):
+            evaluation = {"status": "failed", "reason": "invalid or missing checkpoint SHA256"}
         model_rows.append(
             {
                 "width": width,
                 "learning_rate": rate,
                 "epoch": epoch,
                 "training_seed": TRAINING_SEED,
-                "checkpoint_sha256": result.checkpoint_sha256 if result else None,
-                **_evaluate(result, FEES_BPS, episodes),
+                "checkpoint_sha256": checkpoint_sha256,
+                **evaluation,
             }
         )
     model = _select(model_rows)
@@ -160,14 +185,25 @@ def select_fixture(
         blockers.append("unreported candidates")
     return {
         "schema_version": 1,
-        "split": "fixture",
+        "split": split,
         "status": "blocked" if blockers else "selected",
         "criterion": "mean-of-five-per-cost-entropic-risks",
         "episode_count": len(episodes),
-        "fixture_seeds": sorted({seed for seed, _ in episodes}),
+        f"{split}_seeds": sorted(seeds),
         "blockers": blockers,
         "model": {key: model[key] for key in model_fields} if model is not None else None,
         "band_width_by_fee_bps": band_width_by_fee_bps,
         "model_candidates": model_rows,
         "band_candidates_by_fee_bps": band_rows,
     }
+
+
+def select_fixture(
+    *,
+    episodes: Set[Episode],
+    checkpoints: Mapping[Checkpoint, ReplayResult],
+    bands: Mapping[tuple[int, float], ReplayResult],
+) -> dict:
+    """Возвращает аудит отбора по синтетическим эпизодам."""
+
+    return select_replay(split="fixture", episodes=episodes, checkpoints=checkpoints, bands=bands)
