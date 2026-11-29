@@ -93,6 +93,21 @@ def test_tiny_atm_premium_does_not_round_up_from_cdf_cancellation() -> None:
     assert funded.delta == 1.0
 
 
+@pytest.mark.parametrize("sigma", [1e-15, 1e-20])
+def test_exact_forward_strike_with_nonzero_funding_and_tiny_sigma(sigma: float) -> None:
+    rate = funding_to_continuous_rate(0.25, 1)
+    call = european_call(80, 100, 1, sigma, rate)
+    assert call.delta == pytest.approx(0.5, abs=1e-12)
+    assert call.price == pytest.approx(80 * sigma / math.sqrt(2 * math.pi), rel=1e-12, abs=0)
+
+    daily_rate = funding_to_continuous_rate(0.06, 252)
+    daily_call = european_call(42.0, 42.01, 1 / 252, sigma, daily_rate)
+    assert daily_call.delta == pytest.approx(0.5, abs=1e-12)
+    assert daily_call.price == pytest.approx(
+        42.0 * sigma * math.sqrt(1 / (252 * 2 * math.pi)), rel=1e-12, abs=0
+    )
+
+
 @pytest.mark.parametrize(
     "args",
     [
