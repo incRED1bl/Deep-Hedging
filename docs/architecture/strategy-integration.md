@@ -65,6 +65,16 @@ Use the burn-in cutoff file for its live call marks. When burn-in is zero, the c
 
 `cargo bench -p market-sim --bench scenario` times all four policies using the full fixture and JSON disk journals. It times opening plus all trading days, excluding journal removal and compilation.
 
+### Verify version 2 checkpoint and order parity
+
+The checked-in fixture covers the version 2 JSON object layout, round-trip parsing of binary64 values, and compensated summation of the products before adding the bias. The Rust tests run by default in `policy_batch` and check target shares and exact signed submitted lots, including when no order is submitted.
+
+From the Rust repository root, use CPython 3.12 and the Python source tree containing both the #48 `MlpCheckpoint` and #9 booked replay to verify the fixture.
+
+```sh
+PYTHONPATH=/path/to/python-checkout/src python3.12 scripts/verify_checkpoint_order_parity.py
+```
+
 ### Compare the exported checkpoint with Python
 
 With the #12 Python source on `PYTHONPATH`, point `NEURAL_CHECKPOINT` at its portable checkpoint and `NEURAL_REFERENCE` at a temporary JSON output path. The reference covers all five commission rates, no active call, both exposure signs, expiration, zero volatility, and partial positions measured in shares.
