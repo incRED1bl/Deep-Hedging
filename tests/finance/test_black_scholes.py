@@ -72,6 +72,27 @@ def test_price_discount_matches_the_ledgers_daily_funding_factor() -> None:
         funding_to_continuous_rate(-1, 1)
 
 
+@pytest.mark.parametrize("spot,delta", [(41.99, 0), (42.0, 0.5), (42.01, 1)])
+def test_deterministic_funded_strike_and_adjacent_ticks(spot: float, delta: float) -> None:
+    years = 1 / 252
+    rate = funding_to_continuous_rate(0.06)
+    at_boundary = spot == 42.0
+    call = european_call(spot, 42.01, years, 0, rate)
+    assert call.price == pytest.approx(0.01 if delta == 1 else 0)
+    assert call.delta == delta
+    assert call.gamma == (None if at_boundary else 0)
+    assert call.vega == pytest.approx(42.0 * math.sqrt(years / (2 * math.pi)) if at_boundary else 0)
+
+
+def test_tiny_atm_premium_does_not_round_up_from_cdf_cancellation() -> None:
+    precisely_booked = Instrument(8, 1_000_000, 10_000)
+    call = european_call(100, 100, 1, 1.253313886652673e-10)
+    assert call.price == pytest.approx(4.999999e-9, rel=1e-12, abs=0)
+    assert precisely_booked.price_units(call.price) == 0
+    funded = european_call(100, 100, 1, 1e-20, 1e-17)
+    assert funded.delta == 1.0
+
+
 @pytest.mark.parametrize(
     "args",
     [
