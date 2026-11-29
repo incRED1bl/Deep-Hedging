@@ -3,10 +3,12 @@ use market_sim::domain::hedging::{
     CallExposure, CallObservation, HedgingPolicy, Moneyness, Observation, PolicyError,
     TargetPosition,
 };
+use market_sim::domain::market::Side;
 use market_sim::domain::units::{
-    AnnualizedVolatility, ContractSize, FundingRate, MarketStep, OneWayCommissionRate, Shares,
-    TradingDays,
+    AgentId, AnnualizedVolatility, ContractSize, FundingRate, MarketStep, NetLots,
+    OneWayCommissionRate, Shares, TradingDays,
 };
+use market_sim::infrastructure::config::parse_scenario;
 use market_sim::infrastructure::neural_policy::{ModelError, NeuralPolicy};
 
 const MODEL: &str = include_str!("fixtures/prototype-model.json");
@@ -121,4 +123,36 @@ fn classical_policies_exercise_limits_and_position_sign() {
     let mut target = [empty_target()];
     policy.targets(&[obs], &mut target).unwrap();
     assert_eq!(target[0].target_shares.get(), -1.0);
+}
+
+#[test]
+fn zero_commission_leland_matches_bs_orders_at_a_lot_boundary() {
+    let scenario = parse_scenario(include_str!("fixtures/integrated-scenario.json")).unwrap();
+    let rate = FundingRate::new(0.0).unwrap();
+    let bs = ClassicalPolicy::new(ClassicalMethod::BlackScholes, rate, YEAR).unwrap();
+    let leland = ClassicalPolicy::new(ClassicalMethod::Leland, rate, YEAR).unwrap();
+    for (exposure, expected_side) in [(1, Side::Buy), (-1, Side::Sell)] {
+        let obs = observation(1.0, 10, 0.251_689_841_386_960_6, 0.0, exposure, 0.0);
+        let order = |policy: &ClassicalPolicy| {
+            let mut target = [empty_target()];
+            policy.targets(&[obs], &mut target).unwrap();
+            scenario
+                .limits
+                .hedge_order(
+                    scenario.instrument,
+                    AgentId::new(0),
+                    NetLots::new(0),
+                    target[0],
+                    scenario.initial_close,
+                )
+                .unwrap()
+                .unwrap()
+        };
+        let expected = order(&bs);
+        assert_eq!(
+            (expected.side(), expected.lots().get()),
+            (expected_side, 51)
+        );
+        assert_eq!(order(&leland), expected);
+    }
 }

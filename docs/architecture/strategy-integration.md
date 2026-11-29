@@ -22,7 +22,7 @@ The cutoff uses closing equity on the last burn-in day after its usual call sett
 ## Policies and reference artifacts
 
 - **Black–Scholes** uses the no-dividend call delta. The same price formula values provisional issues and marks for all four policy runs. [Black and Scholes, 1973](https://www.cs.princeton.edu/courses/archive/fall2000/cs323/resources/blackscholes.pdf)
-- **Leland** applies the call adjustment `variance = sigma² + sigma × one_way_commission × sqrt(8 × trading_days_per_year / pi)`. The order still pays the configured one-way commission. [Leland, 1985](https://onlinelibrary.wiley.com/doi/10.1111/j.1540-6261.1985.tb02383.x)
+- **Leland** applies the call adjustment `variance = sigma² + sigma × one_way_commission × sqrt(8 × trading_days_per_year / pi)`. At zero commission Leland uses the original volatility and produces the same orders as Black–Scholes. [Leland, 1985](https://onlinelibrary.wiley.com/doi/10.1111/j.1540-6261.1985.tb02383.x)
 - **No-trade band** keeps current holdings inside a symmetric interval centered at Black–Scholes delta × exposure. Outside the interval it targets the nearest edge. The fixture half-width is 5% of the call's underlying shares.
 - **Neural model** accepts version 1 JSON with six weights per hidden unit, a hidden bias and output weight per unit, and a shared output bias. It evaluates each hidden unit across all active batch rows using a reused inference buffer. It applies tanh to the hidden units and a sigmoid to the output, then multiplies by signed hedge exposure.
 

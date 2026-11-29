@@ -79,13 +79,14 @@ impl HedgingPolicy for ClassicalPolicy {
                 ClassicalMethod::Band { width } => width.0,
                 _ => 0.0,
             };
-            let volatility = if self.method == ClassicalMethod::Leland {
-                let adjustment = observation.commission.get()
-                    * (8.0 * f64::from(self.days_per_year.get()) / std::f64::consts::PI).sqrt();
-                annualized.sqrt() * (annualized + adjustment).sqrt()
-            } else {
-                annualized
-            };
+            let volatility =
+                if self.method == ClassicalMethod::Leland && observation.commission.get() != 0.0 {
+                    let adjustment = observation.commission.get()
+                        * (8.0 * f64::from(self.days_per_year.get()) / std::f64::consts::PI).sqrt();
+                    annualized.sqrt() * (annualized + adjustment).sqrt()
+                } else {
+                    annualized
+                };
             let years = f64::from(call.time_to_expiry.get()) / f64::from(self.days_per_year.get());
             let delta = call_terms(
                 call.moneyness.get(),
