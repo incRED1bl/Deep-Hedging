@@ -472,8 +472,14 @@ impl Ledger {
     }
 
     fn ensure_posting_step(&self, step: MarketStep) -> Result<(), AccountingError> {
-        if self.postings.last().is_some_and(|last| step < last.step) {
+        let last_step = self.postings.last().map_or(MarketStep::new(0), |p| p.step);
+        if step < last_step {
             return Err(AccountingError::BackdatedPosting(step));
+        }
+        if step > last_step
+            && let Some(contract) = self.active_calls().find(|call| call.expires_at() < step)
+        {
+            return Err(AccountingError::OverdueContract(contract.id()));
         }
         Ok(())
     }

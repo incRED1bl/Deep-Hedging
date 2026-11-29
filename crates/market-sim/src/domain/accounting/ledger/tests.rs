@@ -729,6 +729,38 @@ fn retry_finishes_a_truncated_funding_batch_without_paying_anyone_twice() {
 }
 
 #[test]
+fn overdue_call_rejects_newer_postings_and_leaves_its_expiry_recoverable() {
+    let mut ledger = ledger();
+    let contract = make_call(0, money(1));
+    ledger.issue_call(contract).unwrap();
+    let expiry = contract.expires_at();
+    let after_expiry = MarketStep::new(expiry.get() + 1);
+    let fill = fill(BUYER, SELLER);
+    ledger.book_fill(expiry, fill, commission()).unwrap();
+    let mut invalid_journal = ledger.postings().to_vec();
+    let mut late_fill = *invalid_journal.last().unwrap();
+    late_fill.step = after_expiry;
+    invalid_journal.push(late_fill);
+    let before = ledger.portfolios().to_vec();
+    let len = ledger.postings().len();
+    assert_eq!(
+        ledger.book_fill(after_expiry, fill, commission()),
+        Err(AccountingError::OverdueContract(contract.id())),
+    );
+    assert_eq!(ledger.portfolios(), before);
+    assert_eq!(ledger.postings().len(), len);
+    assert_eq!(
+        Ledger::replay(ledger.instrument, FEES, FUNDING, &invalid_journal).unwrap_err(),
+        AccountingError::OverdueContract(contract.id()),
+    );
+    assert_eq!(ledger.settle_expiring(expiry, price(12)), Ok(1));
+    ledger.book_fill(after_expiry, fill, commission()).unwrap();
+    let recovered = Ledger::replay(ledger.instrument, FEES, FUNDING, ledger.postings()).unwrap();
+    assert_eq!(recovered.portfolios(), ledger.portfolios());
+    assert!(recovered.active_call(SELLER).is_none());
+}
+
+#[test]
 fn complete_funding_replays_without_a_retry_snapshot_when_every_participant_was_paid() {
     let opening = [
         portfolio(0, 100),

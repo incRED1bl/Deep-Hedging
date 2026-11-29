@@ -15,7 +15,7 @@ The caller captures opening cash before fills. Interest is simple annual rate di
 
 Retrying an already funded step leaves balances and the journal unchanged while that step is current. When at least one participant earns zero interest after rounding, the ledger records one such participant at the end of the batch. If every participant earns nonzero interest, the full set of participant postings identifies completion. A ledger with only reserve accounts has no funding movements.
 
-Rotation issues each ordered buyer and seller pair at its phase, calculated as the pair index modulo the configured tenor. The default tenor is 20 trading days, so 40 hedgers receive two initial calls per close across steps 0 through 19. Step 20 settles the phase-zero contracts, then issues their replacements. Every new call has a unique ID. The application settles expiries at the last close and skips new issuance there.
+Rotation issues each ordered buyer and seller pair at its phase, calculated as the pair index modulo the configured tenor. The default tenor is 20 trading days, so 40 hedgers receive two initial calls per close across steps 0 through 19. Step 20 settles the phase-zero contracts, then issues their replacements. Every new call has a unique ID. A posting at a later step requires settlement of all earlier expiries. Fills and funding on the expiry step can precede settlement. The application settles expiries at the last close and skips new issuance there.
 
 ## Journal and terminal value
 
