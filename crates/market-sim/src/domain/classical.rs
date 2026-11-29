@@ -155,7 +155,21 @@ impl CallPricing {
             };
             return (delta, (moneyness - strike).max(0.0));
         }
-        let standardized = (moneyness.ln() + log_growth) / total_volatility;
+        let log_spot = moneyness.ln();
+        let mut log_forward = log_spot + log_growth;
+        // Around the funded strike, adding opposing logarithms can erase the sign
+        // or introduce a spurious move larger than a narrow volatility interval.
+        let cancellation_range = log_spot
+            .abs()
+            .min(log_growth.abs())
+            .min(std::f64::consts::LN_2);
+        if log_forward.abs() < cancellation_range {
+            let strike = self.discounted_strike(remaining.get(), log_growth);
+            if strike.is_normal() {
+                log_forward = ((moneyness - strike) / strike).ln_1p();
+            }
+        }
+        let standardized = log_forward / total_volatility;
         let half_volatility = total_volatility / 2.0;
         let delta = normal_cdf(standardized + half_volatility);
         let lower = standardized - half_volatility;

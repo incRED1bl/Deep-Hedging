@@ -471,13 +471,6 @@ fn invalid_scenario_and_overflow_report_the_failed_operation() {
     assert!(matches!(error, SimulationError::Market(_)));
     assert!(error.to_string().starts_with("market day"));
 
-    let mut invalid_funding = scenario;
-    invalid_funding.funding_rate = FundingRate::new(-252.0).unwrap();
-    let Err(error) = Simulation::new(invalid_funding, &neural, &SeededShocks, &mut journal) else {
-        panic!("a zero funding factor cannot discount an option issue");
-    };
-    assert!(matches!(error, SimulationError::Domain(_)));
-
     let mut expensive = scenario;
     let currency = scenario.instrument.tick_value_per_share.get().currency();
     expensive.instrument.tick_value_per_share =
@@ -601,6 +594,41 @@ fn an_empty_rotation_phase_keeps_live_call_marks_and_skips_the_issue_quote() {
     assert_eq!(simulation.ledger().portfolios(), opening_portfolios);
     assert_eq!(simulation.ledger().active_calls().count(), 1);
     assert_eq!(journal.0.len(), 1);
+}
+
+#[test]
+fn scenario_funding_validation_precedes_publication_with_no_hedgers() {
+    let mut raw: serde_json::Value = serde_json::from_str(SCENARIO).unwrap();
+    raw["trading_days_per_year"] = 1.into();
+    raw["population"]["hedgers"] = 0.into();
+    let template = parse_scenario(&raw.to_string()).unwrap();
+    let policy = NeuralPolicy::from_json(MODEL, TradingDays::new(1)).unwrap();
+    for (rate, valid) in [
+        (-1.0, false),
+        (-1.000_000_001, false),
+        (-0.999_999_999, true),
+    ] {
+        raw["annual_funding_rate"] = rate.into();
+        let mut typed = template;
+        typed.funding_rate = FundingRate::new(rate).unwrap();
+        let mut journal = CapturedJournal::default();
+        let simulation_valid = Simulation::new(typed, &policy, &SeededShocks, &mut journal).is_ok();
+        assert_eq!(
+            (simulation_valid, !journal.0.is_empty()),
+            (valid, valid),
+            "rate {rate}"
+        );
+        assert_eq!(parse_scenario(&raw.to_string()).is_ok(), valid);
+        assert_eq!(
+            ClassicalPolicy::new(
+                ClassicalMethod::BlackScholes,
+                typed.funding_rate,
+                typed.trading_days_per_year
+            )
+            .is_ok(),
+            valid
+        );
+    }
 }
 
 #[test]

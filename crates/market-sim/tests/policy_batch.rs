@@ -245,3 +245,56 @@ fn pricing_rejects_a_nonpositive_daily_funding_factor() {
         );
     }
 }
+
+#[test]
+fn tiny_positive_volatility_keeps_the_forward_delta_at_the_funded_strike() {
+    let policy = ClassicalPolicy::new(
+        ClassicalMethod::BlackScholes,
+        FundingRate::new(0.25).unwrap(),
+        TradingDays::new(1),
+    )
+    .unwrap();
+    for (remaining, spot, strike) in [(1, 80_u32, 100_u32), (2, 64, 100)] {
+        for (ticks, expected) in [(spot, 50.0), (spot - 1, 0.0), (spot + 1, 100.0)] {
+            let obs = observation(
+                f64::from(ticks) / f64::from(strike),
+                remaining,
+                1e-18,
+                0.0,
+                100,
+                0.0,
+            );
+            let mut target = [empty_target()];
+            policy.targets(&[obs], &mut target).unwrap();
+            assert_eq!(
+                target[0].target_shares.get(),
+                expected,
+                "{ticks}/{strike}, {remaining} days"
+            );
+        }
+    }
+    // One-year ATM-forward delta is Phi(sigma/2), including at ordinary volatility.
+    let mut target = [empty_target()];
+    policy
+        .targets(&[observation(0.8, 1, 0.2, 0.0, 100, 0.0)], &mut target)
+        .unwrap();
+    assert!((target[0].target_shares.get() - 53.982_783_727_702_9).abs() < 1e-12);
+}
+
+#[test]
+fn subnormal_discount_keeps_forward_moneyness_in_the_log_domain() {
+    let policy = ClassicalPolicy::new(
+        ClassicalMethod::BlackScholes,
+        FundingRate::new(1.0).unwrap(),
+        TradingDays::new(1),
+    )
+    .unwrap();
+    // With 100% simple daily funding, the forward strike for 1023 days is 2^-1023.
+    let days = 1023;
+    let sigma = 0.1;
+    let observation = observation(f64::MIN_POSITIVE / 2.0, days, sigma, 0.0, 1, 0.0);
+    let mut target = [empty_target()];
+    policy.targets(&[observation], &mut target).unwrap();
+    let expected = 0.5 * libm::erfc(-sigma * f64::from(days).sqrt() / (2.0 * 2.0_f64.sqrt()));
+    assert!((target[0].target_shares.get() - expected).abs() < 1e-13);
+}
