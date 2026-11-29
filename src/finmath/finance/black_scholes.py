@@ -5,7 +5,8 @@ AI assistance: ChatGPT; checked against analytic limits and finite differences.
 """
 
 from dataclasses import dataclass
-from math import erfc, exp, isfinite, log, log1p, pi, sqrt
+from math import erf, erfc, exp, isfinite, log, log1p, pi, sqrt
+from sys import float_info
 
 from .accounting import RATE_SCALE, _rate_units
 
@@ -50,8 +51,9 @@ def european_call(
         gap = spot - strike
         return CallMetrics(max(gap, 0.0), _step_delta(gap), None if gap == 0 else 0.0, 0.0)
 
+    log_discount = -rate * years
     try:
-        discounted_strike = strike * exp(-rate * years)
+        discounted_strike = strike * exp(log_discount)
     except OverflowError as error:
         raise ValueError("discounted strike exceeds float range") from error
     if not isfinite(discounted_strike):
@@ -61,16 +63,22 @@ def european_call(
         raise ValueError("total volatility exceeds float range")
     if total_vol == 0:
         gap = spot - discounted_strike
+        # Discounting can move an exact forward strike by one floating-point rounding.
+        if log_discount != 0 and abs(gap) / max(spot, discounted_strike) <= float_info.epsilon:
+            gap = 0.0
         vega = spot * sqrt(years / (2 * pi)) if gap == 0 else 0.0
         return CallMetrics(max(gap, 0.0), _step_delta(gap), None if gap == 0 else 0.0, vega)
 
-    d1 = (log(spot) - log(strike) + rate * years) / total_vol + total_vol / 2
+    forward_log = log(spot) - log(strike) - log_discount
+    d1 = forward_log / total_vol + total_vol / 2
     d2 = d1 - total_vol
     delta = _cdf(d1)
     density = exp(-0.5 * d1 * d1) / sqrt(2 * pi)
     intrinsic = max(spot - discounted_strike, 0.0)
+    if forward_log == 0.0:
+        price = spot * erf(total_vol / (2 * sqrt(2)))
     # Evaluate the out-of-the-money leg, then use parity for an ITM call.
-    if spot > discounted_strike:
+    elif spot > discounted_strike:
         price = intrinsic + discounted_strike * _cdf(-d2) - spot * _cdf(-d1)
     else:
         price = spot * delta - discounted_strike * _cdf(d2)

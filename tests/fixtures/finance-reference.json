@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "source": "Hand-calculated two-day partial-fill/expiry scenarios for issue #5. AI assistance: ChatGPT.",
+  "source": "Pricing, funding and two-day partial-fill/expiry controls for issue #5. AI assistance: ChatGPT.",
   "instrument": {
     "cash_decimal_places": 2,
     "tick_value_per_share": 1,
@@ -30,6 +30,41 @@
       "delta": 1,
       "gamma": 0,
       "vega": 0
+    }
+  ],
+  "funding_pricing_cases": [
+    {
+      "name": "issue_at_spot",
+      "spot": 100,
+      "strike": 100,
+      "remaining_days": 1,
+      "days_per_year": 1,
+      "volatility": 0,
+      "annual_simple_rate": 0.25,
+      "expected_price_units": 2000,
+      "expected_delta": 1
+    },
+    {
+      "name": "live_itm_mark",
+      "spot": 120,
+      "strike": 100,
+      "remaining_days": 1,
+      "days_per_year": 1,
+      "volatility": 0,
+      "annual_simple_rate": 0.25,
+      "expected_price_units": 4000,
+      "expected_delta": 1
+    },
+    {
+      "name": "below_funded_strike",
+      "spot": 79,
+      "strike": 100,
+      "remaining_days": 1,
+      "days_per_year": 1,
+      "volatility": 0,
+      "annual_simple_rate": 0.25,
+      "expected_price_units": 0,
+      "expected_delta": 0
     }
   ],
   "accounting_cases": [
