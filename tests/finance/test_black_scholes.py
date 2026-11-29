@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from finmath.finance import european_call, funding_to_continuous_rate
+from finmath.finance import Instrument, european_call, funding_to_continuous_rate
 
 
 def test_standard_call_value_and_greeks() -> None:
@@ -97,3 +97,21 @@ def test_shared_pricing_fixtures() -> None:
         )
         for key in ("price", "delta", "gamma", "vega"):
             assert getattr(metrics, key) == pytest.approx(case[key], abs=1e-12)
+
+
+def test_shared_funding_pricing_fixtures() -> None:
+    path = Path(__file__).parent.parent / "fixtures/finance-reference.json"
+    fixture = json.loads(path.read_text())
+    instrument = Instrument(**fixture["instrument"])
+    for case in fixture["funding_pricing_cases"]:
+        days_per_year = case["days_per_year"]
+        rate = funding_to_continuous_rate(case["annual_simple_rate"], days_per_year)
+        metrics = european_call(
+            case["spot"],
+            case["strike"],
+            case["remaining_days"] / days_per_year,
+            case["volatility"],
+            rate,
+        )
+        assert instrument.price_units(metrics.price) == case["expected_price_units"], case["name"]
+        assert metrics.delta == case["expected_delta"], case["name"]
