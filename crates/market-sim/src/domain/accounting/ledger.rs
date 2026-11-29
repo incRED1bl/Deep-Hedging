@@ -64,6 +64,7 @@ pub enum AccountingError {
     OverdueContract(ContractId),
     InvalidSettlement(ContractId),
     InvalidFundingSnapshot,
+    UnreconciledFunding(MarketStep),
     UnknownMark(ContractId),
     MissingMark(ContractId),
     Conservation,
@@ -104,6 +105,13 @@ impl fmt::Display for AccountingError {
             }
             Self::InvalidFundingSnapshot => {
                 formatter.write_str("invalid opening snapshot for funding")
+            }
+            Self::UnreconciledFunding(step) => {
+                write!(
+                    formatter,
+                    "reconcile funding for market step {}",
+                    step.get()
+                )
             }
             Self::UnknownMark(id) => write!(formatter, "mark for inactive contract {}", id.get()),
             Self::MissingMark(id) => write!(formatter, "missing mark for contract {}", id.get()),
@@ -205,6 +213,13 @@ impl Ledger {
         let mut funding_step = None;
         let mut funded_participants = BTreeSet::new();
         for posting in &postings[opening.len()..] {
+            // Older journals can advance without recording zero-interest participants.
+            // A later persisted posting closes that historical step for replay.
+            if let FundingState::ReplayedPayments(step) = ledger.funding_state
+                && posting.step > step
+            {
+                ledger.funding_state = FundingState::Complete(step);
+            }
             if let PostingKind::Fill { fill, notional, .. } = posting.kind
                 && ledger.instrument.notional(fill.price(), fill.lots())? != notional
             {
@@ -476,10 +491,13 @@ impl Ledger {
         if step < last_step {
             return Err(AccountingError::BackdatedPosting(step));
         }
-        if step > last_step
-            && let Some(contract) = self.active_calls().find(|call| call.expires_at() < step)
-        {
-            return Err(AccountingError::OverdueContract(contract.id()));
+        if step > last_step {
+            if self.funding_state == FundingState::ReplayedPayments(last_step) {
+                return Err(AccountingError::UnreconciledFunding(last_step));
+            }
+            if let Some(contract) = self.active_calls().find(|call| call.expires_at() < step) {
+                return Err(AccountingError::OverdueContract(contract.id()));
+            }
         }
         Ok(())
     }
