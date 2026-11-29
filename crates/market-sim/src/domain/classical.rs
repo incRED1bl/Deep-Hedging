@@ -1,4 +1,6 @@
-use super::hedging::{CallExposure, HedgingPolicy, Observation, PolicyError, TargetPosition};
+use super::hedging::{
+    CallExposure, HedgingPolicy, Observation, PolicyError, PolicyProvenance, TargetPosition,
+};
 use super::units::{DomainError, FundingRate, Shares, TradingDays};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -13,6 +15,10 @@ pub enum ClassicalMethod {
 pub struct BandWidth(f64);
 
 impl BandWidth {
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+
     pub fn new(width: f64) -> Result<Self, DomainError> {
         if !(0.0..=1.0).contains(&width) {
             return Err(DomainError::InvalidValue("hedge band width"));
@@ -46,6 +52,14 @@ impl ClassicalPolicy {
 }
 
 impl HedgingPolicy for ClassicalPolicy {
+    fn provenance(&self) -> PolicyProvenance<'_> {
+        PolicyProvenance::Classical {
+            method: self.method,
+            annual_funding_rate: self.annual_rate,
+            days_per_year: self.days_per_year,
+        }
+    }
+
     fn targets(
         &self,
         observations: &[Observation],

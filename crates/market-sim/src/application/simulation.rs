@@ -10,7 +10,7 @@ use crate::domain::accounting::{Portfolio, PremiumPerShare};
 use crate::domain::classical::call_terms;
 use crate::domain::hedging::{
     CallExposure, CallObservation, HedgingPolicy, Moneyness, Observation, PolicyError,
-    TargetPosition,
+    PolicyProvenance, TargetPosition,
 };
 use crate::domain::units::{
     AgentId, CashUnits, ContractId, DomainError, Money, NetLots, PriceTicks, TradingDays,
@@ -42,6 +42,15 @@ pub struct DayRecord {
 }
 
 pub trait JournalSink {
+    /// Publish the opening record with the selected policy's provenance.
+    fn publish_opening(
+        &mut self,
+        day: &DayRecord,
+        _policy: PolicyProvenance<'_>,
+    ) -> io::Result<()> {
+        self.publish(day)
+    }
+
     /// Publish one complete record and leave earlier records intact on error.
     fn publish(&mut self, day: &DayRecord) -> io::Result<()>;
 }
@@ -140,24 +149,27 @@ impl<'a> Simulation<'a> {
                 .map_err(SimulationError::from)
         })?;
         journal
-            .publish(&DayRecord {
-                market: MarketRecord {
-                    state,
-                    fills: Vec::new(),
-                    traded_lots: 0,
-                    positions: CohortPositions::default(),
+            .publish_opening(
+                &DayRecord {
+                    market: MarketRecord {
+                        state,
+                        fills: Vec::new(),
+                        traded_lots: 0,
+                        positions: CohortPositions::default(),
+                    },
+                    included_in_metrics: false,
+                    metadata: Some(RunMetadata {
+                        scenario,
+                        fee_account,
+                        funding_account,
+                        call_buyer,
+                    }),
+                    postings: ledger.postings().to_vec(),
+                    burn_in_marks: None,
+                    terminal: None,
                 },
-                included_in_metrics: false,
-                metadata: Some(RunMetadata {
-                    scenario,
-                    fee_account,
-                    funding_account,
-                    call_buyer,
-                }),
-                postings: ledger.postings().to_vec(),
-                burn_in_marks: None,
-                terminal: None,
-            })
+                policy.provenance(),
+            )
             .map_err(SimulationError::Journal)?;
 
         let last_step = scenario.burn_in.get() + scenario.observed_days.get();

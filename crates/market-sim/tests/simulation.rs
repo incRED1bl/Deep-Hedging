@@ -595,3 +595,98 @@ fn an_empty_rotation_phase_keeps_live_call_marks_and_skips_the_issue_quote() {
     assert_eq!(simulation.ledger().active_calls().count(), 1);
     assert_eq!(journal.0.len(), 1);
 }
+
+#[test]
+fn opening_journal_identifies_the_selected_policy_and_checkpoint() {
+    use serde_json::{Value, json};
+
+    let mut scenario = parse_scenario(SCENARIO).unwrap();
+    scenario.burn_in = TradingDays::new(0);
+    scenario.observed_days = TradingDays::new(1);
+    let classical = |method| {
+        ClassicalPolicy::new(
+            method,
+            scenario.funding_rate,
+            scenario.trading_days_per_year,
+        )
+        .unwrap()
+    };
+    let bs = classical(ClassicalMethod::BlackScholes);
+    let leland = classical(ClassicalMethod::Leland);
+    let band = classical(ClassicalMethod::Band {
+        width: BandWidth::new(0.125).unwrap(),
+    });
+    let mut different_model: Value = serde_json::from_str(MODEL).unwrap();
+    different_model["output_bias"] = json!(0.875);
+    let different_model = different_model.to_string();
+    let neural = NeuralPolicy::from_json(MODEL, scenario.trading_days_per_year).unwrap();
+    let other_neural =
+        NeuralPolicy::from_json(&different_model, scenario.trading_days_per_year).unwrap();
+    let other_bs = ClassicalPolicy::new(
+        ClassicalMethod::BlackScholes,
+        FundingRate::new(0.125).unwrap(),
+        TradingDays::new(365),
+    )
+    .unwrap();
+    let other_day_count = NeuralPolicy::from_json(MODEL, TradingDays::new(360)).unwrap();
+    let custom = AuditedPolicy {
+        policy: &bs,
+        observations: RefCell::default(),
+    };
+    let cases: [(&dyn HedgingPolicy, Value); 8] = [
+        (
+            &other_bs,
+            json!({"method":"bs", "annual_funding_rate":0.125, "trading_days_per_year":365}),
+        ),
+        (
+            &other_day_count,
+            json!({"method":"neural", "checkpoint_json":MODEL, "trading_days_per_year":360}),
+        ),
+        (
+            &bs,
+            json!({"method": "bs", "annual_funding_rate":0.0, "trading_days_per_year":252}),
+        ),
+        (
+            &leland,
+            json!({"method": "leland", "annual_funding_rate":0.0, "trading_days_per_year":252}),
+        ),
+        (
+            &band,
+            json!({"method": "band", "half_width": 0.125, "annual_funding_rate":0.0, "trading_days_per_year":252}),
+        ),
+        (
+            &neural,
+            json!({"method": "neural", "checkpoint_json": MODEL, "trading_days_per_year":252}),
+        ),
+        (
+            &other_neural,
+            json!({"method": "neural", "checkpoint_json": different_model, "trading_days_per_year":252}),
+        ),
+        (&custom, json!({"method": "custom"})),
+    ];
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    for (index, (policy, expected)) in cases.iter().enumerate() {
+        let directory = std::env::temp_dir().join(format!(
+            "market-sim-policy-{}-{nonce}-{index}",
+            std::process::id()
+        ));
+        let mut journal = JsonDirectoryJournal::new(&directory).unwrap();
+        Simulation::new(scenario, *policy, &SeededShocks, &mut journal)
+            .unwrap()
+            .run()
+            .unwrap();
+        let record = |step: &str| -> Value {
+            serde_json::from_reader(fs::File::open(directory.join(step)).unwrap()).unwrap()
+        };
+        let opening = record("0000000000.json");
+        let next = record("0000000001.json");
+        fs::remove_dir_all(directory).unwrap();
+        assert_eq!(&opening["metadata"]["policy"], expected);
+        assert_eq!(opening["metadata"]["annual_funding_rate"], 0.0);
+        assert_eq!(opening["metadata"]["trading_days_per_year"], 252);
+        assert!(next["metadata"].is_null());
+    }
+}

@@ -9,6 +9,8 @@ use crate::application::market_day::PositionAggregate;
 use crate::application::simulation::{DayRecord, JournalSink, RunMetadata};
 use crate::domain::accounting::ledger::{Posting, PostingKind};
 use crate::domain::accounting::{OptionContract, PremiumPerShare};
+use crate::domain::classical::ClassicalMethod;
+use crate::domain::hedging::PolicyProvenance;
 use crate::domain::units::{AgentId, ContractId, Money};
 
 /// Publish each completed day with an atomic hard link in a fresh directory.
@@ -22,14 +24,16 @@ impl JsonDirectoryJournal {
         fs::create_dir(&directory)?;
         Ok(Self { directory })
     }
-}
 
-impl JournalSink for JsonDirectoryJournal {
-    fn publish(&mut self, day: &DayRecord) -> io::Result<()> {
+    fn write_record(
+        &self,
+        day: &DayRecord,
+        policy: Option<PolicyProvenance<'_>>,
+    ) -> io::Result<()> {
         let committed = self
             .directory
             .join(format!("{:010}.json", day.market.state.step.get()));
-        let mut bytes = serde_json::to_vec(&day_json(day)).map_err(io::Error::other)?;
+        let mut bytes = serde_json::to_vec(&day_json(day, policy)).map_err(io::Error::other)?;
         bytes.push(b'\n');
         let staged = committed.with_extension("staged");
         let mut file = File::create_new(&staged)?;
@@ -41,7 +45,17 @@ impl JournalSink for JsonDirectoryJournal {
     }
 }
 
-fn day_json(day: &DayRecord) -> Value {
+impl JournalSink for JsonDirectoryJournal {
+    fn publish_opening(&mut self, day: &DayRecord, policy: PolicyProvenance<'_>) -> io::Result<()> {
+        self.write_record(day, Some(policy))
+    }
+
+    fn publish(&mut self, day: &DayRecord) -> io::Result<()> {
+        self.write_record(day, None)
+    }
+}
+
+fn day_json(day: &DayRecord, policy: Option<PolicyProvenance<'_>>) -> Value {
     let state = day.market.state;
     let positions = day.market.positions;
     let terminal = day.terminal.as_ref().map(|terminal| {
@@ -67,7 +81,7 @@ fn day_json(day: &DayRecord) -> Value {
             "hedgers": aggregate(positions.hedgers),
         },
         "postings": postings,
-        "metadata": day.metadata.map(metadata_json),
+        "metadata": day.metadata.map(|metadata| metadata_json(metadata, policy)),
         "burn_in_marks": day.burn_in_marks.as_ref().map(marks_json),
         "terminal": terminal,
     })
@@ -87,11 +101,42 @@ fn pnl_json(values: &[(AgentId, Money)]) -> Vec<Value> {
         .collect()
 }
 
-fn metadata_json(metadata: RunMetadata) -> Value {
+fn policy_json(policy: PolicyProvenance<'_>) -> Value {
+    match policy {
+        PolicyProvenance::Classical {
+            method,
+            annual_funding_rate,
+            days_per_year,
+        } => {
+            let mut details = match method {
+                ClassicalMethod::BlackScholes => json!({"method": "bs"}),
+                ClassicalMethod::Leland => json!({"method": "leland"}),
+                ClassicalMethod::Band { width } => {
+                    json!({"method": "band", "half_width": width.get()})
+                }
+            };
+            details["annual_funding_rate"] = json!(annual_funding_rate.get());
+            details["trading_days_per_year"] = json!(days_per_year.get());
+            details
+        }
+        PolicyProvenance::Neural {
+            checkpoint_json,
+            days_per_year,
+        } => json!({
+            "method": "neural",
+            "checkpoint_json": checkpoint_json,
+            "trading_days_per_year": days_per_year.get(),
+        }),
+        PolicyProvenance::Custom => json!({"method": "custom"}),
+    }
+}
+
+fn metadata_json(metadata: RunMetadata, policy: Option<PolicyProvenance<'_>>) -> Value {
     let scenario = metadata.scenario;
     let instrument = scenario.instrument;
     json!({
         "seed": scenario.seed,
+        "policy": policy.map(policy_json),
         "burn_in_days": scenario.burn_in.get(),
         "observed_days": scenario.observed_days.get(),
         "one_way_commission": scenario.commission.get(),

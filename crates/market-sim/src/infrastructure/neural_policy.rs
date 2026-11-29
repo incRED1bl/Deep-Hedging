@@ -3,7 +3,9 @@ use std::cell::RefCell;
 use serde::Deserialize;
 
 use crate::domain::classical::hedge_exposure;
-use crate::domain::hedging::{HedgingPolicy, Observation, PolicyError, TargetPosition};
+use crate::domain::hedging::{
+    HedgingPolicy, Observation, PolicyError, PolicyProvenance, TargetPosition,
+};
 use crate::domain::units::{Shares, TradingDays};
 
 const FEATURES: usize = 6;
@@ -46,6 +48,7 @@ struct Model {
 #[derive(Clone, Debug)]
 pub struct NeuralPolicy {
     model: Model,
+    checkpoint_json: Box<str>,
     days_per_year: TradingDays,
     rows: RefCell<Vec<InferenceRow>>,
 }
@@ -66,6 +69,7 @@ impl NeuralPolicy {
         }
         Ok(Self {
             model,
+            checkpoint_json: input.into(),
             days_per_year,
             rows: RefCell::new(Vec::new()),
         })
@@ -73,6 +77,13 @@ impl NeuralPolicy {
 }
 
 impl HedgingPolicy for NeuralPolicy {
+    fn provenance(&self) -> PolicyProvenance<'_> {
+        PolicyProvenance::Neural {
+            checkpoint_json: &self.checkpoint_json,
+            days_per_year: self.days_per_year,
+        }
+    }
+
     fn targets(
         &self,
         observations: &[Observation],
