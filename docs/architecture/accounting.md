@@ -29,12 +29,12 @@ All cash and lots reconcile across the participant and reserve accounts. Market 
 
 ## Hand-calculated verification
 
-The auction fixture starts a hedger with `$200` and two shares worth `$100` each. The hedger sells a call on two shares with a `$100` strike and a `$2.50` premium per share. A three-share buy order fills one share at `$100`. The buyer pays `$100.10` in total, the seller receives `$99.90`, and the fee account receives `$0.20`. The fill leaves the hedger with three shares. Interest on the hedger's `$205` opening cash rounds to `$0.21`, leaving `$105.11` of cash before settlement.
+The auction fixture starts a hedger with `$200` and two shares worth `$100` each. The hedger sells a call on two shares with a `$100` strike and a `$2.50` premium per share. A three-share buy order fills one share at `$100`. The buyer pays `$100.10` in total, the seller receives `$99.90`, and the fee account receives `$0.20`. The fill leaves the hedger with three shares. Interest on the hedger's `$205` opening cash rounds to `$0.21`, leaving `$105.11` at the first close. The hedger earns another `$0.11` each day from day 2 through day 20. Cash before settlement on day 20 is `$107.20`.
 
 | Ending close | Call payoff | Hedger cash | Hedger stock value | Hedger P&L |
 | ---: | ---: | ---: | ---: | ---: |
-| $110.00 | $20.00 | $85.11 | $330.00 | $15.11 |
-| $100.00 | $0.00 | $105.11 | $300.00 | $5.11 |
-| $90.00 | $0.00 | $105.11 | $270.00 | -$24.89 |
+| $110.00 | $20.00 | $87.20 | $330.00 | $17.20 |
+| $100.00 | $0.00 | $107.20 | $300.00 | $7.20 |
+| $90.00 | $0.00 | $107.20 | $270.00 | -$22.80 |
 
 The integration fixture replays each case from actual auction fills and cash postings. The separate Python/DL reference comparison remains pending under [issue #5](https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/issues/5).
