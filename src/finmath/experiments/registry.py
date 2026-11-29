@@ -6,12 +6,14 @@ import hashlib
 import json
 import math
 import re
+import shutil
 import sqlite3
 from collections.abc import Callable, Iterator
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import perf_counter
 
 from finmath.data_release import read_seeds, sha256_file
@@ -199,7 +201,7 @@ def _fixture(run: Run) -> Outcome:
     )
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", type=Path, required=True)
     parser.add_argument("--seeds", type=Path, required=True, help="fixture seeds only")
@@ -211,37 +213,44 @@ def main() -> None:
     parser.add_argument("--market-executable", type=Path, help="built Rust run_scenario fixture")
     parser.add_argument("--simulator-commit", help="Git commit used to build --market-executable")
     parser.add_argument("--limit", type=int, help="maximum runs to attempt on this invocation")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if (args.market_executable is None) != (args.simulator_commit is None):
         parser.error("--market-executable and --simulator-commit must be supplied together")
     try:
-        config = json.loads(args.config.read_text(encoding="utf-8"))
-        model = args.model.read_bytes()
-        execute = _fixture
-        simulator = None
-        if args.market_executable is not None:
-            from finmath.experiments.market_fixture import run_market_fixture
+        with ExitStack() as resources:
+            config = json.loads(args.config.read_text(encoding="utf-8"))
+            model = args.model.read_bytes()
+            execute = _fixture
+            simulator = None
+            if args.market_executable is not None:
+                from finmath.experiments.market_fixture import run_market_fixture
 
-            simulator = {
-                "commit": args.simulator_commit,
-                "executable_sha256": sha256_file(args.market_executable),
-            }
+                executable_dir = Path(
+                    resources.enter_context(TemporaryDirectory(prefix="hedging-bin-"))
+                )
+                executable = executable_dir / args.market_executable.name
+                shutil.copyfile(args.market_executable, executable)
+                executable.chmod(0o500)
+                simulator = {
+                    "commit": args.simulator_commit,
+                    "executable_sha256": sha256_file(executable),
+                }
 
-            def execute(run: Run) -> Outcome:
-                return Outcome(*run_market_fixture(args.market_executable, model, config, run))
+                def execute(run: Run) -> Outcome:
+                    return Outcome(*run_market_fixture(executable, model, config, run))
 
-        initialize(
-            args.database,
-            seeds=read_seeds(args.seeds),
-            commit=args.commit,
-            config=config,
-            data_hash=sha256_file(args.data),
-            model_hash=hashlib.sha256(model).hexdigest(),
-            simulator=simulator,
-        )
-        summary = run_pending(
-            args.database, execute, retry_failed=args.retry_failed, limit=args.limit
-        )
+            initialize(
+                args.database,
+                seeds=read_seeds(args.seeds),
+                commit=args.commit,
+                config=config,
+                data_hash=sha256_file(args.data),
+                model_hash=hashlib.sha256(model).hexdigest(),
+                simulator=simulator,
+            )
+            summary = run_pending(
+                args.database, execute, retry_failed=args.retry_failed, limit=args.limit
+            )
     except (OSError, ValueError, sqlite3.Error) as error:
         parser.exit(1, f"Experiment registry failed: {error}\n")
     print(_json(summary))

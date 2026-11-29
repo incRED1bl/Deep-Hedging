@@ -1,4 +1,5 @@
 # AI assistance: OpenAI ChatGPT. All seeds and outcomes in this module are fixtures.
+import hashlib
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -8,7 +9,8 @@ from threading import Lock
 
 import pytest
 
-from finmath.experiments.registry import Outcome, Run, fixture_plan, initialize, run_pending
+from finmath.experiments import market_fixture
+from finmath.experiments.registry import Outcome, Run, fixture_plan, initialize, main, run_pending
 
 SEEDS = list(range(1000, 1050))
 CONFIG = {"population": 200, "burn_in_days": 500, "observed_days": 2000}
@@ -121,3 +123,59 @@ def test_limit_resumes_with_all_policies_and_costs_of_a_seed(tmp_path: Path) -> 
             model_hash="c" * 64,
             simulator={"commit": "d" * 40, "executable_sha256": "e" * 64},
         )
+
+
+def test_market_cli_executes_the_hashed_copy_after_source_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "market.sqlite"
+    seeds = tmp_path / "seeds.json"
+    seeds.write_text(json.dumps([str(seed) for seed in SEEDS]))
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps(CONFIG))
+    source = tmp_path / "run_scenario"
+    source.write_bytes(b"first executable")
+    replacement = tmp_path / "rebuilt"
+    replacement.write_bytes(b"rebuilt executable")
+    executions = []
+
+    def run_copy(executable: Path, model: bytes, config: dict, run: Run) -> tuple[dict, list[dict]]:
+        assert executable != source
+        assert executable.read_bytes() == b"first executable"
+        executions.append(executable)
+        if len(executions) == 1:
+            replacement.replace(source)
+        result = success(run)
+        return result.metrics, result.aggregates
+
+    monkeypatch.setattr(market_fixture, "run_market_fixture", run_copy)
+    main(
+        [
+            "--database",
+            str(db),
+            "--seeds",
+            str(seeds),
+            "--config",
+            str(config),
+            "--data",
+            str(seeds),
+            "--model",
+            str(seeds),
+            "--commit",
+            "a" * 40,
+            "--market-executable",
+            str(source),
+            "--simulator-commit",
+            "b" * 40,
+            "--limit",
+            "2",
+        ]
+    )
+    assert len(executions) == 2 and executions[0] == executions[1]
+    assert source.read_bytes() == b"rebuilt executable"
+    assert not executions[0].exists()
+    with closing(sqlite3.connect(db)) as connection:
+        (manifest,) = connection.execute("SELECT manifest_json FROM provenance").fetchone()
+    assert json.loads(manifest)["simulator"]["executable_sha256"] == (
+        hashlib.sha256(b"first executable").hexdigest()
+    )
