@@ -586,6 +586,10 @@ fn errors_describe_the_failed_operation() {
         (AccountingError::OverdueContract(ID), "missed its expiry"),
         (AccountingError::InvalidSettlement(ID), "invalid settlement"),
         (AccountingError::InvalidFundingSnapshot, "opening snapshot"),
+        (
+            AccountingError::UnreconciledFunding(TODAY),
+            "reconcile funding for market step 1",
+        ),
         (AccountingError::UnknownMark(ID), "inactive contract"),
         (AccountingError::MissingMark(ID), "missing mark"),
         (AccountingError::Conservation, "reconcile"),
@@ -838,4 +842,86 @@ fn legacy_sparse_funding_preserves_intervening_fills_and_rejects_duplicates() {
         Ledger::replay(ledger.instrument, FEES, FUNDING, &legacy).unwrap_err(),
         AccountingError::InvalidPosting
     );
+}
+
+#[test]
+fn replayed_funding_requires_reconciliation_before_the_next_step() {
+    let opening = [
+        portfolio(0, 100),
+        portfolio(0, 100),
+        portfolio(0, 0),
+        portfolio(0, 0),
+        portfolio(0, 0),
+    ];
+    let mut expected = Ledger::new(instrument(1_000_000), &opening, FEES, FUNDING).unwrap();
+    let rate = FundingRate::new(0.01).unwrap();
+    let days = TradingDays::new(1);
+    let fill = fill(BUYER, SELLER);
+    expected
+        .accrue_funding(TODAY, &opening, rate, days)
+        .unwrap();
+    let prefix = expected.postings()[..opening.len() + 1].to_vec();
+    let mut restored = Ledger::replay(expected.instrument, FEES, FUNDING, &prefix).unwrap();
+    let partial = restored.portfolios().to_vec();
+
+    assert_eq!(
+        restored.book_fill(TOMORROW, fill, commission()),
+        Err(AccountingError::UnreconciledFunding(TODAY))
+    );
+    assert_eq!(
+        restored.accrue_funding(TOMORROW, &partial, rate, days),
+        Err(AccountingError::UnreconciledFunding(TODAY))
+    );
+    assert_eq!(restored.portfolios(), partial);
+    assert_eq!(restored.postings(), prefix);
+    assert_eq!(restored.portfolio(SELLER), Some(&portfolio(0, 100)));
+
+    restored
+        .accrue_funding(TODAY, &opening, rate, days)
+        .unwrap();
+    assert_eq!(restored.portfolio(SELLER), Some(&portfolio(0, 101)));
+    for ledger in [&mut restored, &mut expected] {
+        ledger.book_fill(TOMORROW, fill, commission()).unwrap();
+    }
+    assert_eq!(restored.portfolios(), expected.portfolios());
+    assert_eq!(restored.postings(), expected.postings());
+}
+
+#[test]
+fn replayed_funding_accepts_legacy_history_and_checks_only_the_current_step() {
+    let mut expected = ledger();
+    let rate = FundingRate::new(0.01).unwrap();
+    let days = TradingDays::new(1);
+    let opening = expected.portfolios().to_vec();
+    expected
+        .accrue_funding(TODAY, &opening, rate, days)
+        .unwrap();
+    // Legacy journals omitted zero-interest postings entirely.
+    let mut legacy = expected.postings()[..expected.postings().len() - 1].to_vec();
+    let tomorrow_opening = expected.portfolios().to_vec();
+    let fill = fill(BUYER, SELLER);
+    expected.book_fill(TOMORROW, fill, commission()).unwrap();
+    legacy.push(*expected.postings().last().unwrap());
+    let mut after_fill = Ledger::replay(expected.instrument, FEES, FUNDING, &legacy).unwrap();
+    let third_day = MarketStep::new(3);
+    after_fill.book_fill(third_day, fill, commission()).unwrap();
+
+    let start = expected.postings().len();
+    expected
+        .accrue_funding(TOMORROW, &tomorrow_opening, rate, days)
+        .unwrap();
+    legacy.extend_from_slice(&expected.postings()[start..expected.postings().len() - 1]);
+    let mut restored = Ledger::replay(expected.instrument, FEES, FUNDING, &legacy).unwrap();
+    assert_eq!(
+        restored.book_fill(third_day, fill, commission()),
+        Err(AccountingError::UnreconciledFunding(TOMORROW))
+    );
+    restored
+        .accrue_funding(TOMORROW, &tomorrow_opening, rate, days)
+        .unwrap();
+    assert_eq!(restored.postings(), legacy);
+    for ledger in [&mut restored, &mut expected] {
+        ledger.book_fill(third_day, fill, commission()).unwrap();
+    }
+    assert_eq!(restored.portfolios(), expected.portfolios());
 }
