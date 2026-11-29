@@ -130,7 +130,13 @@ impl HedgingPolicy for NeuralPolicy {
             if !row.logit.is_finite() {
                 return Err(PolicyError::EvaluationFailed);
             }
-            let shares = row.exposure * (0.5 + 0.5 * (row.logit / 2.0).tanh());
+            let fraction = if row.logit < 0.0 {
+                let exp = row.logit.exp();
+                exp / (1.0 + exp)
+            } else {
+                1.0 / (1.0 + (-row.logit).exp())
+            };
+            let shares = row.exposure * fraction;
             targets[row.index].target_shares =
                 Shares::new(shares).expect("sigmoid exposure is finite");
         }

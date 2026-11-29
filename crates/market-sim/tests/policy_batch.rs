@@ -64,7 +64,7 @@ fn layer_major_batch_matches_independently_calculated_scalar_outputs() {
     let mut output = [empty_target(); 4];
     policy.targets(&input, &mut output).unwrap();
 
-    // Scalar reference uses a per-row dot product and logistic exp, not batched tanh.
+    // The independent scalar reference evaluates one observation at a time.
     let expected = [
         0.722_429_277_812_440_5,
         0.0,
@@ -154,5 +154,44 @@ fn zero_commission_leland_matches_bs_orders_at_a_lot_boundary() {
             (expected_side, 51)
         );
         assert_eq!(order(&leland), expected);
+    }
+}
+
+#[test]
+fn neural_sigmoid_preserves_tail_targets_and_whole_lot_orders() {
+    let scenario = parse_scenario(include_str!("fixtures/integrated-scenario.json")).unwrap();
+    // A positive sub-lot target keeps the final held lot; genuine underflow liquidates it.
+    for (bias, expected, held_lots, expected_sale) in [
+        (-40.0, 4.248_354_255_291_589e-18, 1, 0),
+        (-700.0, 9.859_676_543_759_77e-305, 1, 0),
+        (-1000.0, 0.0, 1, 1),
+        (0.0, 0.5, 50, 0),
+        (700.0, 1.0, 100, 0),
+    ] {
+        let model = serde_json::json!({"schema_version":1, "hidden":[{"weights":[0,0,0,0,0,0], "bias":0, "output_weight":0}], "output_bias":bias});
+        let policy = NeuralPolicy::from_json(&model.to_string(), YEAR).unwrap();
+        let held = NetLots::new(held_lots);
+        let obs = observation(1.0, 1, 0.2, scenario.instrument.shares(held).get(), 1, 0.0);
+        let mut target = [empty_target()];
+        policy.targets(&[obs], &mut target).unwrap();
+        let order = scenario
+            .limits
+            .hedge_order(
+                scenario.instrument,
+                AgentId::new(0),
+                held,
+                target[0],
+                scenario.initial_close,
+            )
+            .unwrap();
+        assert_eq!(
+            order.map(|order| (order.side(), order.lots().get())),
+            (expected_sale > 0).then_some((Side::Sell, expected_sale)),
+            "logit {bias}"
+        );
+        assert!(
+            (target[0].target_shares.get() - expected).abs() <= expected * 1e-14,
+            "logit {bias}"
+        );
     }
 }
