@@ -434,7 +434,7 @@ fn large_negative_rates_produce_finite_call_marks() {
     scenario.burn_in = TradingDays::new(0);
     scenario.call.maturity = TradingDays::new(1000);
     scenario.trading_days_per_year = TradingDays::new(1);
-    scenario.funding_rate = FundingRate::new(-1.0).unwrap();
+    scenario.funding_rate = FundingRate::new(-0.75).unwrap();
     let policy = ClassicalPolicy::new(
         ClassicalMethod::BlackScholes,
         scenario.funding_rate,
@@ -470,6 +470,13 @@ fn invalid_scenario_and_overflow_report_the_failed_operation() {
     };
     assert!(matches!(error, SimulationError::Market(_)));
     assert!(error.to_string().starts_with("market day"));
+
+    let mut invalid_funding = scenario;
+    invalid_funding.funding_rate = FundingRate::new(-252.0).unwrap();
+    let Err(error) = Simulation::new(invalid_funding, &neural, &SeededShocks, &mut journal) else {
+        panic!("a zero funding factor cannot discount an option issue");
+    };
+    assert!(matches!(error, SimulationError::Domain(_)));
 
     let mut expensive = scenario;
     let currency = scenario.instrument.tick_value_per_share.get().currency();

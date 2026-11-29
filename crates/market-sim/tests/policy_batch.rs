@@ -195,3 +195,53 @@ fn neural_sigmoid_preserves_tail_targets_and_whole_lot_orders() {
         );
     }
 }
+
+#[test]
+fn deterministic_hedges_follow_the_cash_funding_boundary() {
+    for (days, remaining, rate, spot, strike) in [
+        (1, 1, 0.16, 25_u32, 29_u32),
+        (252, 1, 0.082, 126000, 126041),
+        (1, 1, -0.2, 125, 100),
+        (1, 1, -0.75, 400, 100),
+        (1, 3, 0.05, 8000, 9261),
+        (1, 3, 1.0, 100, 800),
+    ] {
+        let policy = ClassicalPolicy::new(
+            ClassicalMethod::BlackScholes,
+            FundingRate::new(rate).unwrap(),
+            TradingDays::new(days),
+        )
+        .unwrap();
+        let boundary = f64::from(spot) / f64::from(strike);
+        for (ratio, expected) in [
+            (f64::from(spot - 1) / f64::from(strike), 0.0),
+            (boundary.next_down(), 0.0),
+            (boundary, 50.0),
+            (boundary.next_up(), 100.0),
+            (f64::from(spot + 1) / f64::from(strike), 100.0),
+        ] {
+            let obs = observation(ratio, remaining, 0.0, 0.0, 100, 0.0);
+            let mut target = [empty_target()];
+            policy.targets(&[obs], &mut target).unwrap();
+            assert_eq!(
+                target[0].target_shares.get(),
+                expected,
+                "moneyness {ratio}, rate {rate}, D={days}, remaining={remaining}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pricing_rejects_a_nonpositive_daily_funding_factor() {
+    for rate in [-2.0, -2.5] {
+        assert!(
+            ClassicalPolicy::new(
+                ClassicalMethod::BlackScholes,
+                FundingRate::new(rate).unwrap(),
+                TradingDays::new(2)
+            )
+            .is_err()
+        );
+    }
+}
