@@ -192,7 +192,7 @@ fn funding_is_signed_and_rolls_back_on_a_later_overflow() {
     assert_eq!(ledger.portfolio(BUYER), Some(&portfolio(2, 97)));
     assert_eq!(ledger.portfolio(SELLER), Some(&portfolio(-2, -97)));
     assert_eq!(ledger.portfolio(FUNDING), Some(&portfolio(0, 0)));
-    assert_eq!(ledger.postings().len(), opening.len() + 2);
+    assert_eq!(ledger.postings().len(), opening.len() + 3);
 
     ledger.portfolios[1].cash = money(i64::MAX);
     let current = ledger.portfolios().to_vec();
@@ -310,7 +310,7 @@ fn failed_transaction_restores_the_last_funding_step() {
         .accrue_funding(TOMORROW, &funded, rate, days)
         .unwrap();
     assert_eq!(ledger.portfolio(BUYER), Some(&portfolio(2, 102)));
-    assert_eq!(ledger.postings().len(), journal.len() + 2);
+    assert_eq!(ledger.postings().len(), journal.len() + 3);
 }
 
 #[test]
@@ -689,5 +689,121 @@ fn pnl_nets_wide_stock_and_option_marks_before_converting_to_money() {
     assert_eq!(
         ledger.pnl(SELLER, price(2), price(3), &marks),
         Ok(money(i64::MAX - 1))
+    );
+}
+
+#[test]
+fn retry_finishes_a_truncated_funding_batch_without_paying_anyone_twice() {
+    let opening = [
+        portfolio(0, 100),
+        portfolio(0, 0),
+        portfolio(0, -200),
+        portfolio(0, 0),
+        portfolio(0, 0),
+    ];
+    for annual_rate in [0.01, -0.01] {
+        let rate = FundingRate::new(annual_rate).unwrap();
+        let days = TradingDays::new(1);
+        let spec = instrument(1_000_000);
+        let mut expected = Ledger::new(spec, &opening, FEES, FUNDING).unwrap();
+        expected
+            .accrue_funding(TODAY, &opening, rate, days)
+            .unwrap();
+        let postings = expected.postings();
+        for end in opening.len()..=postings.len() {
+            let mut restored = Ledger::replay(spec, FEES, FUNDING, &postings[..end]).unwrap();
+            for _ in 0..2 {
+                restored
+                    .accrue_funding(TODAY, &opening, rate, days)
+                    .unwrap();
+                assert_eq!(restored.portfolios(), expected.portfolios(), "prefix {end}");
+                if end == postings.len() - 1 {
+                    // A complete legacy journal has the same bytes as this prefix.
+                    assert_eq!(restored.postings(), &postings[..end]);
+                } else {
+                    assert_eq!(restored.postings(), postings, "prefix {end}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn complete_funding_replays_without_a_retry_snapshot_when_every_participant_was_paid() {
+    let opening = [
+        portfolio(0, 100),
+        portfolio(0, -200),
+        portfolio(0, 0),
+        portfolio(0, 0),
+    ];
+    let fees = AgentId::new(2);
+    let funding = AgentId::new(3);
+    let mut ledger = Ledger::new(instrument(1_000_000), &opening, fees, funding).unwrap();
+    let days = TradingDays::new(1);
+    ledger
+        .accrue_funding(TODAY, &opening, FundingRate::new(0.01).unwrap(), days)
+        .unwrap();
+    assert_eq!(ledger.postings().len(), opening.len() + 2);
+    let mut restored = Ledger::replay(ledger.instrument, fees, funding, ledger.postings()).unwrap();
+    restored
+        .accrue_funding(TODAY, &opening, FundingRate::new(0.0).unwrap(), days)
+        .unwrap();
+    assert_eq!(restored.postings(), ledger.postings());
+    assert_eq!(restored.portfolios(), ledger.portfolios());
+}
+
+#[test]
+fn conflicting_retry_inputs_roll_back_missing_payments() {
+    let opening = [
+        portfolio(0, 0),
+        portfolio(0, 100),
+        portfolio(0, 200),
+        portfolio(0, 0),
+        portfolio(0, 0),
+    ];
+    let mut ledger = Ledger::new(instrument(1_000_000), &opening, FEES, FUNDING).unwrap();
+    let days = TradingDays::new(1);
+    let rate = FundingRate::new(0.01).unwrap();
+    ledger.accrue_funding(TODAY, &opening, rate, days).unwrap();
+    let prefix = &ledger.postings()[..opening.len() + 1];
+    let mut restored = Ledger::replay(ledger.instrument, FEES, FUNDING, prefix).unwrap();
+    let before = restored.portfolios().to_vec();
+    let mut inconsistent = opening;
+    inconsistent[0].cash = money(300);
+    inconsistent[1].cash = money(500);
+    assert_eq!(
+        restored.accrue_funding(TODAY, &inconsistent, rate, days),
+        Err(AccountingError::InvalidFundingSnapshot)
+    );
+    assert_eq!(restored.portfolios(), before);
+    assert_eq!(restored.postings(), prefix);
+    restored
+        .accrue_funding(TODAY, &opening, rate, days)
+        .unwrap();
+    assert_eq!(restored.postings(), ledger.postings());
+}
+
+#[test]
+fn legacy_sparse_funding_preserves_intervening_fills_and_rejects_duplicates() {
+    let mut ledger = ledger();
+    let opening = ledger.portfolios().to_vec();
+    let days = TradingDays::new(1);
+    let rate = FundingRate::new(0.01).unwrap();
+    ledger.accrue_funding(TODAY, &opening, rate, days).unwrap();
+    let mut legacy = ledger.postings()[..ledger.postings().len() - 1].to_vec();
+    ledger
+        .book_fill(TODAY, fill(BUYER, SELLER), commission())
+        .unwrap();
+    legacy.push(*ledger.postings().last().unwrap());
+    let mut restored = Ledger::replay(ledger.instrument, FEES, FUNDING, &legacy).unwrap();
+    restored
+        .accrue_funding(TODAY, &opening, rate, days)
+        .unwrap();
+    assert_eq!(restored.postings(), legacy);
+    assert_eq!(restored.portfolios(), ledger.portfolios());
+    legacy.push(legacy[opening.len()]);
+    assert_eq!(
+        Ledger::replay(ledger.instrument, FEES, FUNDING, &legacy).unwrap_err(),
+        AccountingError::InvalidPosting
     );
 }
