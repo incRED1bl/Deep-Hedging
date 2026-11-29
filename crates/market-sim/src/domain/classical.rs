@@ -61,11 +61,11 @@ impl ClassicalPolicy {
         if call.time_to_expiry.get() == 0 {
             return Ok(zero);
         }
-        let CallExposure::Short(size) = call.underlying_exposure else {
+        if !matches!(call.underlying_exposure, CallExposure::Short(_)) {
             // Only the short-call seller cohort is specified by the research protocol.
             return Err(PolicyError::EvaluationFailed);
-        };
-        let exposure = f64::from(size.get());
+        }
+        let exposure = hedge_exposure(call.underlying_exposure);
         let sigma = observation.annualized_volatility.get();
         let days = f64::from(self.days_per_year.get());
         let c = observation.commission.get();
@@ -75,20 +75,13 @@ impl ClassicalPolicy {
             sigma
         };
         let years = f64::from(call.time_to_expiry.get()) / days;
-        let discounted_strike = (-self.continuous_rate * years).exp();
         let total_volatility = volatility * years.sqrt();
-        if !discounted_strike.is_finite() || !total_volatility.is_finite() {
+        if !total_volatility.is_finite() {
             return Err(PolicyError::EvaluationFailed);
         }
         let m = call.moneyness.get();
         let delta = if total_volatility == 0.0 {
-            if m > discounted_strike {
-                1.0
-            } else if m < discounted_strike {
-                0.0
-            } else {
-                0.5
-            }
+            deterministic_delta(m, -self.continuous_rate * years)
         } else {
             let d1 =
                 (m.ln() + self.continuous_rate * years) / total_volatility + total_volatility / 2.0;
@@ -108,6 +101,29 @@ impl ClassicalPolicy {
     }
 }
 
+pub(crate) fn hedge_exposure(exposure: CallExposure) -> f64 {
+    match exposure {
+        CallExposure::Short(size) => f64::from(size.get()),
+        CallExposure::Long(size) => -f64::from(size.get()),
+    }
+}
+
+fn deterministic_delta(moneyness: f64, log_discount: f64) -> f64 {
+    let discounted_strike = log_discount.exp();
+    let gap = moneyness - discounted_strike;
+    // A funded strike and the spot ratio can round independently.
+    if log_discount != 0.0 && gap.abs() / moneyness.max(discounted_strike) <= f64::EPSILON {
+        return 0.5;
+    }
+    if gap > 0.0 {
+        1.0
+    } else if gap < 0.0 {
+        0.0
+    } else {
+        0.5
+    }
+}
+
 impl HedgingPolicy for ClassicalPolicy {
     fn targets(
         &self,
@@ -121,5 +137,18 @@ impl HedgingPolicy for ClassicalPolicy {
             target.target_shares = self.target(observation)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::units::ContractSize;
+
+    #[test]
+    fn signed_exposure_is_available_to_neural_policies() {
+        let size = ContractSize::new(2).unwrap();
+        assert_eq!(hedge_exposure(CallExposure::Short(size)), 2.0);
+        assert_eq!(hedge_exposure(CallExposure::Long(size)), -2.0);
     }
 }

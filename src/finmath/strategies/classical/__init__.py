@@ -6,7 +6,8 @@ AI assistance: ChatGPT; checked with analytic limits and shared target fixtures.
 """
 
 from dataclasses import dataclass
-from math import expm1, fsum, isfinite, log1p, pi, sqrt
+from math import erfc, expm1, fsum, isfinite, log, log1p, pi, sqrt
+from sys import float_info
 
 from finmath.finance import european_call, funding_to_continuous_rate
 from finmath.finance.accounting import RATE_SCALE, _rate_units
@@ -84,13 +85,21 @@ class ClassicalPolicy:
         sigma = observation.annualized_volatility
         if self.method == "leland":
             sigma = leland_volatility(sigma, observation.commission, 1 / self.days_per_year)
-        delta = european_call(
-            call.moneyness,
-            1.0,
-            call.remaining_days / self.days_per_year,
-            sigma,
-            funding_to_continuous_rate(self.annual_funding_rate, self.days_per_year),
-        ).delta
+        years = call.remaining_days / self.days_per_year
+        rate = funding_to_continuous_rate(self.annual_funding_rate, self.days_per_year)
+        total_volatility = sigma * sqrt(years)
+        if not isfinite(total_volatility):
+            raise ValueError("total volatility exceeds float range")
+        if total_volatility == 0:
+            # With a unit strike, any discount above the float range exceeds moneyness.
+            delta = (
+                0.0
+                if -rate * years > log(float_info.max)
+                else european_call(call.moneyness, 1.0, years, 0.0, rate).delta
+            )
+        else:
+            d1 = (log(call.moneyness) + rate * years) / total_volatility + total_volatility / 2
+            delta = 0.5 * erfc(-d1 / sqrt(2))
         center = call.size_shares * delta
         if self.method == "band":
             width = call.size_shares * self.band_width
