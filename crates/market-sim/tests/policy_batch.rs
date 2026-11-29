@@ -1,12 +1,17 @@
+use market_sim::application::market_day::MarketDay;
+use market_sim::application::ports::{ShockAddress, ShockKind, ShockSource};
+use market_sim::application::scenario::PopulationCounts;
 use market_sim::domain::classical::{BandWidth, ClassicalMethod, ClassicalPolicy};
 use market_sim::domain::hedging::{
     CallExposure, CallObservation, HedgingPolicy, Moneyness, Observation, PolicyError,
     TargetPosition,
 };
+use market_sim::domain::market::{Fill, Order, Side};
 use market_sim::domain::units::{
-    AnnualizedVolatility, ContractSize, FundingRate, MarketStep, OneWayCommissionRate, Shares,
-    TradingDays,
+    AgentId, AnnualizedVolatility, ContractSize, FundingRate, LotSize, Lots, MarketStep, NetLots,
+    OneWayCommissionRate, Shares, TradingDays,
 };
+use market_sim::infrastructure::config::parse_scenario;
 use market_sim::infrastructure::neural_policy::{ModelError, NeuralPolicy};
 
 const MODEL: &str = include_str!("fixtures/prototype-model.json");
@@ -213,6 +218,164 @@ fn portable_loader_rejects_invalid_artifacts_and_inference_overflow() {
     let mut target = [empty_target()];
     policy.targets(&[safe], &mut target).unwrap();
     assert_eq!(target[0].target_shares.get(), 0.5);
+}
+
+#[derive(serde::Deserialize)]
+struct OrderParityFixture {
+    cases: Vec<OrderParityCase>,
+    invalid_models: Vec<NamedModel>,
+}
+
+#[derive(serde::Deserialize)]
+struct NamedModel {
+    name: String,
+    model: String,
+}
+
+#[derive(serde::Deserialize)]
+struct OrderParityCase {
+    #[serde(flatten)]
+    checkpoint: NamedModel,
+    lot_micros: u32,
+    rows: Vec<OrderParityRow>,
+}
+
+#[derive(serde::Deserialize)]
+struct OrderParityRow {
+    moneyness: f64,
+    remaining: u32,
+    volatility: f64,
+    held_lots: i64,
+    exposure: i32,
+    fee: f64,
+    expected_shares: f64,
+    expected_order_lots: i64,
+}
+
+fn order_parity_fixture() -> OrderParityFixture {
+    serde_json::from_str(include_str!("fixtures/checkpoint-order-parity.json")).unwrap()
+}
+
+#[test]
+fn python_checkpoint_parity_reaches_submitted_market_orders() {
+    struct Counterparty(Side);
+
+    impl ShockSource for Counterparty {
+        fn draw(&self, address: ShockAddress) -> u64 {
+            match (address.kind, self.0) {
+                (ShockKind::AgentSignal, Side::Buy) => u64::MAX,
+                (ShockKind::AgentSignal, Side::Sell) => 0,
+                _ => 1 << 63,
+            }
+        }
+    }
+
+    let mut scenario = parse_scenario(include_str!("fixtures/simulation-config.json")).unwrap();
+    scenario.population = PopulationCounts {
+        fundamentalists: 0,
+        trend_traders: 0,
+        noise_traders: 1,
+        hedgers: 1,
+    };
+    let noise_trader = AgentId::new(0);
+    let hedger = AgentId::new(1);
+
+    for case in order_parity_fixture().cases {
+        let NamedModel { name, model } = case.checkpoint;
+        scenario.instrument.lot_size = LotSize::new(case.lot_micros).unwrap();
+        let market = MarketDay::new(&scenario).unwrap();
+        let inputs: Vec<_> = case
+            .rows
+            .iter()
+            .map(|row| {
+                let held = scenario.instrument.shares(NetLots::new(row.held_lots));
+                observation(
+                    row.moneyness,
+                    row.remaining,
+                    row.volatility,
+                    held.get(),
+                    row.exposure,
+                    row.fee,
+                )
+            })
+            .collect();
+        let policy = NeuralPolicy::from_json(&model, YEAR).unwrap();
+        let mut targets = vec![empty_target(); inputs.len()];
+        policy.targets(&inputs, &mut targets).unwrap();
+
+        for (index, (row, target)) in case.rows.iter().zip(targets).enumerate() {
+            let label = format!("{name}, row {index}");
+            let held = NetLots::new(row.held_lots);
+            let close = market.state().close;
+            let expected_lots = row.expected_order_lots;
+            let expected_order = Lots::new(expected_lots.unsigned_abs()).ok().map(|lots| {
+                let side = if expected_lots > 0 {
+                    Side::Buy
+                } else {
+                    Side::Sell
+                };
+                Order::new(hedger, side, lots, close)
+            });
+            assert_eq!(
+                scenario
+                    .limits
+                    .hedge_order(scenario.instrument, hedger, held, target, close),
+                Ok(expected_order),
+                "{label}"
+            );
+
+            let reference_target = TargetPosition {
+                target_shares: Shares::new(row.expected_shares).unwrap(),
+            };
+            assert_eq!(
+                scenario.limits.hedge_order(
+                    scenario.instrument,
+                    hedger,
+                    held,
+                    reference_target,
+                    close
+                ),
+                Ok(expected_order),
+                "{label}: order from parsed Python reference"
+            );
+
+            // The noise trader has enough lots and a crossing limit to fill any
+            // expected order. Testing both sides also detects a spurious order.
+            for counterparty in [Side::Buy, Side::Sell] {
+                let prepared = market
+                    .prepare(
+                        &Counterparty(counterparty),
+                        &[NetLots::new(0), held],
+                        &[target],
+                    )
+                    .unwrap();
+                let expected_fill = expected_order
+                    .filter(|order| order.side() != counterparty)
+                    .map(|order| {
+                        let (buyer, seller) = if counterparty == Side::Buy {
+                            (noise_trader, hedger)
+                        } else {
+                            (hedger, noise_trader)
+                        };
+                        Fill::new(buyer, seller, order.lots(), close).unwrap()
+                    });
+                assert_eq!(prepared.fills(), expected_fill.as_slice(), "{label}");
+            }
+            let shares = target.target_shares.get();
+            assert!(
+                (shares - row.expected_shares).abs() <= 1e-12,
+                "{label}: Rust {shares}, Python {}",
+                row.expected_shares
+            );
+        }
+    }
+}
+
+#[test]
+fn portable_loader_rejects_python_positional_records() {
+    for NamedModel { name, model } in order_parity_fixture().invalid_models {
+        assert!(NeuralPolicy::from_json(&model, YEAR).is_err(), "{name}");
+    }
 }
 
 #[test]
