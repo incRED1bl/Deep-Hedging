@@ -137,9 +137,9 @@ uv run --group release python -m finmath.kaggle_package \
   --pin-output "$FINMATH_LOCAL_PIN"
 ```
 
-Путь `FINMATH_LOCAL_PIN` указывает на файл вне каталога загрузки. Команда
-заменяет pin только после успешной сборки. После
-публикации добавьте в pin фактические `dataset_version` и `local_path` по
+Храните `FINMATH_LOCAL_PIN` вне каталогов загрузки и исходных payload.
+Укажите отдельный путь от `uv.lock` и файла протокола. Команда заменяет
+pin только после успешной сборки. После публикации добавьте в pin фактические `dataset_version` и `local_path` по
 шаблону `kaggle/templates/artifact-pin.json.example`. Перед загрузкой сверьте
 численные входы и применимость лицензии ко всем payload-файлам.
 
