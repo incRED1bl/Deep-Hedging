@@ -7,10 +7,10 @@ use super::ports::ShockSource;
 use super::scenario::Scenario;
 use crate::domain::accounting::ledger::{AccountingError, Ledger, Posting, Rotation};
 use crate::domain::accounting::{Portfolio, PremiumPerShare};
-use crate::domain::classical::call_terms;
+use crate::domain::classical::CallPricing;
 use crate::domain::hedging::{
     CallExposure, CallObservation, HedgingPolicy, Moneyness, Observation, PolicyError,
-    TargetPosition,
+    PolicyProvenance, TargetPosition,
 };
 use crate::domain::units::{
     AgentId, CashUnits, ContractId, DomainError, Money, NetLots, PriceTicks, TradingDays,
@@ -42,6 +42,15 @@ pub struct DayRecord {
 }
 
 pub trait JournalSink {
+    /// Publish the opening record with the selected policy's provenance.
+    fn publish_opening(
+        &mut self,
+        day: &DayRecord,
+        _policy: PolicyProvenance<'_>,
+    ) -> io::Result<()> {
+        self.publish(day)
+    }
+
     /// Publish one complete record and leave earlier records intact on error.
     fn publish(&mut self, day: &DayRecord) -> io::Result<()>;
 }
@@ -140,24 +149,27 @@ impl<'a> Simulation<'a> {
                 .map_err(SimulationError::from)
         })?;
         journal
-            .publish(&DayRecord {
-                market: MarketRecord {
-                    state,
-                    fills: Vec::new(),
-                    traded_lots: 0,
-                    positions: CohortPositions::default(),
+            .publish_opening(
+                &DayRecord {
+                    market: MarketRecord {
+                        state,
+                        fills: Vec::new(),
+                        traded_lots: 0,
+                        positions: CohortPositions::default(),
+                    },
+                    included_in_metrics: false,
+                    metadata: Some(RunMetadata {
+                        scenario,
+                        fee_account,
+                        funding_account,
+                        call_buyer,
+                    }),
+                    postings: ledger.postings().to_vec(),
+                    burn_in_marks: None,
+                    terminal: None,
                 },
-                included_in_metrics: false,
-                metadata: Some(RunMetadata {
-                    scenario,
-                    fee_account,
-                    funding_account,
-                    call_buyer,
-                }),
-                postings: ledger.postings().to_vec(),
-                burn_in_marks: None,
-                terminal: None,
-            })
+                policy.provenance(),
+            )
             .map_err(SimulationError::Journal)?;
 
         let last_step = scenario.burn_in.get() + scenario.observed_days.get();
@@ -311,12 +323,11 @@ fn quote_call(
     strike: PriceTicks,
     remaining: TradingDays,
 ) -> Result<PremiumPerShare, DomainError> {
-    let years = f64::from(remaining.get()) / f64::from(scenario.trading_days_per_year.get());
+    let pricing = CallPricing::new(scenario.funding_rate, scenario.trading_days_per_year)?;
     let strike_ticks = strike.get() as f64;
-    let (_, price_ratio) = call_terms(
+    let (_, price_ratio) = pricing.terms(
         state.close.get() as f64 / strike_ticks,
-        years,
-        scenario.funding_rate.get(),
+        remaining,
         state.annualized_volatility.get(),
     );
     let tick_cash = scenario.instrument.tick_value_per_share.get();
@@ -375,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn option_discounting_and_simple_cash_funding_use_their_configured_conventions() {
+    fn issue_premium_live_mark_and_hedge_match_simple_daily_cash_funding() {
         let mut scenario =
             parse_scenario(include_str!("../../tests/fixtures/simulation-config.json")).unwrap();
         let one_day = TradingDays::new(1);
@@ -404,17 +415,17 @@ mod tests {
         let seller = AgentId::new(0);
         let call = simulation.ledger().active_call(seller).unwrap();
 
-        // The discounted $100 strike is $77.88 at a continuous rate of 25%.
-        assert_eq!(call.premium_per_share().get(), cash(2_212));
+        // The ledger grows $80 into the $100 strike over one day.
+        assert_eq!(call.premium_per_share().get(), cash(2_000));
         let state = MarketState {
             close: PriceTicks::new(12_000).unwrap(),
             ..simulation.state()
         };
         let valuation =
             value_hedgers(scenario, state, simulation.ledger(), &[seller], &[cash(0)]).unwrap();
-        assert_eq!(valuation.live_call_marks[&call.id()].get(), cash(4_212));
+        assert_eq!(valuation.live_call_marks[&call.id()].get(), cash(4_000));
 
-        // A $79 spot exceeds the continuously discounted strike.
+        // A $79 spot falls below the $80 discounted strike.
         let shares_held = Shares::new(0.0).unwrap();
         let observation = Observation {
             as_of: state.step,
@@ -431,7 +442,7 @@ mod tests {
             target_shares: shares_held,
         }];
         policy.targets(&[observation], &mut targets).unwrap();
-        assert_eq!(targets[0].target_shares.get(), 1.0);
+        assert_eq!(targets[0].target_shares.get(), 0.0);
 
         // With simple daily cash funding, $80 grows to $100 in one day.
         let deposit = cash(8_000);

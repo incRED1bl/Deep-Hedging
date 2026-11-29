@@ -22,7 +22,7 @@ The cutoff uses closing equity on the last burn-in day after its usual call sett
 ## Policies and reference artifacts
 
 - **Black–Scholes** uses the no-dividend call delta. The same price formula values provisional issues and marks for all four policy runs. [Black and Scholes, 1973](https://www.cs.princeton.edu/courses/archive/fall2000/cs323/resources/blackscholes.pdf)
-- **Leland** applies the call adjustment `variance = sigma² + sigma × one_way_commission × sqrt(8 × trading_days_per_year / pi)`. The order still pays the configured one-way commission. [Leland, 1985](https://onlinelibrary.wiley.com/doi/10.1111/j.1540-6261.1985.tb02383.x)
+- **Leland** applies the call adjustment `variance = sigma² + sigma × one_way_commission × sqrt(8 × trading_days_per_year / pi)`. At zero commission Leland uses the original volatility and produces the same orders as Black–Scholes. [Leland, 1985](https://onlinelibrary.wiley.com/doi/10.1111/j.1540-6261.1985.tb02383.x)
 - **No-trade band** keeps current holdings inside a symmetric interval centered at Black–Scholes delta × exposure. Outside the interval it targets the nearest edge. The fixture half-width is 5% of the call's underlying shares.
 - **Neural model** accepts the prototype's version 1 JSON and the trained MLP's version 2 export from #12. Both evaluate the active rows as one batch per step and reuse their inference buffers.
 
@@ -34,13 +34,11 @@ Version 1 uses these inputs directly with one tanh hidden layer. The [prototype 
 
 Pass the exported checkpoint path in place of `prototype-model.json` in the command below. The synthetic training checkpoint from #12 supports integration checks. Final research use requires the checkpoint trained on release #21 and reconciliation with #5 and #10.
 
-### Provisional rate conventions
+### Funding and option discounting
 
-Black–Scholes pricing and delta use a continuously compounded rate with `T = remaining_days / trading_days_per_year`. The ledger accrues simple daily cash interest at `rate / trading_days_per_year`. Reconcile these conventions with the financial reference in #5.
+The configured annual rate is simple. With `D` trading days per year, the ledger accrues `rate / D` on opening cash each day. Issuance, live marks, and classical hedge targets use the corresponding continuous rate `D * log1p(rate / D)`. The daily funding factor must be positive.
 
-The control uses zero volatility, a $100 strike, a 25% annual rate, one day to expiry, and one trading day per year. The continuously discounted strike is $77.88. The issue premium at a $100 spot is $22.12 per share. The mark at a $120 spot is $42.12 per share.
-
-Under simple daily cash funding, an $80 deposit grows to $100 over the same interval. Using that discount would give a $40 mark at a $120 spot. At a $79 spot the continuous rate gives a call delta of one, while the simple rate would give zero.
+The control uses zero volatility, a $100 strike, a 25% annual rate, one day to expiry, and one trading day per year. An $80 deposit grows to $100. The issue premium at a $100 spot is $20 per share. The live mark at a $120 spot is $40. The delta at a $79 spot is zero. Exactly at the discounted strike, delta is one half.
 
 ## Run and inspect a scenario
 
@@ -57,7 +55,7 @@ The journal path must be a new directory. Use `leland` or `band` as alternatives
 
 The integrated USD fixture stores cash in units of $0.00000001. A $0.01 price tick is 1,000,000 cash units per share. At $100.23, a one-lot fill has a $1.0023 notional and costs each side $0.00100230 at 10 basis points. This scale represents every fee exactly on the fixture's price and lot grid at 0, 5, 10, 20 and 40 basis points.
 
-Each committed step produces a versioned JSON file, starting at `0000000000.json`. The opening record identifies the instrument, accounting units, effective scenario settings, reserve accounts, and starting postings. Later files contain prices, returns, volatility, lots per cohort, and all fill and cash postings. Cohort lot totals are decimal strings to preserve integer precision.
+Each committed step produces a versioned JSON file, starting at `0000000000.json`. The opening record identifies the instrument, accounting units, effective scenario settings, reserve accounts, and starting postings. For built-in policies, `metadata.policy` records the method and its own trading-day count. Classical runs include the policy's funding rate. Band runs also include the half-width. Neural runs include the original checkpoint text in `checkpoint_json`. Other policies default to `custom`. Later files contain prices, returns, volatility, lots per cohort, and all fill and cash postings. Cohort lot totals are decimal strings to preserve integer precision.
 
 Use the burn-in cutoff file for its live call marks. When burn-in is zero, the call issue prices are also the opening marks. The final file includes terminal marks plus lifetime and observed hedger P&L. The journal links each complete file into place before committing that day. On a failed publication, the prior completed market state and ledger remain available for retry.
 

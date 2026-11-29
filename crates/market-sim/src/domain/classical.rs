@@ -1,4 +1,6 @@
-use super::hedging::{CallExposure, HedgingPolicy, Observation, PolicyError, TargetPosition};
+use super::hedging::{
+    CallExposure, HedgingPolicy, Observation, PolicyError, PolicyProvenance, TargetPosition,
+};
 use super::units::{DomainError, FundingRate, Shares, TradingDays};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -13,6 +15,10 @@ pub enum ClassicalMethod {
 pub struct BandWidth(f64);
 
 impl BandWidth {
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+
     pub fn new(width: f64) -> Result<Self, DomainError> {
         if !(0.0..=1.0).contains(&width) {
             return Err(DomainError::InvalidValue("hedge band width"));
@@ -34,9 +40,7 @@ impl ClassicalPolicy {
         annual_rate: FundingRate,
         days_per_year: TradingDays,
     ) -> Result<Self, DomainError> {
-        if days_per_year.get() == 0 {
-            return Err(DomainError::InvalidValue("pricing day count"));
-        }
+        annual_rate.daily_funding_ratio(days_per_year)?;
         Ok(Self {
             method,
             annual_rate,
@@ -46,6 +50,14 @@ impl ClassicalPolicy {
 }
 
 impl HedgingPolicy for ClassicalPolicy {
+    fn provenance(&self) -> PolicyProvenance<'_> {
+        PolicyProvenance::Classical {
+            method: self.method,
+            annual_funding_rate: self.annual_rate,
+            days_per_year: self.days_per_year,
+        }
+    }
+
     fn targets(
         &self,
         observations: &[Observation],
@@ -54,6 +66,8 @@ impl HedgingPolicy for ClassicalPolicy {
         if observations.len() != targets.len() {
             return Err(PolicyError::BatchLengthMismatch);
         }
+        let pricing = CallPricing::new(self.annual_rate, self.days_per_year)
+            .expect("classical policy constructor validated the funding terms");
         for (observation, target) in observations.iter().zip(targets) {
             let Some(call) = observation.call else {
                 target.target_shares = Shares::new(0.0).expect("zero shares");
@@ -65,21 +79,17 @@ impl HedgingPolicy for ClassicalPolicy {
                 ClassicalMethod::Band { width } => width.0,
                 _ => 0.0,
             };
-            let volatility = if self.method == ClassicalMethod::Leland {
-                let adjustment = observation.commission.get()
-                    * (8.0 * f64::from(self.days_per_year.get()) / std::f64::consts::PI).sqrt();
-                annualized.sqrt() * (annualized + adjustment).sqrt()
-            } else {
-                annualized
-            };
-            let years = f64::from(call.time_to_expiry.get()) / f64::from(self.days_per_year.get());
-            let delta = call_terms(
-                call.moneyness.get(),
-                years,
-                self.annual_rate.get(),
-                volatility,
-            )
-            .0;
+            let volatility =
+                if self.method == ClassicalMethod::Leland && observation.commission.get() != 0.0 {
+                    let adjustment = observation.commission.get()
+                        * (8.0 * pricing.days_per_year / std::f64::consts::PI).sqrt();
+                    annualized.sqrt() * (annualized + adjustment).sqrt()
+                } else {
+                    annualized
+                };
+            let delta = pricing
+                .terms(call.moneyness.get(), call.time_to_expiry, volatility)
+                .0;
             let center = exposure * delta;
             let band = exposure.abs() * width;
             let min = center - band;
@@ -98,28 +108,92 @@ pub(crate) fn hedge_exposure(exposure: CallExposure) -> f64 {
     }
 }
 
-/// A no-dividend European call, expressed as a ratio of the strike.
-pub(crate) fn call_terms(moneyness: f64, years: f64, rate: f64, volatility: f64) -> (f64, f64) {
-    let total_volatility = volatility * years.sqrt();
-    let forward_log = moneyness.ln() + rate * years;
-    let log_discount = -rate * years;
-    if total_volatility == 0.0 {
-        let delta = if forward_log > 0.0 {
-            1.0
-        } else if forward_log < 0.0 {
-            0.0
+/// Discounting implied by the ledger's simple daily funding before rounding cash.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CallPricing {
+    days_per_year: f64,
+    log_daily_growth: f64,
+    daily_discount_ratio: (u64, u64),
+}
+
+impl CallPricing {
+    pub(crate) fn new(rate: FundingRate, days_per_year: TradingDays) -> Result<Self, DomainError> {
+        let (principal, funded) = rate.daily_funding_ratio(days_per_year)?;
+        let days_per_year = f64::from(days_per_year.get());
+        let daily_rate = rate.get() / days_per_year;
+        // log1p retains small rates. Near a zero funding factor use its integer-derived ratio.
+        let log_daily_growth = if daily_rate < -0.5 {
+            (funded as f64 / principal as f64).ln()
         } else {
-            0.5
+            daily_rate.ln_1p()
         };
-        return (delta, (moneyness - log_discount.exp()).max(0.0));
+        Ok(Self {
+            days_per_year,
+            log_daily_growth,
+            daily_discount_ratio: (principal, funded),
+        })
     }
-    let standardized = forward_log / total_volatility;
-    let half_volatility = total_volatility / 2.0;
-    let delta = normal_cdf(standardized + half_volatility);
-    let lower = standardized - half_volatility;
-    let discounted_probability = (log_discount + log_normal_cdf(lower)).exp();
-    let price_ratio = moneyness * delta - discounted_probability;
-    (delta, price_ratio.clamp(0.0, moneyness))
+
+    /// No-dividend European call delta and premium as a fraction of its strike.
+    pub(crate) fn terms(
+        self,
+        moneyness: f64,
+        remaining: TradingDays,
+        volatility: f64,
+    ) -> (f64, f64) {
+        let days = f64::from(remaining.get());
+        let total_volatility = volatility * (days / self.days_per_year).sqrt();
+        let log_growth = days * self.log_daily_growth;
+        if total_volatility == 0.0 {
+            let strike = self.discounted_strike(remaining.get(), log_growth);
+            let delta = if moneyness > strike {
+                1.0
+            } else if moneyness < strike {
+                0.0
+            } else {
+                0.5
+            };
+            return (delta, (moneyness - strike).max(0.0));
+        }
+        let log_spot = moneyness.ln();
+        let mut log_forward = log_spot + log_growth;
+        // Around the funded strike, adding opposing logarithms can erase the sign
+        // or introduce a spurious move larger than a narrow volatility interval.
+        let cancellation_range = log_spot
+            .abs()
+            .min(log_growth.abs())
+            .min(std::f64::consts::LN_2);
+        if log_forward.abs() < cancellation_range {
+            let strike = self.discounted_strike(remaining.get(), log_growth);
+            if strike.is_normal() {
+                log_forward = ((moneyness - strike) / strike).ln_1p();
+            }
+        }
+        let standardized = log_forward / total_volatility;
+        let half_volatility = total_volatility / 2.0;
+        let delta = normal_cdf(standardized + half_volatility);
+        let lower = standardized - half_volatility;
+        let discounted_probability = (-log_growth + log_normal_cdf(lower)).exp();
+        let price_ratio = moneyness * delta - discounted_probability;
+        (delta, price_ratio.clamp(0.0, moneyness))
+    }
+
+    fn discounted_strike(self, days: u32, log_growth: f64) -> f64 {
+        let (principal, funded) = self.daily_discount_ratio;
+        // An exact threshold on the u64 price grid has a reduced numerator and
+        // denominator that both fit in u64, even after compounding all days.
+        let (mut gcd, mut remainder) = (principal, funded);
+        while remainder != 0 {
+            (gcd, remainder) = (remainder, gcd % remainder);
+        }
+        match (
+            (principal / gcd).checked_pow(days),
+            (funded / gcd).checked_pow(days),
+        ) {
+            (Some(spot_ticks), Some(strike_ticks)) => spot_ticks as f64 / strike_ticks as f64,
+            _ => (-log_growth).exp(),
+        }
+    }
 }
 
 fn normal_cdf(value: f64) -> f64 {
@@ -143,15 +217,23 @@ mod tests {
 
     #[test]
     fn degenerate_call_uses_discounted_intrinsic_value() {
-        assert_eq!(call_terms(0.8, 0.0, 0.05, 0.4), (0.0, 0.0));
-        assert_eq!(call_terms(1.0, 0.0, 0.05, 0.4), (0.5, 0.0));
-        assert_eq!(call_terms(1.25, 1.0, 0.0, 0.0), (1.0, 0.25));
+        let pricing =
+            CallPricing::new(FundingRate::new(0.0).unwrap(), TradingDays::new(252)).unwrap();
+        assert_eq!(pricing.terms(0.8, TradingDays::new(0), 0.4), (0.0, 0.0));
+        assert_eq!(pricing.terms(1.0, TradingDays::new(0), 0.4), (0.5, 0.0));
+        assert_eq!(pricing.terms(1.25, TradingDays::new(252), 0.0), (1.0, 0.25));
     }
 
     #[test]
     fn extreme_discount_retains_the_nonzero_tail_term() {
-        let (delta, ratio) = call_terms(1.0, 1000.0, -1.0, 2.0_f64.sqrt());
+        let pricing =
+            CallPricing::new(FundingRate::new(-0.5).unwrap(), TradingDays::new(1)).unwrap();
+        let volatility = (2.0 * std::f64::consts::LN_2).sqrt();
+        let (delta, ratio) = pricing.terms(1.0, TradingDays::new(1100), volatility);
+        // 1/2 - 2^1100 * Phi(-sqrt(2200 * ln(2))), evaluated at 60-digit precision.
         assert!((delta - 0.5).abs() < 1e-12);
-        assert!((ratio - 0.491_083_833_055_729).abs() < 1e-12);
+        assert!((ratio - 0.489_790_566_073_970_7).abs() < 1e-12);
+        // At zero volatility the same extreme discount leaves the call worthless.
+        assert_eq!(pricing.terms(1.0, TradingDays::new(1100), 0.0), (0.0, 0.0));
     }
 }

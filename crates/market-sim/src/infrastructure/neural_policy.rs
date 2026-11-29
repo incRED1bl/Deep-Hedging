@@ -3,7 +3,9 @@ use std::cell::RefCell;
 use serde::Deserialize;
 
 use crate::domain::classical::hedge_exposure;
-use crate::domain::hedging::{HedgingPolicy, Observation, PolicyError, TargetPosition};
+use crate::domain::hedging::{
+    HedgingPolicy, Observation, PolicyError, PolicyProvenance, TargetPosition,
+};
 use crate::domain::units::{Shares, TradingDays};
 
 const FEATURES: usize = 6;
@@ -154,6 +156,7 @@ enum Model {
 #[derive(Clone, Debug)]
 pub struct NeuralPolicy {
     model: Model,
+    checkpoint_json: Box<str>,
     days_per_year: TradingDays,
     batch: RefCell<InferenceBatch>,
 }
@@ -200,6 +203,7 @@ impl NeuralPolicy {
         }
         Ok(Self {
             model,
+            checkpoint_json: input.into(),
             days_per_year,
             batch: RefCell::new(InferenceBatch::default()),
         })
@@ -207,6 +211,13 @@ impl NeuralPolicy {
 }
 
 impl HedgingPolicy for NeuralPolicy {
+    fn provenance(&self) -> PolicyProvenance<'_> {
+        PolicyProvenance::Neural {
+            checkpoint_json: &self.checkpoint_json,
+            days_per_year: self.days_per_year,
+        }
+    }
+
     fn targets(
         &self,
         observations: &[Observation],
@@ -247,7 +258,16 @@ impl HedgingPolicy for NeuralPolicy {
             if !row.logit.is_finite() {
                 return Err(PolicyError::EvaluationFailed);
             }
-            let shares = row.exposure * (0.5 + 0.5 * (row.logit / 2.0).tanh());
+            let fraction = match &self.model {
+                Model::Prototype(_) if row.logit < 0.0 => {
+                    let exp = row.logit.exp();
+                    exp / (1.0 + exp)
+                }
+                Model::Prototype(_) => 1.0 / (1.0 + (-row.logit).exp()),
+                // Match the checkpoint exporter's sigmoid at whole-lot boundaries.
+                Model::Portable(_) => 0.5 + 0.5 * (row.logit / 2.0).tanh(),
+            };
+            let shares = row.exposure * fraction;
             targets[row.index].target_shares =
                 Shares::new(shares).expect("sigmoid exposure is finite");
         }

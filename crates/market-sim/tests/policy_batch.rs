@@ -3,10 +3,12 @@ use market_sim::domain::hedging::{
     CallExposure, CallObservation, HedgingPolicy, Moneyness, Observation, PolicyError,
     TargetPosition,
 };
+use market_sim::domain::market::Side;
 use market_sim::domain::units::{
-    AnnualizedVolatility, ContractSize, FundingRate, MarketStep, OneWayCommissionRate, Shares,
-    TradingDays,
+    AgentId, AnnualizedVolatility, ContractSize, FundingRate, MarketStep, NetLots,
+    OneWayCommissionRate, Shares, TradingDays,
 };
+use market_sim::infrastructure::config::parse_scenario;
 use market_sim::infrastructure::neural_policy::{ModelError, NeuralPolicy};
 
 const MODEL: &str = include_str!("fixtures/prototype-model.json");
@@ -62,7 +64,7 @@ fn layer_major_batch_matches_independently_calculated_scalar_outputs() {
     let mut output = [empty_target(); 4];
     policy.targets(&input, &mut output).unwrap();
 
-    // Scalar reference uses a per-row dot product and logistic exp, not batched tanh.
+    // The independent scalar reference evaluates one observation at a time.
     let expected = [
         0.722_429_277_812_440_5,
         0.0,
@@ -270,4 +272,178 @@ fn external_portable_checkpoint_matches_python_targets() {
         "Compared {} rows; max absolute share error {max_error:e}",
         rows.len()
     );
+}
+
+#[test]
+fn zero_commission_leland_matches_bs_orders_at_a_lot_boundary() {
+    let scenario = parse_scenario(include_str!("fixtures/integrated-scenario.json")).unwrap();
+    let rate = FundingRate::new(0.0).unwrap();
+    let bs = ClassicalPolicy::new(ClassicalMethod::BlackScholes, rate, YEAR).unwrap();
+    let leland = ClassicalPolicy::new(ClassicalMethod::Leland, rate, YEAR).unwrap();
+    for (exposure, expected_side) in [(1, Side::Buy), (-1, Side::Sell)] {
+        let obs = observation(1.0, 10, 0.251_689_841_386_960_6, 0.0, exposure, 0.0);
+        let order = |policy: &ClassicalPolicy| {
+            let mut target = [empty_target()];
+            policy.targets(&[obs], &mut target).unwrap();
+            scenario
+                .limits
+                .hedge_order(
+                    scenario.instrument,
+                    AgentId::new(0),
+                    NetLots::new(0),
+                    target[0],
+                    scenario.initial_close,
+                )
+                .unwrap()
+                .unwrap()
+        };
+        let expected = order(&bs);
+        assert_eq!(
+            (expected.side(), expected.lots().get()),
+            (expected_side, 51)
+        );
+        assert_eq!(order(&leland), expected);
+    }
+}
+
+#[test]
+fn neural_sigmoid_preserves_tail_targets_and_whole_lot_orders() {
+    let scenario = parse_scenario(include_str!("fixtures/integrated-scenario.json")).unwrap();
+    // A positive sub-lot target keeps the final held lot; genuine underflow liquidates it.
+    for (bias, expected, held_lots, expected_sale) in [
+        (-40.0, 4.248_354_255_291_589e-18, 1, 0),
+        (-700.0, 9.859_676_543_759_77e-305, 1, 0),
+        (-1000.0, 0.0, 1, 1),
+        (0.0, 0.5, 50, 0),
+        (700.0, 1.0, 100, 0),
+    ] {
+        let model = serde_json::json!({"schema_version":1, "hidden":[{"weights":[0,0,0,0,0,0], "bias":0, "output_weight":0}], "output_bias":bias});
+        let policy = NeuralPolicy::from_json(&model.to_string(), YEAR).unwrap();
+        let held = NetLots::new(held_lots);
+        let obs = observation(1.0, 1, 0.2, scenario.instrument.shares(held).get(), 1, 0.0);
+        let mut target = [empty_target()];
+        policy.targets(&[obs], &mut target).unwrap();
+        let order = scenario
+            .limits
+            .hedge_order(
+                scenario.instrument,
+                AgentId::new(0),
+                held,
+                target[0],
+                scenario.initial_close,
+            )
+            .unwrap();
+        assert_eq!(
+            order.map(|order| (order.side(), order.lots().get())),
+            (expected_sale > 0).then_some((Side::Sell, expected_sale)),
+            "logit {bias}"
+        );
+        assert!(
+            (target[0].target_shares.get() - expected).abs() <= expected * 1e-14,
+            "logit {bias}"
+        );
+    }
+}
+
+#[test]
+fn deterministic_hedges_follow_the_cash_funding_boundary() {
+    for (days, remaining, rate, spot, strike) in [
+        (1, 1, 0.16, 25_u32, 29_u32),
+        (252, 1, 0.082, 126000, 126041),
+        (1, 1, -0.2, 125, 100),
+        (1, 1, -0.75, 400, 100),
+        (1, 3, 0.05, 8000, 9261),
+        (1, 3, 1.0, 100, 800),
+    ] {
+        let policy = ClassicalPolicy::new(
+            ClassicalMethod::BlackScholes,
+            FundingRate::new(rate).unwrap(),
+            TradingDays::new(days),
+        )
+        .unwrap();
+        let boundary = f64::from(spot) / f64::from(strike);
+        for (ratio, expected) in [
+            (f64::from(spot - 1) / f64::from(strike), 0.0),
+            (boundary.next_down(), 0.0),
+            (boundary, 50.0),
+            (boundary.next_up(), 100.0),
+            (f64::from(spot + 1) / f64::from(strike), 100.0),
+        ] {
+            let obs = observation(ratio, remaining, 0.0, 0.0, 100, 0.0);
+            let mut target = [empty_target()];
+            policy.targets(&[obs], &mut target).unwrap();
+            assert_eq!(
+                target[0].target_shares.get(),
+                expected,
+                "moneyness {ratio}, rate {rate}, D={days}, remaining={remaining}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pricing_rejects_a_nonpositive_daily_funding_factor() {
+    for rate in [-2.0, -2.5] {
+        assert!(
+            ClassicalPolicy::new(
+                ClassicalMethod::BlackScholes,
+                FundingRate::new(rate).unwrap(),
+                TradingDays::new(2)
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn tiny_positive_volatility_keeps_the_forward_delta_at_the_funded_strike() {
+    let policy = ClassicalPolicy::new(
+        ClassicalMethod::BlackScholes,
+        FundingRate::new(0.25).unwrap(),
+        TradingDays::new(1),
+    )
+    .unwrap();
+    for (remaining, spot, strike) in [(1, 80_u32, 100_u32), (2, 64, 100)] {
+        for (ticks, expected) in [(spot, 50.0), (spot - 1, 0.0), (spot + 1, 100.0)] {
+            let obs = observation(
+                f64::from(ticks) / f64::from(strike),
+                remaining,
+                1e-18,
+                0.0,
+                100,
+                0.0,
+            );
+            let mut target = [empty_target()];
+            policy.targets(&[obs], &mut target).unwrap();
+            assert_eq!(
+                target[0].target_shares.get(),
+                expected,
+                "{ticks}/{strike}, {remaining} days"
+            );
+        }
+    }
+    // One-year ATM-forward delta is Phi(sigma/2), including at ordinary volatility.
+    let mut target = [empty_target()];
+    policy
+        .targets(&[observation(0.8, 1, 0.2, 0.0, 100, 0.0)], &mut target)
+        .unwrap();
+    assert!((target[0].target_shares.get() - 53.982_783_727_702_9).abs() < 1e-12);
+}
+
+#[test]
+fn subnormal_discount_keeps_forward_moneyness_in_the_log_domain() {
+    let policy = ClassicalPolicy::new(
+        ClassicalMethod::BlackScholes,
+        FundingRate::new(1.0).unwrap(),
+        TradingDays::new(1),
+    )
+    .unwrap();
+    // With 100% simple daily funding, the forward strike for 1023 days is 2^-1023.
+    let days = 1023;
+    let sigma = 0.1;
+    let observation = observation(f64::MIN_POSITIVE / 2.0, days, sigma, 0.0, 1, 0.0);
+    let mut target = [empty_target()];
+    policy.targets(&[observation], &mut target).unwrap();
+    let expected = 0.5 * libm::erfc(-sigma * f64::from(days).sqrt() / (2.0 * 2.0_f64.sqrt()));
+    assert!((target[0].target_shares.get() - expected).abs() < 1e-13);
 }

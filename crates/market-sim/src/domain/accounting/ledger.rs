@@ -114,6 +114,13 @@ impl fmt::Display for AccountingError {
 
 impl std::error::Error for AccountingError {}
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FundingState {
+    Unfunded,
+    ReplayedPayments(MarketStep),
+    Complete(MarketStep),
+}
+
 #[derive(Debug)]
 pub struct Ledger {
     instrument: InstrumentSpec,
@@ -124,7 +131,7 @@ pub struct Ledger {
     issued: BTreeSet<ContractId>,
     active: BTreeMap<ContractId, OptionContract>,
     managed: BTreeMap<AgentId, ContractId>,
-    last_funding_step: Option<MarketStep>,
+    funding_state: FundingState,
     postings: Vec<Posting>,
 }
 
@@ -172,7 +179,7 @@ impl Ledger {
             issued: BTreeSet::new(),
             active: BTreeMap::new(),
             managed: BTreeMap::new(),
-            last_funding_step: None,
+            funding_state: FundingState::Unfunded,
             postings,
         })
     }
@@ -195,6 +202,7 @@ impl Ledger {
             opening.push(portfolio);
         }
         let mut ledger = Self::new(instrument, &opening, fee_account, funding_account)?;
+        let mut funding_step = None;
         let mut funded_participants = BTreeSet::new();
         for posting in &postings[opening.len()..] {
             if let PostingKind::Fill { fill, notional, .. } = posting.kind
@@ -202,14 +210,28 @@ impl Ledger {
             {
                 return Err(AccountingError::InvalidPosting);
             }
-            if let PostingKind::Funding { agent, .. } = posting.kind {
-                if ledger.last_funding_step != Some(posting.step) {
+            if let PostingKind::Funding {
+                agent, interest, ..
+            } = posting.kind
+            {
+                if funding_step != Some(posting.step) {
                     funded_participants.clear();
-                    ledger.last_funding_step = Some(posting.step);
+                    funding_step = Some(posting.step);
                 }
-                if !funded_participants.insert(agent) {
+                if ledger.funding_state == FundingState::Complete(posting.step)
+                    || !funded_participants.insert(agent)
+                {
                     return Err(AccountingError::InvalidPosting);
                 }
+                // A sparse batch ends with one zero-interest participant. A full
+                // batch ends when both reserves are the only accounts left out.
+                ledger.funding_state = if interest.amount().get() == 0
+                    || funded_participants.len() == opening.len() - 2
+                {
+                    FundingState::Complete(posting.step)
+                } else {
+                    FundingState::ReplayedPayments(posting.step)
+                };
             }
             ledger.post(*posting)?;
         }
@@ -274,10 +296,21 @@ impl Ledger {
             return Err(AccountingError::InvalidFundingSnapshot);
         }
         self.ensure_posting_step(step)?;
-        if self.last_funding_step == Some(step) {
+        if self.funding_state == FundingState::Complete(step) {
             return Ok(());
         }
 
+        let mut recorded = BTreeMap::new();
+        if self.funding_state == FundingState::ReplayedPayments(step) {
+            for posting in self.postings.iter().rev().take_while(|p| p.step == step) {
+                if let PostingKind::Funding {
+                    agent, interest, ..
+                } = posting.kind
+                {
+                    recorded.insert(agent, interest);
+                }
+            }
+        }
         self.transact(|ledger| {
             let start = ledger.postings.len();
             let mut zero_posting = None;
@@ -287,6 +320,12 @@ impl Ledger {
                     continue;
                 }
                 let interest = rate.daily_interest(portfolio.cash, trading_days_per_year)?;
+                if let Some(&booked) = recorded.get(&agent) {
+                    if interest != booked {
+                        return Err(AccountingError::InvalidFundingSnapshot);
+                    }
+                    continue;
+                }
                 let posting = Posting {
                     step,
                     kind: PostingKind::Funding {
@@ -301,14 +340,14 @@ impl Ledger {
                     ledger.post(posting)?;
                 }
             }
-            if ledger.postings.len() == start {
-                let Some(posting) = zero_posting else {
-                    return Ok(());
-                };
-                // A zero-interest entry lets replay recover this completed funding day.
+            // A completed legacy batch can omit every zero-interest participant.
+            // A retry that finds no missing payment preserves that journal exactly.
+            if (recorded.is_empty() || ledger.postings.len() > start)
+                && let Some(posting) = zero_posting
+            {
                 ledger.post(posting)?;
             }
-            ledger.last_funding_step = Some(step);
+            ledger.funding_state = FundingState::Complete(step);
             Ok(())
         })
     }
@@ -366,14 +405,14 @@ impl Ledger {
         let portfolios = self.portfolios.clone();
         let active = self.active.clone();
         let managed = self.managed.clone();
-        let last_funding_step = self.last_funding_step;
+        let funding_state = self.funding_state;
         let length = self.postings.len();
         let result = operation(self);
         if result.is_err() {
             self.portfolios = portfolios;
             self.active = active;
             self.managed = managed;
-            self.last_funding_step = last_funding_step;
+            self.funding_state = funding_state;
             for posting in self.postings.drain(length..) {
                 if let PostingKind::OptionIssue { contract, .. } = posting.kind {
                     self.issued.remove(&contract.id());
@@ -433,8 +472,14 @@ impl Ledger {
     }
 
     fn ensure_posting_step(&self, step: MarketStep) -> Result<(), AccountingError> {
-        if self.postings.last().is_some_and(|last| step < last.step) {
+        let last_step = self.postings.last().map_or(MarketStep::new(0), |p| p.step);
+        if step < last_step {
             return Err(AccountingError::BackdatedPosting(step));
+        }
+        if step > last_step
+            && let Some(contract) = self.active_calls().find(|call| call.expires_at() < step)
+        {
+            return Err(AccountingError::OverdueContract(contract.id()));
         }
         Ok(())
     }

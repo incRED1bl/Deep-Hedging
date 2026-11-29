@@ -66,9 +66,9 @@ fn real_partial_fill_replays_the_hand_calculated_itm_atm_and_otm_pnl() {
     assert_eq!(auction.fills.len(), 1);
 
     for (terminal, payoff, hedger_pnl, buyer_pnl) in [
-        (11_000, 2_000, 1_511, 1_600),
-        (10_000, 0, 511, -400),
-        (9_000, 0, -2_489, -400),
+        (11_000, 2_000, 1_720, 3_510),
+        (10_000, 0, 720, 1_510),
+        (9_000, 0, -2_280, 1_510),
     ] {
         let mut ledger = Ledger::new(instrument(), &opening, FEES, FUNDING).unwrap();
         let contract = OptionContract::new(
@@ -106,6 +106,21 @@ fn real_partial_fill_replays_the_hand_calculated_itm_atm_and_otm_pnl() {
         assert_eq!(ledger.portfolio(STOCK_SELLER), Some(&portfolio(9, -10_030)));
         assert_eq!(ledger.portfolio(FUNDING), Some(&portfolio(0, -101)));
 
+        for day in TRADE.get() + 1..=expiry.get() {
+            let opening_cash = ledger.portfolios().to_vec();
+            ledger
+                .accrue_funding(
+                    MarketStep::new(day),
+                    &opening_cash,
+                    FundingRate::new(0.252).unwrap(),
+                    TradingDays::new(252),
+                )
+                .unwrap();
+        }
+        assert_eq!(ledger.portfolio(HEDGER), Some(&portfolio(3, 10_720)));
+        assert_eq!(ledger.portfolio(OPTION_BUYER), Some(&portfolio(0, 101_510)));
+        assert_eq!(ledger.portfolio(STOCK_SELLER), Some(&portfolio(9, -10_220)));
+        assert_eq!(ledger.portfolio(FUNDING), Some(&portfolio(0, -2_030)));
         let close = price(terminal);
         let unsettled_postings = ledger.postings().len();
         assert_eq!(
@@ -211,7 +226,7 @@ fn funding_retry_preserves_balances_and_postings_before_and_after_replay() {
     assert_eq!(ledger.portfolio(HEDGER), Some(&portfolio(2, 10_100)));
     assert_eq!(ledger.portfolio(OPTION_BUYER), Some(&portfolio(-2, -5_050)));
     assert_eq!(ledger.portfolio(FUNDING), Some(&portfolio(0, -50)));
-    assert_eq!(journal.len(), opening.len() + 2);
+    assert_eq!(journal.len(), opening.len() + 3);
 
     let mut replayed = Ledger::replay(spec, FEES, FUNDING, &journal).unwrap();
     for ledger in [&mut ledger, &mut replayed] {
@@ -225,7 +240,7 @@ fn funding_retry_preserves_balances_and_postings_before_and_after_replay() {
         assert_eq!(ledger.portfolio(HEDGER), Some(&portfolio(2, 10_201)));
         assert_eq!(ledger.portfolio(OPTION_BUYER), Some(&portfolio(-2, -5_101)));
         assert_eq!(ledger.portfolio(FUNDING), Some(&portfolio(0, -100)));
-        assert_eq!(ledger.postings().len(), journal.len() + 2);
+        assert_eq!(ledger.postings().len(), journal.len() + 3);
         assert_eq!(ledger.check_conservation(), Ok(()));
 
         ledger
@@ -237,7 +252,7 @@ fn funding_retry_preserves_balances_and_postings_before_and_after_replay() {
             Err(AccountingError::BackdatedPosting(next_day))
         );
         assert_eq!(ledger.portfolios(), after_fill);
-        assert_eq!(ledger.postings().len(), journal.len() + 3);
+        assert_eq!(ledger.postings().len(), journal.len() + 4);
     }
     let replayed = Ledger::replay(spec, FEES, FUNDING, ledger.postings()).unwrap();
     assert_eq!(replayed.portfolios(), ledger.portfolios());
