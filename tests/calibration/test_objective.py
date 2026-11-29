@@ -114,3 +114,15 @@ def test_requires_same_config_across_fit_seeds_and_during_holdout() -> None:
             {"candidate": "base", "seeds": ["10050"], "simulations": {"10050": changed}},
             selection,
         )
+
+
+def test_null_summary_does_not_stop_the_grid() -> None:
+    seed = "10000"
+    meta = {"source": {"raw_sha256": "a" * 64}, "splits": {"calibration": snapshot()}}
+    report = rank_candidates(
+        meta,
+        {"seeds": [seed], "candidates": {"broken": {seed: None}, "valid": {seed: snapshot()}}},
+    )
+    assert report["selected"] == "valid"
+    assert [row["candidate"] for row in report["scores"]] == ["valid"]
+    assert report["failures"] == {"broken": "seed 10000: expected a summary object"}

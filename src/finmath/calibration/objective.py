@@ -56,6 +56,8 @@ def evaluate(target: dict, simulations: dict[str, dict], seeds: list[str]) -> di
     hashes = set()
     for seed in seeds:
         summary = simulations[seed]
+        if not isinstance(summary, dict):
+            raise ValueError(f"seed {seed}: expected a summary object")
         digest = summary.get("config_sha256")
         if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
             raise ValueError(f"seed {seed}: expected the base configuration SHA256")
