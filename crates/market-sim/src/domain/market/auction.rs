@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::HashSet;
 
 use super::{Fill, Order, Side};
 use crate::domain::units::{AgentId, Lots, MarketStep, PriceTicks};
@@ -32,52 +32,75 @@ pub fn clear_auction(
     prior_close: PriceTicks,
     orders: &[Order],
 ) -> Result<AuctionResult, AuctionError> {
-    let mut participants = BTreeSet::new();
-    let mut levels = BTreeMap::<u64, (u64, u64)>::new();
+    // The market emits orders in AgentId order. Other callers can submit any permutation.
+    let sorted_ids = orders
+        .windows(2)
+        .all(|pair| pair[0].agent() < pair[1].agent());
+    let mut participants = (!sorted_ids).then(|| HashSet::with_capacity(orders.len()));
     let mut buys = Vec::new();
     let mut sells = Vec::new();
     let mut total_demand = 0_u64;
     let mut total_supply = 0_u64;
     for order in orders {
-        if !participants.insert(order.agent().get()) {
+        if let Some(ids) = &mut participants
+            && !ids.insert(order.agent())
+        {
             return Err(AuctionError::DuplicateAgent(order.agent()));
         }
         let lots = order.lots().get();
-        let (buy_lots, sell_lots) = levels.entry(order.limit().get()).or_default();
         match order.side() {
             Side::Buy => {
                 total_demand = total_demand
                     .checked_add(lots)
                     .ok_or(AuctionError::QuantityOverflow)?;
-                *buy_lots += lots;
                 buys.push(order);
             }
             Side::Sell => {
                 total_supply = total_supply
                     .checked_add(lots)
                     .ok_or(AuctionError::QuantityOverflow)?;
-                *sell_lots += lots;
                 sells.push(order);
             }
         }
     }
 
+    if buys.is_empty() || sells.is_empty() {
+        return Ok(AuctionResult {
+            close: prior_close,
+            fills: Vec::new(),
+            traded_lots: 0,
+        });
+    }
+    buys.sort_unstable_by_key(|order| (Reverse(order.limit()), order.agent()));
+    sells.sort_unstable_by_key(|order| (order.limit(), order.agent()));
+
     let prior = prior_close.get();
     let mut best = price_rank(prior, 0, 0, prior);
     let mut demand = total_demand;
     let mut supply = 0;
-    let mut levels = levels.into_iter().peekable();
-    while let Some((price, (buy_lots, sell_lots))) = levels.next() {
-        supply += sell_lots;
-        best = best.max(price_rank(price, demand, supply, prior));
-        demand -= buy_lots;
-        if let Some(&(next_price, _)) = levels.peek()
-            && next_price - price > 1
-        {
-            // Demand and supply are constant until the next quoted limit.
-            let gap_price = prior.clamp(price + 1, next_price - 1);
+    let mut bids = buys.iter().rev().peekable();
+    let mut asks = sells.iter().peekable();
+    let mut previous_price = 0;
+    // Merge the two price-priority queues in ascending tick order for price discovery.
+    while let Some(price) = match (bids.peek(), asks.peek()) {
+        (Some(bid), Some(ask)) => Some(bid.limit().min(ask.limit())),
+        (Some(bid), None) => Some(bid.limit()),
+        (None, Some(ask)) => Some(ask.limit()),
+        (None, None) => None,
+    } {
+        let price = price.get();
+        if previous_price != 0 && price - previous_price > 1 {
+            let gap_price = prior.clamp(previous_price + 1, price - 1);
             best = best.max(price_rank(gap_price, demand, supply, prior));
         }
+        while let Some(ask) = asks.next_if(|ask| ask.limit().get() == price) {
+            supply += ask.lots().get();
+        }
+        best = best.max(price_rank(price, demand, supply, prior));
+        while let Some(bid) = bids.next_if(|bid| bid.limit().get() == price) {
+            demand -= bid.lots().get();
+        }
+        previous_price = price;
     }
 
     let close = PriceTicks::new(best.price.0).expect("candidate price is positive");
@@ -110,8 +133,6 @@ fn allocate(
         return fills;
     }
 
-    buys.sort_unstable_by_key(|order| (Reverse(order.limit().get()), order.agent().get()));
-    sells.sort_unstable_by_key(|order| (order.limit().get(), order.agent().get()));
     rotate_at_each_price(buys, step);
     rotate_at_each_price(sells, step);
 

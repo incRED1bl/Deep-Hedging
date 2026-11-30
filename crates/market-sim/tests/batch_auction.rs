@@ -154,6 +154,25 @@ fn rejects_duplicate_agent_ids_and_side_quantity_overflow() {
         clear_auction(MarketStep::new(1), price(100), &[bid, ask]),
         Err(AuctionError::DuplicateAgent(AgentId::new(1)))
     );
+    let full_bid = order(9, Side::Buy, u64::MAX, 102);
+    let extra_bid = order(2, Side::Buy, 1, 100);
+    let duplicate = order(9, Side::Buy, 1, 98);
+    assert_eq!(
+        clear_auction(
+            MarketStep::new(1),
+            price(100),
+            &[full_bid, extra_bid, duplicate]
+        ),
+        Err(AuctionError::QuantityOverflow)
+    );
+    assert_eq!(
+        clear_auction(
+            MarketStep::new(1),
+            price(100),
+            &[full_bid, duplicate, extra_bid]
+        ),
+        Err(AuctionError::DuplicateAgent(AgentId::new(9)))
+    );
     for side in [Side::Buy, Side::Sell] {
         let orders = [order(1, side, u64::MAX, 100), order(2, side, 1, 100)];
         assert_eq!(
