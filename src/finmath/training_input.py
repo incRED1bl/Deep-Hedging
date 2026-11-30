@@ -111,11 +111,25 @@ def _verify_tick_grid(split: str, paths: ReplayPaths, tick_size: float) -> None:
     import numpy as np
 
     # Match replay._grid_units so a successful preflight can feed booked replay.
+    eps = np.finfo(np.float64).eps
     for name, values in (("spot", paths.spot), ("strike", paths.strike)):
         with np.errstate(over="ignore", invalid="ignore"):
             ticks = values / tick_size
             nearest = np.rint(ticks)
-            on_grid = (nearest > 0) & (np.abs(ticks - nearest) <= 1e-7)
+            reconstructed = nearest * tick_size
+            tolerance = np.minimum(
+                0.25 * tick_size,
+                np.maximum(
+                    1e-7 * tick_size,
+                    4.0 * eps * np.maximum(np.abs(values), np.abs(reconstructed)),
+                ),
+            )
+            on_grid = (
+                np.isfinite(ticks)
+                & np.isfinite(reconstructed)
+                & (nearest > 0)
+                & (np.abs(values - reconstructed) <= tolerance)
+            )
         if not on_grid.all():
             raise ValueError(f"{split}-paths.npz: {name} must be on the configured tick grid")
 

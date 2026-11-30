@@ -123,13 +123,15 @@ def test_pin_publication_failure_allows_retry(tmp_path: Path, inputs: tuple[Path
     assert pin_path.is_file()
 
 
-def save_paths(path: Path, seeds, *, dtype=np.uint64, horizon: int = 2, price: float = 100) -> None:
+def save_paths(
+    path: Path, seeds, *, dtype=np.uint64, horizon: int = 2, price: float = 100, strike: float = 100
+) -> None:
     np.savez(
         path,
         episode_seed=np.asarray(seeds, dtype=dtype),
         spot=np.full((len(seeds), horizon + 1), price, dtype=np.float64),
         vol_observed=np.full((len(seeds), horizon + 1), 0.2, dtype=np.float64),
-        strike=np.full(len(seeds), 100, dtype=np.float64),
+        strike=np.full(len(seeds), strike, dtype=np.float64),
     )
 
 
@@ -325,4 +327,38 @@ def test_training_preflight_rejects_off_grid_path(
     with pytest.raises(
         ValueError, match=rf"{split}-paths.npz: spot must be on the configured tick"
     ):
+        load_training_release(mount, pin)
+
+
+def test_training_preflight_accepts_fine_grid_float_rounding_from_packer(
+    tmp_path: Path, replay_inputs: tuple[Path, dict]
+) -> None:
+    source, _ = replay_inputs
+    config_path = source / "simulation-config.json"
+    config = json.loads(config_path.read_text())
+    config["instrument"]["cash_decimal_places"] = 7
+    config["instrument"]["tick_value_per_share"] = 1
+    config_path.write_text(json.dumps(config))
+    fine_price = 1_000_000_002 * 1e-7
+    save_paths(source / "train-paths.npz", [20000, 20001], price=fine_price, strike=fine_price)
+    mount, pin = mount_release(tmp_path, replay_inputs)
+    release = load_training_release(mount, pin)
+    assert release.instrument["cash_decimal_places"] == 7
+    assert release.instrument["tick_value_per_share"] == 1
+    assert np.array_equal(release.train.spot, np.full((2, 3), fine_price, dtype=np.float64))
+    assert np.array_equal(release.train.strike, np.full(2, fine_price, dtype=np.float64))
+
+
+def test_training_preflight_rejects_half_tick_on_fine_grid(
+    tmp_path: Path, replay_inputs: tuple[Path, dict]
+) -> None:
+    source, _ = replay_inputs
+    config_path = source / "simulation-config.json"
+    config = json.loads(config_path.read_text())
+    config["instrument"]["cash_decimal_places"] = 7
+    config["instrument"]["tick_value_per_share"] = 1
+    config_path.write_text(json.dumps(config))
+    save_paths(source / "train-paths.npz", [20000, 20001], price=1_000_000_002.5 * 1e-7)
+    mount, pin = mount_release(tmp_path, replay_inputs)
+    with pytest.raises(ValueError, match=r"train-paths\.npz: spot must be on the configured tick"):
         load_training_release(mount, pin)
