@@ -394,6 +394,31 @@ fn transaction_error_restores_positions_and_option_registry() {
 }
 
 #[test]
+fn failed_rotation_restores_the_previous_call_for_the_same_seller() {
+    let mut ledger = ledger();
+    let original = make_call(5, money(1));
+    ledger.issue_call(original).unwrap();
+    let rotation =
+        Rotation::new(vec![(BUYER, SELLER)], original.size(), TradingDays::new(1)).unwrap();
+    let rotate = |ledger: &mut Ledger| {
+        ledger.settle_expiring(TOMORROW, price(12))?;
+        rotation.issue_due(ledger, TOMORROW, price(12), original.premium_per_share())
+    };
+
+    let failure: Result<(), _> = Err(AccountingError::InvalidPosting);
+    assert_eq!(
+        ledger.transact(|ledger| {
+            rotate(ledger)?;
+            failure
+        }),
+        failure
+    );
+    assert_eq!(ledger.active_call(SELLER), Some(&original));
+    assert_eq!(ledger.active_calls().count(), 1);
+    assert_eq!(rotate(&mut ledger), Ok(1));
+}
+
+#[test]
 fn terminal_pnl_uses_explicit_marks_for_both_counterparties() {
     let mut ledger = ledger();
     let start = price(10);

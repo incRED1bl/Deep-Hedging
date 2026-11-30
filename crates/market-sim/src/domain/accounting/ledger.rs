@@ -274,6 +274,13 @@ impl Ledger {
         &self.postings
     }
 
+    /// Called after a full simulation day, which always books funding for at
+    /// least the call buyer. Its postings retain the latest step for ordering.
+    pub(crate) fn discard_published_prefix(&mut self, count: usize) {
+        debug_assert!(count < self.postings.len());
+        self.postings.drain(..count);
+    }
+
     pub fn book_fill(
         &mut self,
         step: MarketStep,
@@ -418,19 +425,26 @@ impl Ledger {
         operation: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
         let portfolios = self.portfolios.clone();
-        let active = self.active.clone();
-        let managed = self.managed.clone();
         let funding_state = self.funding_state;
         let length = self.postings.len();
         let result = operation(self);
         if result.is_err() {
             self.portfolios = portfolios;
-            self.active = active;
-            self.managed = managed;
             self.funding_state = funding_state;
-            for posting in self.postings.drain(length..) {
-                if let PostingKind::OptionIssue { contract, .. } = posting.kind {
-                    self.issued.remove(&contract.id());
+            // Undo option changes newest first. A rotation can settle one call
+            // and issue its replacement to the same seller in this transaction.
+            for posting in self.postings.drain(length..).rev() {
+                match posting.kind {
+                    PostingKind::OptionIssue { contract, .. } => {
+                        self.active.remove(&contract.id());
+                        self.managed.remove(&contract.seller());
+                        self.issued.remove(&contract.id());
+                    }
+                    PostingKind::OptionSettlement { contract, .. } => {
+                        self.active.insert(contract.id(), contract);
+                        self.managed.insert(contract.seller(), contract.id());
+                    }
+                    _ => {}
                 }
             }
         }

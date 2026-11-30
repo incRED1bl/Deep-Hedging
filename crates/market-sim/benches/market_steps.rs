@@ -2,9 +2,12 @@
 //! continuous market path. Select `1` for first-step latency, `1000` for
 //! the shorter path, or `full-1000` to include Black–Scholes and accounting at
 //! a 3% annual funding rate. The one-step result is the median of 101 fresh starts.
-//! All cases exclude initialization and disk I/O. Each full run retains its
-//! ledger history, while the market-only runs retain just the current day.
+//! The `full-100000` case uses the fixture's zero funding rate. Both full
+//! cases publish each day's postings to an in-memory checksum sink.
+//! All cases exclude initialization and disk I/O.
+//! AI-assisted (OpenAI Codex). Verified against the baseline's ordered fills and balances.
 
+use std::hint::black_box;
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -44,7 +47,21 @@ impl Summary {
     }
 
     fn observe(&mut self, day: &MarketRecord) {
+        let day = black_box(day);
         self.mix(day.state.close.get());
+        self.mix(day.state.gross_return.get().to_bits());
+        self.mix(day.state.annualized_volatility.get().to_bits());
+        for cohort in [
+            day.positions.fundamentalists,
+            day.positions.trend_traders,
+            day.positions.noise_traders,
+            day.positions.hedgers,
+        ] {
+            for total in [cohort.net_lots as u128, cohort.gross_lots] {
+                self.mix(total as u64);
+                self.mix((total >> 64) as u64);
+            }
+        }
         self.mix(day.traded_lots);
         self.lots += day.traded_lots;
         self.fills += day.fills.len() as u64;
@@ -57,7 +74,9 @@ impl Summary {
 
 impl JournalSink for Summary {
     fn publish(&mut self, day: &DayRecord) -> io::Result<()> {
+        let day = black_box(day);
         self.observe(&day.market);
+        self.mix(day.postings.len() as u64);
         Ok(())
     }
 }
@@ -104,7 +123,8 @@ fn full_simulation(scenario: &Scenario) -> (Duration, Summary) {
     )
     .unwrap();
     let mut journal = Summary::default();
-    let mut simulation = Simulation::new(*scenario, &policy, &SeededShocks, &mut journal).unwrap();
+    let mut simulation =
+        Simulation::streaming(*scenario, &policy, &SeededShocks, &mut journal).unwrap();
     let start = Instant::now();
     simulation.run().expect("valid simulation");
     let elapsed = start.elapsed();
@@ -121,23 +141,25 @@ fn full_simulation(scenario: &Scenario) -> (Duration, Summary) {
 fn main() {
     let mut args = std::env::args().skip(1).filter(|arg| arg != "--bench");
     let case = args.next().unwrap_or_else(|| "1000".into());
+    const USAGE: &str = "select one case: 1, 1000, 100000, full-1000 or full-100000";
     if args.next().is_some() {
-        panic!("select one case: 1, 1000, 100000 or full-1000");
+        panic!("{USAGE}");
     }
     let (steps, full) = match case.as_str() {
         "1" => (1, false),
         "1000" => (1_000, false),
         "100000" => (100_000, false),
         "full-1000" => (1_000, true),
-        _ => panic!("select one case: 1, 1000, 100000 or full-1000"),
+        "full-100000" => (100_000, true),
+        _ => panic!("{USAGE}"),
     };
     let mut scenario = scenario(steps);
-    if full {
+    if case == "full-1000" {
         scenario.funding_rate = FundingRate::new(0.03).unwrap();
     }
     let run = if full { full_simulation } else { market_steps };
     let (mut elapsed, summary) = run(&scenario);
-    // A process timer around a single cold step gives a noisy latency estimate.
+    // Repeat the first step from the same opening state to reduce timer noise.
     if steps == 1 {
         let mut samples = vec![elapsed];
         for _ in 1..101 {

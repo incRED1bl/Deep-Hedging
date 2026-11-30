@@ -187,9 +187,15 @@ impl OrderLimits {
         }
 
         let (micros, fractional) = floor_target_micros(target.target_shares.get());
-        let lot_micros = i128::from(instrument.lot_size.get());
-        let lower = micros.div_euclid(lot_micros);
-        let upper = lower + i128::from(fractional || micros.rem_euclid(lot_micros) != 0);
+        let lot_micros = instrument.lot_size.get();
+        let (lower, partial_lot) = if let Ok(micros) = i64::try_from(micros) {
+            let size = i64::from(lot_micros);
+            (i128::from(micros.div_euclid(size)), micros % size != 0)
+        } else {
+            let size = i128::from(lot_micros);
+            (micros.div_euclid(size), micros % size != 0)
+        };
+        let upper = lower + i128::from(fractional || partial_lot);
         let held_lots = i128::from(held.get());
         let cap = i128::from(self.max_abs_position_lots.get());
 

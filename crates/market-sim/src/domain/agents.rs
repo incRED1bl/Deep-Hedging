@@ -31,6 +31,7 @@ impl AgentState {
         }
     }
 
+    #[inline]
     pub(crate) fn decide(
         &mut self,
         fundamental_gap: f64,
