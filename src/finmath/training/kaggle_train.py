@@ -82,7 +82,6 @@ def run_training(
     *,
     source_commit: str,
     kernel: str,
-    kernel_version: int | None = None,
     run_id: str | None = None,
     width: int = 32,
     learning_rate: float = 0.001,
@@ -98,8 +97,6 @@ def run_training(
         raise ValueError("source commit must be a full Git SHA")
     if not re.fullmatch(r"[a-z0-9_-]+/[a-z0-9_-]+", kernel):
         raise ValueError("kernel must be a Kaggle owner/slug")
-    if kernel_version is not None and (type(kernel_version) is not int or kernel_version <= 0):
-        raise ValueError("kernel version must be a positive integer")
     if run_id is not None and not re.fullmatch(r"[0-9a-f]{32}", run_id):
         raise ValueError("run ID must be a UUID hex string")
     if device not in ("auto", "cpu", "cuda"):
@@ -136,7 +133,7 @@ def run_training(
     metadata = {
         "purpose": "train_validation",
         "source_commit": source_commit,
-        "kaggle": {"kernel": kernel, "kernel_version": kernel_version},
+        "kaggle": {"kernel": kernel, "kernel_version": None},
         "run_id": run_id,
         "dataset_manifest_sha256": sha256_file(release / "manifest.json"),
         "seed": SEED,
@@ -274,7 +271,6 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source-commit")
     parser.add_argument("--kernel")
-    parser.add_argument("--kernel-version", type=int)
     parser.add_argument("--run-id")
     parser.add_argument("--width", type=int, choices=WIDTHS)
     parser.add_argument("--learning-rate", type=float, choices=LEARNING_RATES)
@@ -299,7 +295,6 @@ def main() -> None:
         args.output,
         source_commit=args.source_commit,
         kernel=args.kernel,
-        kernel_version=args.kernel_version,
         run_id=args.run_id,
         width=args.width or 32,
         learning_rate=args.learning_rate or 0.001,

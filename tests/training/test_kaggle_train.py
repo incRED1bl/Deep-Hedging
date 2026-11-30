@@ -1,4 +1,5 @@
 import json
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from finmath.training_input import load_training_release
 
 pytest.importorskip("torch")
 
-from finmath.training.kaggle_train import run_training  # noqa: E402
+from finmath.training.kaggle_train import main, run_training  # noqa: E402
 
 
 @pytest.fixture
@@ -181,3 +182,71 @@ def test_trains_and_exports_reproducible_checkpoint_and_validation_pnl(
             assert record["normalized_pnl_by_fee_bps"][fee_key] == pytest.approx(
                 result.normalized_pnl
             )
+
+
+def test_local_training_cannot_assign_kernel_version(
+    tmp_path: Path,
+    pinned_release: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mount, pin = pinned_release
+    rejected_api = tmp_path / "rejected-api"
+    with pytest.raises(TypeError, match="kernel_version"):
+        run_training(
+            mount,
+            pin,
+            rejected_api,
+            source_commit="b" * 40,
+            kernel="owner/fixture",
+            kernel_version=999999,
+            epochs=5,
+            device="cpu",
+        )
+    assert not rejected_api.exists()
+
+    rejected_cli = tmp_path / "rejected-cli"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "kaggle_train",
+            "--release",
+            str(mount),
+            "--pin",
+            str(pin),
+            "--output",
+            str(rejected_cli),
+            "--source-commit",
+            "b" * 40,
+            "--kernel",
+            "owner/fixture",
+            "--kernel-version",
+            "999999",
+            "--epochs",
+            "5",
+            "--device",
+            "cpu",
+        ],
+    )
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+    assert exit_info.value.code != 0
+    assert "--kernel-version" in capsys.readouterr().err
+    assert not rejected_cli.exists()
+
+    local_output = tmp_path / "local-run"
+    run_training(
+        mount,
+        pin,
+        local_output,
+        source_commit="b" * 40,
+        kernel="owner/fixture",
+        epochs=5,
+        device="cpu",
+    )
+    run = json.loads((local_output / "epoch-005" / "run.json").read_bytes())
+    summary = json.loads((local_output / "training-summary.json").read_bytes())
+    assert run["purpose"] == "train_validation"
+    assert run["kaggle"] == {"kernel": "owner/fixture", "kernel_version": None}
+    assert summary["kaggle"] == {"kernel": "owner/fixture", "kernel_version": None}
