@@ -274,14 +274,23 @@ def _grid_units(value: float, unit: float) -> int:
     if not isfinite(units):
         raise ValueError("booked replay requires positive grid-aligned prices and limits")
     nearest = round(units)
-    reconstructed = nearest * unit
-    tolerance = min(
-        0.25 * unit,
-        max(1e-7 * unit, 4.0 * sys.float_info.epsilon * max(abs(value), abs(reconstructed))),
-    )
-    if nearest <= 0 or not isfinite(reconstructed) or abs(value - reconstructed) > tolerance:
+    best: tuple[float, int] | None = None
+    for candidate in (nearest, nearest - 1, nearest + 1):
+        if candidate <= 0:
+            continue
+        reconstructed = candidate * unit
+        if not isfinite(reconstructed):
+            continue
+        error = abs(value - reconstructed)
+        tolerance = min(
+            0.25 * unit,
+            max(1e-7 * unit, 4.0 * sys.float_info.epsilon * max(abs(value), abs(reconstructed))),
+        )
+        if error <= tolerance and (best is None or error < best[0]):
+            best = (error, candidate)
+    if best is None:
         raise ValueError("booked replay requires positive grid-aligned prices and limits")
-    return nearest
+    return best[1]
 
 
 def entropic_risk(pnl_by_commission: Mapping[float, Sequence[float]]) -> float:

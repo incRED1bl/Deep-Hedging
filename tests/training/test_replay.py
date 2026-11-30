@@ -172,6 +172,47 @@ def test_booked_replay_rejects_off_grid_price_between_fine_ticks(off_grid_price)
         replay_booked_episode(episode, config, lambda _: 1.0, instrument)
 
 
+@pytest.mark.parametrize(
+    "terminal_ticks",
+    [4_200_000_000_000_000, 4_200_000_000_000_001, 4_200_000_000_000_002],
+)
+def test_booked_replay_checks_neighboring_ticks_when_division_rounds_to_half(terminal_ticks):
+    instrument = Instrument(9, 1, 1_000_000)
+    tick_size = 1e-9
+    strike_ticks = 4_200_000_000_000_000
+    strike_price = strike_ticks * tick_size
+    terminal_price = terminal_ticks * tick_size
+    if terminal_ticks == 4_200_000_000_000_001:
+        assert terminal_price == 4200000.000000001
+        assert terminal_price / tick_size == 4200000000000000.5
+        assert round(terminal_price / tick_size) == terminal_ticks - 1
+        assert (terminal_ticks - 1) * tick_size < terminal_price < (terminal_ticks + 1) * tick_size
+
+    episode = ReplayEpisode((strike_price, terminal_price), (0.2, 0.2), strike_price, 0.0)
+    config = ReplayConfig(commission=0.0)
+    oracle = (
+        HedgeAccount(instrument, 0)
+        .issue(ShortCall(1, strike_ticks, 0, 0, 1))
+        .advance_day(terminal_ticks, (Fill(1, terminal_ticks),), commission=0.0)
+    )
+
+    account, pnl = replay_booked_episode(episode, config, lambda _: 1.0, instrument)
+
+    assert account == oracle
+    assert account.cash_units == -terminal_ticks - (terminal_ticks - strike_ticks)
+    assert pnl == oracle.pnl(0, terminal_ticks) == -(terminal_ticks - strike_ticks)
+
+
+def test_booked_replay_rejects_half_tick_on_nanotick_grid():
+    instrument = Instrument(9, 1, 1_000_000)
+    off_grid_price = (1_000_000_000_000 + 0.5) * 1e-9
+    episode = ReplayEpisode((1_000.0, off_grid_price), (0.2, 0.2), 1_000.0, 0.0)
+    config = ReplayConfig(commission=0.0)
+
+    with pytest.raises(ValueError, match="grid-aligned"):
+        replay_booked_episode(episode, config, lambda _: 1.0, instrument)
+
+
 def test_replay_validates_paths_controls_and_target_values():
     with pytest.raises(ValueError, match="volatility per close"):
         ReplayEpisode((100.0, 110.0), (0.2,), 100.0, 0.0)
