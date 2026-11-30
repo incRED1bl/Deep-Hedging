@@ -85,6 +85,8 @@ impl Scenario {
         {
             return Err(DomainError::InvalidValue("scenario duration or day count"));
         }
+        self.funding_rate
+            .daily_funding_ratio(self.trading_days_per_year)?;
         Ok(())
     }
 }

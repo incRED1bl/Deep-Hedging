@@ -165,6 +165,30 @@ def test_exogenous_checks_seed_order_before_publishing(
     verify_release(output, pin)
 
 
+@pytest.mark.parametrize("target", ["lockfile", "protocol", "payload", "symlink", "hardlink"])
+def test_pin_output_cannot_replace_inputs(
+    tmp_path: Path, inputs: tuple[Path, dict], target: str
+) -> None:
+    source, args = inputs
+    payload = source / "train-seeds.json"
+    lockfile = args["lockfile"]
+    protocol = args["protocol"]
+    if target in {"symlink", "hardlink"}:
+        pin = tmp_path / "alias.json"
+        if target == "symlink":
+            pin.symlink_to(protocol)
+        else:
+            pin.hardlink_to(lockfile)
+    else:
+        pin = {"lockfile": lockfile, "protocol": protocol, "payload": payload}[target]
+    original = {path: path.read_bytes() for path in (pin, payload, lockfile, protocol)}
+    destination = tmp_path / "new-parent" / "upload"
+    with pytest.raises(ValueError, match="separate from the release inputs"):
+        stage_release(source, destination, pin_output=pin, **args)
+    assert not destination.parent.exists()
+    assert all(path.read_bytes() == contents for path, contents in original.items())
+
+
 @pytest.fixture
 def replay_inputs(inputs: tuple[Path, dict]) -> tuple[Path, dict]:
     source, args = inputs

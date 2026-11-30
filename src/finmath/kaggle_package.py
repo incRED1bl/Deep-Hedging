@@ -48,14 +48,23 @@ def stage_release(
     release_id = dataset.split("/")[1]
     if output.exists() or output.is_symlink():
         raise ValueError(f"release directory already exists: {output}")
-    if pin_output is not None and pin_output.resolve().is_relative_to(output.resolve()):
-        raise ValueError("the external pin must be outside the release directory")
     expected = PAYLOADS[mode]
     entries = {path.name: path for path in source.iterdir()}
     if entries.keys() != expected or any(
         path.is_symlink() or not path.is_file() for path in entries.values()
     ):
         raise ValueError("source must contain exactly the regular payload files for the mode")
+    if pin_output is not None:
+        pin_location = pin_output.resolve()
+        if pin_location.is_relative_to(output.resolve()):
+            raise ValueError("the external pin must be outside the release directory")
+        protected_inputs = [lockfile.resolve(), protocol.resolve(), *entries.values()]
+        if pin_location.is_relative_to(source.resolve()) or any(
+            pin_location == path
+            or (pin_location.exists() and path.exists() and pin_location.samefile(path))
+            for path in protected_inputs
+        ):
+            raise ValueError("the external pin must use a path separate from the release inputs")
     seed_ranges = json.loads(protocol.read_text(encoding="utf-8"))["seed_ranges_inclusive"]
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as temp:
