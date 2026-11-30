@@ -198,12 +198,11 @@ impl MarketDay {
         match decision {
             AgentDecision::Background(signal) => {
                 let fraction = (signal / FULL_ORDER_SIGNAL).clamp(-1.0, 1.0);
-                let quantity = (fraction * limits.max_order_lots().get() as f64).round() as i128;
                 let limit = relative_limit(
                     close,
                     signal.clamp(-MAX_BACKGROUND_LIMIT_MOVE, MAX_BACKGROUND_LIMIT_MOVE),
                 );
-                limits.limit_order(id, held, quantity, limit)
+                limits.background_order(id, held, fraction, limit)
             }
             AgentDecision::Hedge(target) => {
                 let order =
