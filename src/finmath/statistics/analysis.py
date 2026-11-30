@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import ceil, floor, fsum, isfinite, sqrt
 from statistics import NormalDist
 from typing import Any
@@ -218,9 +218,11 @@ class DescriptiveContrastRow:
     comparator: str
     cost_bps: int
     n_seeds: int
-    estimate: float
+    n_complete_pairs: int
+    n_missing_pairs: int
+    estimate: float | None
     relative_change: float | None
-    bootstrap_ci: ConfidenceInterval
+    bootstrap_ci: ConfidenceInterval | None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -229,9 +231,11 @@ class DescriptiveContrastRow:
             "comparator": self.comparator,
             "cost_bps": self.cost_bps,
             "n_seeds": self.n_seeds,
+            "n_complete_pairs": self.n_complete_pairs,
+            "n_missing_pairs": self.n_missing_pairs,
             "estimate": self.estimate,
             "relative_change": self.relative_change,
-            "bootstrap_ci": self.bootstrap_ci.to_dict(),
+            "bootstrap_ci": None if self.bootstrap_ci is None else self.bootstrap_ci.to_dict(),
         }
 
 
@@ -735,6 +739,19 @@ def analyze_protocol_matrix(
     index: dict[tuple[str, int, int], RunMetricsRow] = {}
     all_seeds: set[int] = set()
     for row in parsed:
+        if mode == "final":
+            for field, expected in (
+                ("burn_in_days", 500),
+                ("observed_days", 2000),
+                ("days_per_year", 252),
+                ("hedger_count", 40),
+            ):
+                actual = getattr(row, field)
+                if type(actual) is not int or actual != expected:
+                    raise ValueError(
+                        f"final mode requires {field}={expected}; got {actual!r} "
+                        f"for {(row.policy, row.cost_bps, row.seed)}"
+                    )
         key = (row.policy, row.cost_bps, row.seed)
         if key in index:
             raise ValueError(f"duplicate run row for key {key}")
@@ -836,7 +853,7 @@ def analyze_protocol_matrix(
         "H2": du_c0,
         "H3": slopes,
     }
-    descriptive_specs: list[tuple[str, str, int, list[float], float]] = []
+    descriptive_rows: list[DescriptiveContrastRow] = []
     descriptive_metrics = (
         "annualized_realized_volatility",
         "executed_shares_per_day",
@@ -849,13 +866,28 @@ def analyze_protocol_matrix(
             for metric in descriptive_metrics:
                 t_vals = [getattr(index[(treatment, cost, s)], metric) for s in seeds]
                 c_vals = [getattr(index[(comp, cost, s)], metric) for s in seeds]
-                if any(v is None for v in t_vals) or any(v is None for v in c_vals):
-                    continue
-                diffs = [float(t) - float(c) for t, c in zip(t_vals, c_vals, strict=True)]
-                comp_mean = fsum(float(c) for c in c_vals) / n_seeds
-                boot_key = f"desc:{metric}:{comp}:{cost}"
-                boot_inputs[boot_key] = diffs
-                descriptive_specs.append((metric, comp, cost, diffs, comp_mean))
+                n_missing = sum(t is None or c is None for t, c in zip(t_vals, c_vals, strict=True))
+                estimate = relative_change = None
+                if n_missing == 0:
+                    diffs = [float(t) - float(c) for t, c in zip(t_vals, c_vals, strict=True)]
+                    comp_mean = fsum(float(c) for c in c_vals) / n_seeds
+                    estimate = fsum(diffs) / n_seeds
+                    relative_change = estimate / comp_mean if comp_mean != 0.0 else None
+                    boot_inputs[f"desc:{metric}:{comp}:{cost}"] = diffs
+                descriptive_rows.append(
+                    DescriptiveContrastRow(
+                        metric=metric,
+                        treatment=treatment,
+                        comparator=comp,
+                        cost_bps=cost,
+                        n_seeds=n_seeds,
+                        n_complete_pairs=n_seeds - n_missing,
+                        n_missing_pairs=n_missing,
+                        estimate=estimate,
+                        relative_change=relative_change,
+                        bootstrap_ci=None,
+                    )
+                )
 
     boot_cis = seed_block_bootstrap(
         boot_inputs,
@@ -906,20 +938,6 @@ def analyze_protocol_matrix(
         "H3": distribution_diagnostics(slopes, seeds, name="H3: b_s"),
     }
 
-    descriptive_rows = tuple(
-        DescriptiveContrastRow(
-            metric=metric,
-            treatment=treatment,
-            comparator=comp,
-            cost_bps=cost,
-            n_seeds=n_seeds,
-            estimate=fsum(diffs) / n_seeds,
-            relative_change=(fsum(diffs) / n_seeds) / comp_mean if comp_mean != 0.0 else None,
-            bootstrap_ci=boot_cis[f"desc:{metric}:{comp}:{cost}"],
-        )
-        for metric, comp, cost, diffs, comp_mean in descriptive_specs
-    )
-
     return ProtocolAnalysisResult(
         analysis_mode=mode,
         n_seeds=n_seeds,
@@ -933,7 +951,13 @@ def analyze_protocol_matrix(
         hypotheses=tuple(final_hypotheses),
         diagnostics=diagnostics,
         ci_disagreement=ci_disagreement,
-        descriptive_contrasts=descriptive_rows,
+        descriptive_contrasts=tuple(
+            replace(
+                row,
+                bootstrap_ci=boot_cis.get(f"desc:{row.metric}:{row.comparator}:{row.cost_bps}"),
+            )
+            for row in descriptive_rows
+        ),
     )
 
 

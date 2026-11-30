@@ -302,3 +302,120 @@ def test_fixture_mode_is_explicit_and_final_requires_manifest():
         analyze_protocol_matrix(rows, expected_seeds=[1000, 1001])
     result = analyze_protocol_matrix(rows, mode="fixture", bootstrap_resamples=10)
     assert result.to_dict()["analysis_mode"] == "fixture"
+
+
+def _protocol_rows() -> tuple[list[RunMetricsRow], list[int]]:
+    seeds = list(range(1000, 1050))
+    return [
+        _make_row(policy=p, cost_bps=c, seed=s, vol=0.2 + (s - 1000) * 0.001, turnover=100)
+        for p in ("bs", "leland", "band", "dl")
+        for c in (0, 5, 10, 20, 40)
+        for s in seeds
+    ], seeds
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("burn_in_days", 499),
+        ("observed_days", 1999),
+        ("days_per_year", 1),
+        ("hedger_count", 39),
+    ],
+)
+@pytest.mark.parametrize("as_mapping", [False, True])
+@pytest.mark.parametrize("affected_policy", ["dl", "all"])
+def test_final_analysis_rejects_nonprotocol_run_metadata(field, value, as_mapping, affected_policy):
+    from dataclasses import replace
+
+    rows, seeds = _protocol_rows()
+    # The same daily volatility looks smaller for DL if it is annualized with D=1.
+    rows = [
+        replace(
+            r,
+            **{field: value},
+            annualized_realized_volatility=r.annualized_realized_volatility / sqrt(252),
+        )
+        if affected_policy == "all" or r.policy == affected_policy
+        else r
+        for r in rows
+    ]
+    inputs = [r.to_dict() for r in rows] if as_mapping else rows
+    with pytest.raises(ValueError, match=field):
+        analyze_protocol_matrix(inputs, expected_seeds=seeds, bootstrap_resamples=10)
+
+
+@pytest.mark.parametrize("missing", ["one_dl", "one_bs", "one_both", "all_dl"])
+def test_missing_rmse_keeps_all_contrasts_and_whole_seed_population(missing):
+    rows, seeds = _protocol_rows()
+    rows = [
+        _make_row(
+            policy=r.policy,
+            cost_bps=r.cost_bps,
+            seed=r.seed,
+            vol=r.annualized_realized_volatility,
+            turnover=100,
+            rmse=None,
+        )
+        if r.cost_bps == 10
+        and (
+            (missing == "all_dl" and r.policy == "dl")
+            or (
+                r.seed == seeds[0]
+                and (
+                    r.policy in {"bs", "dl"}
+                    if missing == "one_both"
+                    else r.policy == ("bs" if missing == "one_bs" else "dl")
+                )
+            )
+        )
+        else r
+        for r in rows
+    ]
+    result = analyze_protocol_matrix(rows, expected_seeds=seeds, bootstrap_resamples=10)
+    assert result.seeds == tuple(seeds)
+    assert all(h.n_seeds == 50 for h in result.hypotheses)
+    assert len(result.descriptive_contrasts) == 75
+    rmse = [r for r in result.descriptive_contrasts if r.metric == "hedging_error_rmse"]
+    assert len(rmse) == 15
+    for row in result.descriptive_contrasts:
+        affected = (
+            row.metric == "hedging_error_rmse"
+            and row.cost_bps == 10
+            and (missing != "one_bs" or row.comparator == "bs")
+        )
+        n_missing = (50 if missing == "all_dl" else 1) if affected else 0
+        assert row.n_seeds == 50
+        assert row.n_missing_pairs == n_missing
+        assert row.n_complete_pairs == 50 - n_missing
+        if affected:
+            assert row.estimate is row.relative_change is row.bootstrap_ci is None
+        else:
+            assert row.estimate is not None and row.bootstrap_ci is not None
+    encoded = json.loads(json.dumps(result.to_dict(), allow_nan=False))
+    assert len(encoded["descriptive_contrasts"]) == 75
+    assert sum(r["bootstrap_ci"] is None for r in encoded["descriptive_contrasts"]) == (
+        1 if missing == "one_bs" else 3
+    )
+
+
+def test_fixture_analysis_keeps_nonprotocol_calendars_explicit():
+    from dataclasses import replace
+
+    rows = [
+        replace(
+            _make_row(policy=p, cost_bps=c, seed=s, vol=0.2, turnover=100),
+            burn_in_days=0,
+            observed_days=10,
+            days_per_year=360,
+            hedger_count=2,
+        )
+        for p in ("bs", "dl")
+        for c in (0, 5, 10, 20, 40)
+        for s in (1000, 1001)
+    ]
+    result = analyze_protocol_matrix(rows, mode="fixture", bootstrap_resamples=10)
+    assert result.analysis_mode == "fixture"
+    assert all(
+        r.n_complete_pairs == 2 and r.n_missing_pairs == 0 for r in result.descriptive_contrasts
+    )
