@@ -6,6 +6,7 @@ AI assistance: OpenAI ChatGPT. Verified with staged synthetic releases.
 import argparse
 import json
 from dataclasses import dataclass
+from math import isfinite
 from pathlib import Path
 from typing import TypedDict
 
@@ -13,6 +14,7 @@ from finmath.data_release import ReplayPaths, _verify_release
 
 # Protocol v1 bounds are trusted here independently of the packager's --protocol.
 _REPLAY_SEED_RANGES = {"train": (20_000, 29_999), "validation": (30_000, 30_049)}
+_RATE_SCALE = 1_000_000_000
 
 
 class ReplayConfigFields(TypedDict):
@@ -44,10 +46,22 @@ def _integer(field: str, value: object, lower: int, upper: int) -> int:
     return value
 
 
-def _rate(field: str, value: object) -> float:
-    if type(value) not in (int, float) or not -(2**63) <= value * 1_000_000_000 < 2**63:
+def _round_half_away_from_zero(value: float) -> int:
+    numerator, denominator = value.as_integer_ratio()
+    quotient, remainder = divmod(abs(numerator), denominator)
+    return (quotient + (2 * remainder >= denominator)) * (-1 if numerator < 0 else 1)
+
+
+def _rate(field: str, value: object) -> tuple[float, int]:
+    if type(value) not in (int, float) or not isfinite(value):
         raise ValueError(f"{field} must be a finite rate in the supported range")
-    return float(value)
+    scaled = float(value) * _RATE_SCALE
+    if not isfinite(scaled):
+        raise ValueError(f"{field} must be a finite rate in the supported range")
+    units = _round_half_away_from_zero(scaled)
+    if not -(2**63) <= units < 2**63:
+        raise ValueError(f"{field} must be a finite rate in the supported range")
+    return float(value), units
 
 
 def load_training_release(directory: Path, pin: Path) -> TrainingRelease:
@@ -69,9 +83,9 @@ def load_training_release(directory: Path, pin: Path) -> TrainingRelease:
         raise ValueError("call.maturity_days differs from the replay path horizon")
     size_shares = _integer("call.size_shares", call["size_shares"], 1, u32_max)
     days_per_year = _integer("trading_days_per_year", config["trading_days_per_year"], 1, u32_max)
-    commission = _rate("one_way_commission", config["one_way_commission"])
-    funding = _rate("annual_funding_rate", config["annual_funding_rate"])
-    if commission < 0 or funding <= -days_per_year:
+    commission, _ = _rate("one_way_commission", config["one_way_commission"])
+    funding, funding_units = _rate("annual_funding_rate", config["annual_funding_rate"])
+    if commission < 0 or _RATE_SCALE * days_per_year + funding_units <= 0:
         raise ValueError("commission must be nonnegative and the daily funding factor positive")
 
     lot_size = _integer("instrument.lot_size_micros", instrument["lot_size_micros"], 1, u32_max)
@@ -116,20 +130,23 @@ def _verify_tick_grid(split: str, paths: ReplayPaths, tick_size: float) -> None:
         with np.errstate(over="ignore", invalid="ignore"):
             ticks = values / tick_size
             nearest = np.rint(ticks)
-            reconstructed = nearest * tick_size
-            tolerance = np.minimum(
-                0.25 * tick_size,
-                np.maximum(
-                    1e-7 * tick_size,
-                    4.0 * eps * np.maximum(np.abs(values), np.abs(reconstructed)),
-                ),
-            )
-            on_grid = (
-                np.isfinite(ticks)
-                & np.isfinite(reconstructed)
-                & (nearest > 0)
-                & (np.abs(values - reconstructed) <= tolerance)
-            )
+            on_grid = np.zeros(values.shape, dtype=bool)
+            for offset in (-1.0, 0.0, 1.0):
+                candidate = nearest + offset
+                reconstructed = candidate * tick_size
+                tolerance = np.minimum(
+                    0.25 * tick_size,
+                    np.maximum(
+                        1e-7 * tick_size,
+                        4.0 * eps * np.maximum(np.abs(values), np.abs(reconstructed)),
+                    ),
+                )
+                on_grid |= (
+                    np.isfinite(ticks)
+                    & np.isfinite(reconstructed)
+                    & (candidate > 0)
+                    & (np.abs(values - reconstructed) <= tolerance)
+                )
         if not on_grid.all():
             raise ValueError(f"{split}-paths.npz: {name} must be on the configured tick grid")
 

@@ -362,3 +362,73 @@ def test_training_preflight_rejects_half_tick_on_fine_grid(
     mount, pin = mount_release(tmp_path, replay_inputs)
     with pytest.raises(ValueError, match=r"train-paths\.npz: spot must be on the configured tick"):
         load_training_release(mount, pin)
+
+
+def test_training_preflight_accepts_adjacent_tick_on_nanotick_grid(
+    tmp_path: Path, replay_inputs: tuple[Path, dict]
+) -> None:
+    source, _ = replay_inputs
+    config_path = source / "simulation-config.json"
+    config = json.loads(config_path.read_text())
+    config["instrument"]["cash_decimal_places"] = 9
+    config["instrument"]["tick_value_per_share"] = 1
+    config_path.write_text(json.dumps(config))
+    price = 4_200_000_000_000_001 * 1e-9
+    save_paths(source / "train-paths.npz", [20000, 20001], price=price, strike=price)
+    mount, pin = mount_release(tmp_path, replay_inputs)
+    release = load_training_release(mount, pin)
+    assert release.instrument["cash_decimal_places"] == 9
+    assert release.instrument["tick_value_per_share"] == 1
+    assert np.array_equal(release.train.spot, np.full((2, 3), price, dtype=np.float64))
+    assert np.array_equal(release.train.strike, np.full(2, price, dtype=np.float64))
+
+
+def test_training_preflight_rejects_half_tick_on_nanotick_grid(
+    tmp_path: Path, replay_inputs: tuple[Path, dict]
+) -> None:
+    source, _ = replay_inputs
+    config_path = source / "simulation-config.json"
+    config = json.loads(config_path.read_text())
+    config["instrument"]["cash_decimal_places"] = 9
+    config["instrument"]["tick_value_per_share"] = 1
+    config_path.write_text(json.dumps(config))
+    save_paths(source / "train-paths.npz", [20000, 20001], price=(1_000_000_000_000 + 0.5) * 1e-9)
+    mount, pin = mount_release(tmp_path, replay_inputs)
+    with pytest.raises(ValueError, match=r"train-paths\.npz: spot must be on the configured tick"):
+        load_training_release(mount, pin)
+
+
+@pytest.mark.parametrize(
+    "days_per_year,annual_funding_rate",
+    [(1, -0.9999999996), (252, -251.9999999996)],
+)
+def test_training_preflight_rejects_nonpositive_quantized_daily_funding_factor(
+    tmp_path: Path,
+    replay_inputs: tuple[Path, dict],
+    days_per_year: int,
+    annual_funding_rate: float,
+) -> None:
+    source, _ = replay_inputs
+    config_path = source / "simulation-config.json"
+    config = json.loads(config_path.read_text())
+    config["trading_days_per_year"] = days_per_year
+    config["annual_funding_rate"] = annual_funding_rate
+    config_path.write_text(json.dumps(config))
+    mount, pin = mount_release(tmp_path, replay_inputs)
+    with pytest.raises(ValueError, match="daily funding factor"):
+        load_training_release(mount, pin)
+
+
+def test_training_preflight_accepts_positive_quantized_daily_funding_factor(
+    tmp_path: Path, replay_inputs: tuple[Path, dict]
+) -> None:
+    source, _ = replay_inputs
+    config_path = source / "simulation-config.json"
+    config = json.loads(config_path.read_text())
+    config["trading_days_per_year"] = 1
+    config["annual_funding_rate"] = -0.9999999994
+    config_path.write_text(json.dumps(config))
+    mount, pin = mount_release(tmp_path, replay_inputs)
+    release = load_training_release(mount, pin)
+    assert release.replay_config["days_per_year"] == 1
+    assert release.replay_config["annual_funding_rate"] == -0.9999999994
