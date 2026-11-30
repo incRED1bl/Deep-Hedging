@@ -244,6 +244,22 @@ impl FundingRate {
         self.0 as f64 / RATE_SCALE as f64
     }
 
+    /// Principal and one-day funded balance in the same integer units, before cash rounding.
+    pub(crate) fn daily_funding_ratio(
+        self,
+        days_per_year: TradingDays,
+    ) -> Result<(u64, u64), DomainError> {
+        let principal = i128::from(RATE_SCALE) * i128::from(days_per_year.get());
+        let funded = principal + i128::from(self.0);
+        if principal == 0 || funded <= 0 {
+            return Err(DomainError::InvalidValue(
+                "daily funding factor or day count",
+            ));
+        }
+        // RATE_SCALE * u32::MAX + i64::MAX fits in u64.
+        Ok((principal as u64, funded as u64))
+    }
+
     pub fn daily_interest(
         self,
         opening_cash: Money,
