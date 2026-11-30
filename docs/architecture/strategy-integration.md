@@ -23,12 +23,12 @@ The cutoff uses closing equity on the last burn-in day after its usual call sett
 
 - **Black–Scholes** uses the no-dividend call delta. The same price formula values provisional issues and marks for all four policy runs. [Black and Scholes, 1973](https://www.cs.princeton.edu/courses/archive/fall2000/cs323/resources/blackscholes.pdf)
 - **Leland** applies the call adjustment `variance = sigma² + sigma × one_way_commission × sqrt(8 × trading_days_per_year / pi)`. At zero commission Leland uses the original volatility and produces the same orders as Black–Scholes. [Leland, 1985](https://onlinelibrary.wiley.com/doi/10.1111/j.1540-6261.1985.tb02383.x)
-- **No-trade band** keeps current holdings inside a symmetric interval centered at Black–Scholes delta × exposure. Outside the interval it targets the nearest edge. The fixture half-width is 5% of the call's underlying shares.
+- **No-trade band** centers its interval at Black–Scholes delta × signed hedge exposure, then clips the edges to the range between zero and that exposure. The policy keeps holdings inside the interval and targets the nearest edge when holdings fall outside. The fixture half-width is 5% of the call's underlying shares.
 - **Neural model** accepts the prototype's version 1 JSON and the trained MLP's version 2 export from #12. Both evaluate the active rows as one batch per step and reuse their inference buffers.
 
 <!-- AI-assisted (OpenAI Codex). The v2 contract was checked against the #12 fixture checkpoint. -->
 
-The neural input columns, in order, are log moneyness, remaining trading days divided by trading days per year, annualized volatility, actual held shares divided by contract size, hedge direction, and one-way commission as a decimal fraction. Hedge direction is +1 for a short call and −1 for a long call. The sigmoid output is multiplied by signed exposure to obtain the target in shares. Observations without an active call target zero shares.
+The neural input columns, in order, are log moneyness, remaining trading days divided by trading days per year, annualized volatility, actual held shares divided by contract size, hedge direction, and one-way commission as a decimal fraction. Hedge direction is +1 for a short call and −1 for a long call. The sigmoid output is multiplied by signed exposure to obtain the target in shares. Observations without an active call target zero shares. All three classical policies also target zero stock when the call has zero trading days remaining.
 
 Version 1 uses these inputs directly with one tanh hidden layer. The [prototype weights](../../crates/market-sim/tests/fixtures/prototype-model.json) are synthetic. Version 2 stores six `normalization.mean` and six positive `normalization.scale` values in input order. The model applies `(input - mean) / scale` and then runs three affine layers. Each layer stores `weights[output][input]` and one `bias` per output. The shapes are `W × 6`, `W × W`, and `1 × W`. The hidden layers use tanh and the output uses sigmoid.
 
@@ -114,7 +114,6 @@ cargo test --locked -p market-sim --test policy_batch \
 ```
 
 ### Prototype benchmark
-
 One release run with the earlier cent-precision fixture on arm64 macOS with Rust 1.99.1 measured the following wall times.
 
 | Policy | 2,500 days | Days per second |

@@ -118,7 +118,7 @@ fn classical_policies_exercise_limits_and_position_sign() {
         ClassicalPolicy::new(ClassicalMethod::BlackScholes, rate, TradingDays::new(0)).is_err()
     );
     let policy = ClassicalPolicy::new(ClassicalMethod::BlackScholes, rate, YEAR).unwrap();
-    let obs = observation(1.0, 0, 0.22, 0.1, -2, 0.0);
+    let obs = observation(1.0, 1, 0.0, 0.1, -2, 0.0);
     assert_eq!(
         policy.targets(&[obs], &mut []),
         Err(PolicyError::BatchLengthMismatch)
@@ -366,6 +366,65 @@ fn python_checkpoint_parity_reaches_submitted_market_orders() {
                 (shares - row.expected_shares).abs() <= 1e-12,
                 "{label}: Rust {shares}, Python {}",
                 row.expected_shares
+            );
+        }
+    }
+}
+
+#[test]
+fn expired_calls_have_flat_classical_targets() {
+    for method in [
+        ClassicalMethod::BlackScholes,
+        ClassicalMethod::Leland,
+        ClassicalMethod::Band {
+            width: BandWidth::new(0.2).unwrap(),
+        },
+    ] {
+        let policy = ClassicalPolicy::new(method, FundingRate::new(0.0).unwrap(), YEAR).unwrap();
+        for exposure in [100, -100] {
+            for moneyness in [0.8, 1.0, 1.2] {
+                let obs = observation(moneyness, 0, 0.2, 15.0, exposure, 0.001);
+                let mut target = [TargetPosition {
+                    target_shares: obs.shares_held,
+                }];
+                policy.targets(&[obs], &mut target).unwrap();
+                assert_eq!(target[0].target_shares.get(), 0.0, "{method:?}, {obs:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn no_trade_band_clips_each_edge_to_the_signed_call_exposure() {
+    let policy = ClassicalPolicy::new(
+        ClassicalMethod::Band {
+            width: BandWidth::new(0.2).unwrap(),
+        },
+        FundingRate::new(0.0).unwrap(),
+        YEAR,
+    )
+    .unwrap();
+    for exposure in [100, -100] {
+        let direction = f64::from(exposure).signum();
+        // At zero volatility the live hedge centers are 0, 50 and 100 shares for a short call.
+        for (moneyness, held, expected) in [
+            (0.8, -10.0, 0.0),
+            (0.8, 15.0, 15.0),
+            (0.8, 25.0, 20.0),
+            (1.0, 20.0, 30.0),
+            (1.0, 55.0, 55.0),
+            (1.0, 80.0, 70.0),
+            (1.2, 75.0, 80.0),
+            (1.2, 90.0, 90.0),
+            (1.2, 110.0, 100.0),
+        ] {
+            let obs = observation(moneyness, 1, 0.0, direction * held, exposure, 0.0);
+            let mut target = [empty_target()];
+            policy.targets(&[obs], &mut target).unwrap();
+            assert_eq!(
+                target[0].target_shares.get(),
+                direction * expected,
+                "{obs:?}"
             );
         }
     }

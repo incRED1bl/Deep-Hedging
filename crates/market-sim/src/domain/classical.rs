@@ -69,7 +69,10 @@ impl HedgingPolicy for ClassicalPolicy {
         let pricing = CallPricing::new(self.annual_rate, self.days_per_year)
             .expect("classical policy constructor validated the funding terms");
         for (observation, target) in observations.iter().zip(targets) {
-            let Some(call) = observation.call else {
+            let Some(call) = observation
+                .call
+                .filter(|call| call.time_to_expiry.get() > 0)
+            else {
                 target.target_shares = Shares::new(0.0).expect("zero shares");
                 continue;
             };
@@ -92,8 +95,8 @@ impl HedgingPolicy for ClassicalPolicy {
                 .0;
             let center = exposure * delta;
             let band = exposure.abs() * width;
-            let min = center - band;
-            let max = center + band;
+            let min = (center - band).max(exposure.min(0.0));
+            let max = (center + band).min(exposure.max(0.0));
             let position = observation.shares_held.get().clamp(min, max);
             target.target_shares = Shares::new(position).expect("finite delta and exposure");
         }
