@@ -151,3 +151,23 @@ def test_shared_funding_pricing_fixtures() -> None:
         )
         assert instrument.price_units(metrics.price) == case["expected_price_units"], case["name"]
         assert metrics.delta == case["expected_delta"], case["name"]
+
+
+@pytest.mark.parametrize(
+    "strike,expected_delta",
+    [
+        (1999999.999999999, 1.0),
+        (2000000, 0.5),
+        (2000000.000000001, 0.0),
+    ],
+)
+def test_near_money_large_spot_with_tiny_sigma_and_zero_rate(
+    strike: float, expected_delta: float
+) -> None:
+    spot = 2_000_000
+    call = european_call(spot, strike, 1, 1e-17, 0)
+    assert call.delta == expected_delta
+    assert math.isfinite(call.price)
+    assert max(spot - strike, 0.0) <= call.price <= spot
+    assert call.gamma is not None and math.isfinite(call.gamma) and call.gamma >= 0
+    assert math.isfinite(call.vega) and call.vega >= 0

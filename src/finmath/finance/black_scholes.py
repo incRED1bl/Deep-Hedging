@@ -102,7 +102,10 @@ def _forward_log_moneyness(
 ) -> float:
     if spot == strike:
         return -log_discount
-    log_ratio = log(spot) - log(strike)
+    if abs(spot - strike) <= 0.5 * max(spot, strike):
+        log_ratio = log1p((spot - strike) / strike)
+    else:
+        log_ratio = log(spot) - log(strike)
     forward_log = log_ratio - log_discount
     if (
         log_discount != 0
