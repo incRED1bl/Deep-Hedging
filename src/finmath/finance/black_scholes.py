@@ -5,7 +5,8 @@ AI assistance: ChatGPT; checked against analytic limits and finite differences.
 """
 
 from dataclasses import dataclass
-from math import erf, erfc, exp, isfinite, log, log1p, pi, sqrt, ulp
+from fractions import Fraction
+from math import erf, erfc, exp, isfinite, log, log1p, pi, sqrt
 from sys import float_info
 
 from .accounting import RATE_SCALE, _rate_units
@@ -33,6 +34,35 @@ def funding_to_continuous_rate(annual_simple_rate: float, days_per_year: int = 2
     return days_per_year * log1p((rate_units / RATE_SCALE) / days_per_year)
 
 
+def funded_european_call(
+    spot: float,
+    strike: float,
+    remaining_days: int,
+    volatility: float,
+    annual_simple_rate: float = 0.0,
+    days_per_year: int = 252,
+) -> CallMetrics:
+    """Call under ledger funding, retaining the integer horizon and daily ratio.
+
+    Compare prices to the rounded discounted strike, as the Rust price-grid API does.
+    Use this entry point for discrete funding; a continuous float rate loses its source.
+    """
+    if type(remaining_days) is not int or not 0 <= remaining_days < 2**32:
+        raise ValueError("remaining days must be a uint32 integer")
+    rate = funding_to_continuous_rate(annual_simple_rate, days_per_year)
+    principal = RATE_SCALE * days_per_year
+    ratio = Fraction(principal, principal + _rate_units(annual_simple_rate))
+    # Exact powers cover every u64 price-grid boundary; bound work on huge horizons.
+    discount = (
+        ratio**remaining_days
+        if max(ratio.numerator, ratio.denominator).bit_length() * remaining_days <= 4096
+        else None
+    )
+    return _european_call(
+        spot, strike, remaining_days / days_per_year, volatility, rate, discount=discount
+    )
+
+
 def european_call(
     spot: float,
     strike: float,
@@ -46,6 +76,18 @@ def european_call(
     a classical second derivative does not exist there. Vega at sigma=0 is
     the right derivative; at expiry vega=0. No volatility floor is introduced.
     """
+    return _european_call(spot, strike, years, volatility, rate)
+
+
+def _european_call(
+    spot: float,
+    strike: float,
+    years: float,
+    volatility: float,
+    rate: float,
+    *,
+    discount: Fraction | None = None,
+) -> CallMetrics:
     if not all(isfinite(value) for value in (spot, strike, years, volatility, rate)):
         raise ValueError("pricing inputs must be finite")
     if spot <= 0 or strike <= 0 or years < 0 or volatility < 0:
@@ -56,7 +98,11 @@ def european_call(
 
     log_discount = -rate * years
     try:
-        discounted_strike = strike * exp(log_discount)
+        discounted_strike = (
+            float(Fraction(str(strike)) * discount)
+            if discount is not None
+            else strike * exp(log_discount)
+        )
     except OverflowError:
         log_strike = log(strike) + log_discount
         discounted_strike = exp(log_strike) if log_strike <= log(float_info.max) else float("inf")
@@ -64,19 +110,15 @@ def european_call(
     if not isfinite(total_vol):
         raise ValueError("total volatility exceeds float range")
     gap = spot - discounted_strike
-    # Exponentiation amplifies rounding in the compounded log discount.
-    if (
-        spot != strike
-        and log_discount != 0
-        and isfinite(discounted_strike)
-        and abs(gap) <= max(ulp(discounted_strike), discounted_strike * ulp(log_discount))
-    ):
-        gap = 0.0
     if total_vol == 0:
         vega = spot * sqrt(years / (2 * pi)) if gap == 0 else 0.0
         return CallMetrics(max(gap, 0.0), _step_delta(gap), None if gap == 0 else 0.0, vega)
 
-    forward_log = _forward_log_moneyness(spot, strike, log_discount, discounted_strike, gap)
+    forward_log = (
+        0.0
+        if discount is not None and gap == 0.0
+        else _forward_log_moneyness(spot, strike, log_discount, discounted_strike, gap)
+    )
     d1 = forward_log / total_vol + total_vol / 2
     d2 = d1 - total_vol
     delta = _cdf(d1)
