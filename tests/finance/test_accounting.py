@@ -4,6 +4,7 @@ AI assistance: ChatGPT; matches the hand examples specified in issue #8.
 """
 
 import json
+from decimal import localcontext
 from pathlib import Path
 
 import pytest
@@ -99,6 +100,14 @@ def test_small_fills_keep_all_five_research_commission_levels(
     precise = Instrument(8, 1_000_000, 10_000)
     # 0.02 shares * $100 = $2 notional, with cash units of 1e-8 USD.
     assert precise.fee(precise.stock_value(10_000, 2), commission) == expected_fee
+
+
+def test_price_booking_ignores_the_callers_decimal_precision() -> None:
+    precise = Instrument(8, 1_000_000, 10_000)
+    with localcontext() as context:
+        context.prec = 9
+        assert precise.price_units(123.45678901) == 12_345_678_901
+        assert precise.price_units(1.234567895) == 123_456_790
 
 
 def test_invalid_events_leave_original_account_available() -> None:

@@ -30,16 +30,29 @@ fn cash_flows_from_actual_partial_fills_match_the_python_reference_fixtures() {
     for case in fixture["accounting_cases"].as_array().unwrap() {
         let call = &case["call"];
         let at = |key: &str| case[key].as_i64().unwrap();
-        let price = PriceTicks::new(case["fills"][0]["price_ticks"].as_u64().unwrap()).unwrap();
-        // A three-share buy intention receives only the one share offered by its counterparty.
+        let [declared_fill] = case["fills"].as_array().unwrap().as_slice() else {
+            panic!("the two-auction scenario requires exactly one day-one fill");
+        };
+        let filled_lots = declared_fill["signed_lots"].as_i64().unwrap();
+        assert_eq!(
+            filled_lots, 1,
+            "the scenario prescribes a one-lot hedger buy"
+        );
+        let price = PriceTicks::new(declared_fill["price_ticks"].as_u64().unwrap()).unwrap();
+        let hedger = AgentId::new(0);
+        let counterparty = AgentId::new(1);
+        // A three-share buy intention receives only the lot offered by its counterparty.
         let orders = [
-            Order::new(AgentId::new(0), Side::Buy, Lots::new(3).unwrap(), price),
-            Order::new(AgentId::new(1), Side::Sell, Lots::new(1).unwrap(), price),
+            Order::new(hedger, Side::Buy, Lots::new(3).unwrap(), price),
+            Order::new(counterparty, Side::Sell, Lots::new(1).unwrap(), price),
         ];
         let auction = clear_auction(MarketStep::new(1), price, &orders).unwrap();
         let fill = auction.fills[0];
         assert_eq!(auction.close.get(), at("first_close_ticks") as u64);
-        assert_eq!(fill.lots().get(), 1);
+        assert_eq!(fill.buyer(), hedger);
+        assert_eq!(fill.seller(), counterparty);
+        assert_eq!(fill.lots().get(), filled_lots as u64);
+        assert_eq!(fill.price(), price);
         let premium = call["premium_per_share_units"].as_i64().unwrap()
             * call["size_shares"].as_i64().unwrap();
         let opening_cash = money(at("opening_cash_units") + premium);

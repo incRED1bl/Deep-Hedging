@@ -6,7 +6,7 @@ AI assistance: ChatGPT; independent integer arithmetic and hand-calculated tests
 """
 
 from dataclasses import dataclass, replace
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from math import isfinite
 
 RATE_SCALE = 1_000_000_000
@@ -83,7 +83,8 @@ class Instrument:
         value = Decimal(str(price_per_share))
         if not value.is_finite() or value < 0:
             raise ValueError("nonnegative finite model price required")
-        return int((value * 10**self.cash_decimal_places).to_integral_value(rounding=ROUND_HALF_UP))
+        numerator, denominator = value.as_integer_ratio()
+        return _round_ratio(numerator * 10**self.cash_decimal_places, denominator)
 
 
 @dataclass(frozen=True)
