@@ -32,6 +32,12 @@ kaggle = [
 # Opt in with `uv sync --group training` for neural hedging.
 training = ["torch>=2.15.0"]
 
+# Opt in with `uv sync --group tracking` for W&B experiment tracking.
+tracking = ["wandb>=0.31.2"]
+
+# Opt in with `uv sync --group workspace` to configure W&B panels.
+workspace = ["wandb-workspaces>=0.4.13"]
+
 [tool.uv]
 required-version = "==0.13.9"
 default-groups = ["dev"]

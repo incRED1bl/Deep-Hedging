@@ -67,7 +67,7 @@ class ReplayBatch:
         episodes, closes = self.spot.shape
         costs = len(commissions)
         shape = (costs, episodes, closes - 1)
-        days = torch.arange(closes - 1, 0, -1, dtype=self.spot.dtype)
+        days = torch.arange(closes - 1, 0, -1, dtype=self.spot.dtype, device=self.spot.device)
         return (
             (self.spot[:, :-1] / self.strike[:, None]).log().expand(shape),
             (days / days_per_year).expand(shape),
@@ -77,7 +77,9 @@ class ReplayBatch:
 
 
 class FixturePolicy(nn.Module):
-    def __init__(self, train: ReplayBatch, terms: ReplayConfig, commissions: Tensor) -> None:
+    def __init__(
+        self, train: ReplayBatch, terms: ReplayConfig, commissions: Tensor, *, width: int = WIDTH
+    ) -> None:
         super().__init__()
         moneyness, years, vol, cost = train.feature_inputs(terms.days_per_year, commissions)
         # Position is endogenous. Keep its raw dimensionless scale and the sign convention.
@@ -90,9 +92,9 @@ class FixturePolicy(nn.Module):
         self.register_buffer("scale", torch.where(scale == 0, 1, scale))
         self.layers = nn.ModuleList(
             (
-                nn.Linear(len(FEATURES), WIDTH, dtype=torch.float64),
-                nn.Linear(WIDTH, WIDTH, dtype=torch.float64),
-                nn.Linear(WIDTH, 1, dtype=torch.float64),
+                nn.Linear(len(FEATURES), width, dtype=torch.float64),
+                nn.Linear(width, width, dtype=torch.float64),
+                nn.Linear(width, 1, dtype=torch.float64),
             )
         )
 
@@ -105,9 +107,12 @@ class FixturePolicy(nn.Module):
     def checkpoint(self) -> dict:
         return {
             "schema_version": 2,
-            "normalization": {"mean": self.mean.tolist(), "scale": self.scale.tolist()},
+            "normalization": {"mean": self.mean.cpu().tolist(), "scale": self.scale.cpu().tolist()},
             "layers": [
-                {"weights": layer.weight.tolist(), "bias": layer.bias.tolist()}
+                {
+                    "weights": layer.weight.detach().cpu().tolist(),
+                    "bias": layer.bias.detach().cpu().tolist(),
+                }
                 for layer in self.layers
             ],
         }
@@ -126,7 +131,7 @@ def normalized_pnl(
     """Differentiable short-call replay, one batched forward pass per decision."""
     moneyness, years, vol, cost = batch.feature_inputs(terms.days_per_year, commissions)
     costs, episodes, horizon = cost.shape
-    position = torch.full((costs, episodes), opening_position, dtype=batch.spot.dtype)
+    position = batch.spot.new_full((costs, episodes), opening_position)
     cash = (opening_cash + batch.premium * terms.size_shares).expand_as(position)
     opening_equity = opening_cash + opening_position * batch.spot[:, 0]
     direction = torch.ones_like(position)
@@ -155,10 +160,32 @@ def normalized_pnl(
     return pnl / (batch.spot[:, 0] * terms.size_shares)
 
 
+def risk_by_commission(pnl: Tensor) -> Tensor:
+    return (torch.logsumexp(-RISK_AVERSION * pnl, dim=1) - math.log(pnl.shape[1])) / RISK_AVERSION
+
+
 def _risk(pnl: Tensor) -> Tensor:
-    return (
-        (torch.logsumexp(-RISK_AVERSION * pnl, dim=1) - math.log(pnl.shape[1])) / RISK_AVERSION
-    ).mean()
+    return risk_by_commission(pnl).mean()
+
+
+def fit_batch(
+    model: FixturePolicy,
+    optimizer: torch.optim.Optimizer,
+    batch: ReplayBatch,
+    terms: ReplayConfig,
+    commissions: Tensor,
+) -> None:
+    optimizer.zero_grad(set_to_none=True)
+    loss = _risk(normalized_pnl(model, batch, terms, commissions))
+    if not torch.isfinite(loss):
+        raise ValueError("non-finite training loss")
+    loss.backward()
+    if any(
+        parameter.grad is None or not parameter.grad.isfinite().all()
+        for parameter in model.parameters()
+    ):
+        raise ValueError("missing or non-finite training gradient")
+    optimizer.step()
 
 
 def _episode(seed: int) -> ReplayEpisode:
@@ -271,17 +298,7 @@ def run_fixture(output: Path) -> None:
     epoch_metrics = []
     for _ in range(EPOCHS):
         for indices in torch.randperm(len(TRAIN_SEEDS)).split(BATCH_SIZE):
-            optimizer.zero_grad(set_to_none=True)
-            loss = _risk(normalized_pnl(model, train.select(indices), TERMS, commissions))
-            if not torch.isfinite(loss):
-                raise ValueError("non-finite training loss")
-            loss.backward()
-            if any(
-                parameter.grad is None or not parameter.grad.isfinite().all()
-                for parameter in model.parameters()
-            ):
-                raise ValueError("missing or non-finite training gradient")
-            optimizer.step()
+            fit_batch(model, optimizer, train.select(indices), TERMS, commissions)
         with torch.no_grad():
             epoch_metrics.append(
                 {
