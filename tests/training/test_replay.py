@@ -132,6 +132,46 @@ def test_booked_partial_fill_preserves_integer_lots_beyond_float_precision():
     assert account.net_lots == 7_000_000_000_000_007
 
 
+@pytest.mark.parametrize(
+    "terminal_ticks",
+    [1_000_000_001, 1_000_000_002, 1_000_000_003],
+)
+def test_booked_replay_accepts_fine_tick_grid_with_float_division_rounding(terminal_ticks):
+    instrument = Instrument(7, 1, 1_000_000)
+    tick_size = 1e-7
+    strike_ticks = 1_000_000_000
+    terminal_price = terminal_ticks * tick_size
+    if terminal_ticks == 1_000_000_002:
+        assert terminal_price == 100.0000002
+
+    episode = ReplayEpisode((100.0, terminal_price), (0.2, 0.2), 100.0, 0.0)
+    config = ReplayConfig(commission=0.0)
+    oracle = (
+        HedgeAccount(instrument, 0)
+        .issue(ShortCall(1, strike_ticks, 0, 0, 1))
+        .advance_day(terminal_ticks, (Fill(1, terminal_ticks),), commission=0.0)
+    )
+
+    account, pnl = replay_booked_episode(episode, config, lambda _: 1.0, instrument)
+
+    assert account == oracle
+    assert account.cash_units == -terminal_ticks - (terminal_ticks - strike_ticks)
+    assert pnl == oracle.pnl(0, terminal_ticks) == -(terminal_ticks - strike_ticks)
+
+
+@pytest.mark.parametrize(
+    "off_grid_price",
+    [(1_000_000_002 + 0.5) * 1e-7, 100.00000025, 100.00000021],
+)
+def test_booked_replay_rejects_off_grid_price_between_fine_ticks(off_grid_price):
+    instrument = Instrument(7, 1, 1_000_000)
+    episode = ReplayEpisode((100.0, off_grid_price), (0.2, 0.2), 100.0, 0.0)
+    config = ReplayConfig(commission=0.0)
+
+    with pytest.raises(ValueError, match="grid-aligned"):
+        replay_booked_episode(episode, config, lambda _: 1.0, instrument)
+
+
 def test_replay_validates_paths_controls_and_target_values():
     with pytest.raises(ValueError, match="volatility per close"):
         ReplayEpisode((100.0, 110.0), (0.2,), 100.0, 0.0)
