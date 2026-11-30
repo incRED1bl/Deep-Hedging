@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import replace
-from math import inf, nan, sqrt
+from math import erfc, inf, nan, sqrt
 from pathlib import Path
 
 import pytest
@@ -160,6 +160,7 @@ def test_selection_rejects_invalid_risk_aversion(risk_aversion):
         lambda: CallObservation(0, 20, 100),
         lambda: CallObservation(nan, 20, 100),
         lambda: CallObservation(1, -1, 100),
+        lambda: CallObservation(1, 2**32, 100),
         lambda: CallObservation(1, 20.5, 100),
         lambda: CallObservation(1, 20, 0),
         lambda: replace(OBS, shares_held=inf),
@@ -178,3 +179,11 @@ def test_selection_rejects_invalid_risk_aversion(risk_aversion):
 def test_invalid_financial_inputs_fail(factory):
     with pytest.raises(ValueError):
         factory()
+
+
+def test_hedge_target_is_finite_when_unused_vega_overflows():
+    observation = Observation(0, 0.01, 0, CallObservation(float(2**1023), 1023, 100))
+    target = ClassicalPolicy("bs", days_per_year=1, annual_funding_rate=-0.5).target(observation)
+    # Exactly on the funded strike, d1 = sigma*sqrt(T)/2.
+    expected = 100 * 0.5 * erfc(-0.01 * sqrt(1023) / (2 * sqrt(2)))
+    assert target == pytest.approx(expected, abs=1e-12, rel=0)

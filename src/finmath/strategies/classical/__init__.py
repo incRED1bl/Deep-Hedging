@@ -8,7 +8,7 @@ AI assistance: ChatGPT; checked with analytic limits and shared target fixtures.
 from dataclasses import dataclass
 from math import expm1, fsum, isfinite, log1p, pi, sqrt
 
-from finmath.finance import funded_european_call, funding_to_continuous_rate
+from finmath.finance import funded_call_delta, funding_to_continuous_rate
 from finmath.finance.accounting import RATE_SCALE, _rate_units
 
 BAND_WIDTHS = (0.0, 0.01, 0.025, 0.05, 0.10, 0.20)
@@ -25,8 +25,8 @@ class CallObservation:
     def __post_init__(self) -> None:
         if not isfinite(self.moneyness) or self.moneyness <= 0:
             raise ValueError("positive finite moneyness required")
-        if type(self.remaining_days) is not int or self.remaining_days < 0:
-            raise ValueError("nonnegative integer remaining days required")
+        if type(self.remaining_days) is not int or not 0 <= self.remaining_days < 2**32:
+            raise ValueError("uint32 remaining days required")
         if type(self.size_shares) is not int or self.size_shares <= 0:
             raise ValueError("positive integer short-call exposure required")
 
@@ -84,14 +84,14 @@ class ClassicalPolicy:
         sigma = observation.annualized_volatility
         if self.method == "leland":
             sigma = leland_volatility(sigma, observation.commission, 1 / self.days_per_year)
-        delta = funded_european_call(
+        delta = funded_call_delta(
             call.moneyness,
             1.0,
             call.remaining_days,
             sigma,
             self.annual_funding_rate,
             self.days_per_year,
-        ).delta
+        )
         center = call.size_shares * delta
         if self.method == "band":
             width = call.size_shares * self.band_width
