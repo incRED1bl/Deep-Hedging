@@ -1,51 +1,84 @@
 # Deep Hedging and Market Stability
 
-Neural vs. Classical Option Hedging in an Agent-Based Market.
+What happens to stock volatility when option sellers switch from Black–Scholes to a neural hedge?
+This project compares neural and classical hedging in a simulated market where the hedgers' own orders help set the next closing price.
 
-Сравниваем нейросетевое и классическое хеджирование опционов в агентном рынке:
-качество хеджа, издержки и влияние стратегий на устойчивость рынка.
+In the bundled scenario, 40 agents sell 20-day European calls and hedge them by trading stock alongside 160 other traders.
+All 40 hedgers use the same policy in a given run. Reusing the seed holds external shocks fixed while allowing prices and fills to diverge.
 
-## Разработка
-
-Нужны Python 3.12 и **uv 0.13.9**. Точная версия Python указана в
-`.python-version`, зависимости — в `uv.lock`.
-
-```bash
-uv python install
-uv sync --locked
-uv run ruff format --check .
-uv run ruff check .
-uv run pytest
+```mermaid
+flowchart LR
+    State["Closing price and holdings"] --> Hedge["Hedgers choose stock targets"]
+    State --> Other["Fundamentalist, trend and noise traders"]
+    Hedge --> Auction["Daily batch auction"]
+    Other --> Auction
+    Auction --> Settle["Book fills, fees and option payoffs"]
+    Settle --> State
 ```
 
-Пока добавлена только основа Python-пакета и проверка его установки. Симулятор,
-классические стратегии, обучение и исследовательские тесты реализуются в задачах
-backlog. GPU и Kaggle не нужны для обычного CI.
+## Run two policies with the same seed
 
-| Участник | GitHub | Область |
-| --- | --- | --- |
-| Тим | [@incRED1bl](https://github.com/incRED1bl) | Deep hedging, обучение, выбор и фиксация модели |
-| Даня | [@bani2016up](https://github.com/bani2016up) | Рынок, агенты, исполнение заявок, портфели |
-| Федя | [@Perf0rator4](https://github.com/Perf0rator4) | Классические стратегии, финансовая математика, статистика |
-| Лев | [@Levonidor](https://github.com/Levonidor) | Данные, калибровка, наборы для Kaggle, итоговые запуски |
+From the repository root, run these commands in a POSIX shell with stable Rust and Cargo installed.
+Both runs use the CPU and the files bundled in this repository.
 
-## Рабочие документы
+```sh
+fixtures=crates/market-sim/tests/fixtures
+runs=$(mktemp -d)
 
-- [Задачи и DoD](https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/issues)
-- [Правила разработки и review](CONTRIBUTING.md)
-- [Данные и обучение на Kaggle](docs/data-and-kaggle.md)
-- [Финансовый эталон: Black–Scholes, греки и P&L](docs/finance-reference.md)
-- [Настройки защиты репозитория](docs/repository-settings.md)
+cargo run --release --locked -p market-sim --example run_scenario -- \
+  "$fixtures/integrated-scenario.json" bs "$runs/bs"
+cargo run --release --locked -p market-sim --example run_scenario -- \
+  "$fixtures/integrated-scenario.json" neural "$runs/neural" "$fixtures/prototype-model.json"
 
-В `main` изменения попадают через PR после review и успешного CI. Датасеты,
-веса и credentials в Git не хранятся. Исследовательский протокол фиксируется
-в задаче #1 до итоговых экспериментов.
+printf 'Journals saved in %s\n' "$runs"
+```
 
-## Исследовательский протокол
+Each run prints its final closing price in ticks and writes 2,501 JSON records to its own directory.
+The first record captures the opening state. The remaining records cover 500 burn-in days and 2,000 observed days.
 
-- [Протокол и три гипотезы](docs/protocol.md) — проект для командного review.
-- [Литературная основа](docs/research/literature.md).
-- [Обсуждение гипотез](docs/research/hypothesis-deliberation.md).
-- [Числовая спецификация](research/protocol-v1.json) — не конфигурация runner.
+| What to inspect | Where to look in either journal |
+| --- | --- |
+| Confirm the seed, policy and commission | `0000000000.json` → `metadata` |
+| Follow the price and trading volume | Each daily record → `close_ticks` and `traded_lots` |
+| Compare hedgers' profit and loss since burn-in ended | `0000002500.json` → `terminal.observed_hedger_pnl` |
 
-Закрытый final-test manifest хранится вне Git; SHA256 закреплён в спецификации.
+In this scenario, one tick is one cent and one lot is 0.01 shares. Divide the integer P&L by 100,000,000 to read it in USD.
+Use a fresh output directory for each run.
+
+## Hedging policies
+
+| CLI argument | How it chooses a stock position |
+| --- | --- |
+| `bs` | Offsets the option position's Black–Scholes delta with shares of stock. |
+| `leland` | Adjusts the volatility used in the delta calculation for trading costs. |
+| `band` | Trades only when holdings fall outside a band around the Black–Scholes target, then aims for the nearest edge. |
+| `neural` | Uses a neural network to map option terms, volatility, holdings and commission to a target. The runner takes a JSON checkpoint as its last argument. |
+
+All four policies use the same auction and accounting rules. The example uses prototype neural weights to demonstrate inference. The research comparison calls for a trained checkpoint.
+[Policy definitions and journal format](docs/architecture/strategy-integration.md) · [Financial reference: Black–Scholes, Greeks and P&L](docs/finance-reference.md)
+
+## Research design
+
+The draft protocol proposes **1,000 runs** across four policies, five commission levels and 50 paired market seeds.
+The primary comparison asks whether neural hedging lowers annualized realized volatility relative to Black–Scholes at a one-way commission of 10 basis points.
+The study also examines executed shares per day and how the volatility difference changes with commission.
+[Research protocol](docs/protocol.md) · [Machine-readable study design](research/protocol-v1.json) · [Research literature](docs/research/literature.md)
+
+Historical S&P 500 closes provide a reference for calibration. The Python pipeline splits the FRED series into a calibration period (2017–2022) and a holdout period (2023–2025).
+[S&P 500 data preparation](docs/sp500-calibration-data.md) · [Kaggle data and model artifacts](docs/data-and-kaggle.md)
+
+## Development
+
+Run the simulator tests with `cargo test --locked --workspace`. For the Python data tools, use uv 0.13.9 and the pinned Python 3.12.14 environment.
+
+```sh
+uv python install
+uv sync --locked
+uv run --no-sync ruff format --check .
+uv run --no-sync ruff check .
+uv run --no-sync pytest
+```
+
+[Team and contribution guide](CONTRIBUTING.md) · [Open issues](https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/issues) · [MIT license](LICENSE)
+
+<!-- AI assistance: OpenAI Codex. The example commands and journal fields were checked against the bundled scenario. -->
