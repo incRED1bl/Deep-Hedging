@@ -16,7 +16,34 @@ flowchart LR
     Settle --> State
 ```
 
-## Run two policies with the same seed
+## Run the fixture comparison
+
+From the repository root, run the demo with Git, Rust, Cargo and uv 0.13.9 installed. The demo uses the bundled scenario and synthetic neural weights. It needs no external dataset or trained checkpoint.
+
+```sh
+uv run --locked python scripts/run_research_demo.py
+```
+
+The command runs four policies at five commission levels on fixture seeds 1701 and 1702. Each run includes 2 burn-in days and 24 observed days. Open `comparison.md` in the output directory printed by the command. The same directory contains the SQLite registry and fixture analysis.
+
+The table shows the mean across these two synthetic markets at a 10 bp one-way commission. Volatility is annualized from daily log returns after burn-in. Executed shares count each matched trade once. P&L covers the full cohort of 40 hedgers during the observed window.
+
+| Policy | Annualized volatility | Executed shares/day | Observed hedger P&L (USD) |
+| --- | ---: | ---: | ---: |
+| Black–Scholes | 43.07% | 21.36 | -525.31 |
+| Leland | 43.47% | 21.30 | -515.47 |
+| Band | 42.00% | 20.76 | -416.53 |
+| Neural | 39.96% | 20.40 | -332.75 |
+
+The short run exercises the research pipeline. Evaluating the hypotheses requires the trained checkpoint and 50 paired seeds defined in the [research protocol](docs/protocol.md).
+
+## Follow one hedger's trades
+
+![Closing position and daily executed buys and sells for the prototype neural hedger, agent 160, seed 1702.](docs/research/hedge-diagnostics/seed-1702.svg)
+
+This separate fixture uses synthetic neural weights and a 10 bp commission. On step 8, nine executed sales move the hedger from 0.61 to 0.41 shares. [Read and reproduce this figure](docs/research/hedge-diagnostics.md)
+
+## Inspect the full-length journals
 
 From the repository root, run these commands in a POSIX shell with stable Rust and Cargo installed.
 Both runs use the CPU and the files bundled in this repository.
@@ -43,7 +70,7 @@ The first record captures the opening state. The remaining records cover 500 bur
 | Compare hedgers' profit and loss since burn-in ended | `0000002500.json` → `terminal.observed_hedger_pnl` |
 
 In this scenario, one tick is one cent and one lot is 0.01 shares. Divide the integer P&L by 100,000,000 to read it in USD.
-Use a fresh output directory for each run.
+The simulator expects a fresh journal directory for each run.
 
 ## Hedging policies
 
@@ -54,7 +81,7 @@ Use a fresh output directory for each run.
 | `band` | Trades only when holdings fall outside a band around the Black–Scholes target, then aims for the nearest edge. |
 | `neural` | Uses a neural network to map option terms, volatility, holdings and commission to a target. The runner takes a JSON checkpoint as its last argument. |
 
-All four policies use the same auction and accounting rules. The example uses prototype neural weights to demonstrate inference. The research comparison calls for a trained checkpoint.
+All four policies use the same auction and accounting rules. The example uses prototype neural weights to demonstrate inference. The checkpoint sets target positions for all 40 hedgers.
 [Policy definitions and journal format](docs/architecture/strategy-integration.md)
 
 ## Research design
@@ -79,6 +106,6 @@ uv run --no-sync ruff check .
 uv run --no-sync pytest
 ```
 
-[Team and contribution guide](CONTRIBUTING.md) · [Open issues](https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/issues) · [MIT license](LICENSE)
+[Documentation index](docs/README.md) · [Team and contribution guide](CONTRIBUTING.md) · [Open issues](https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/issues) · [MIT license](LICENSE)
 
 <!-- AI assistance: OpenAI Codex. The example commands and journal fields were checked against the bundled scenario. -->
