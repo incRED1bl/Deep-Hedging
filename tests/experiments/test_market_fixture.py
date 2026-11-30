@@ -31,10 +31,11 @@ def cash(units: int) -> dict:
     return {"currency": "USD", "units": units}
 
 
-def write_journal(directory: Path, *, traded_lots: int = 2) -> None:
+def write_journal(directory: Path, *, traded_lots: int = 2, funding_rate: float = 0.0) -> None:
     fill = {"type": "fill", "lots": 2, "fee_per_side": cash(105_000)}
     opening = {**CONFIG, "cash_decimal_places": 8, "lot_size_micros": 10_000}
     opening["tick_value_per_share"] = cash(1_000_000)
+    opening["annual_funding_rate"] = funding_rate
     for step, close in enumerate((10_000, 10_500, 10_500, 10_710)):
         day = {
             "schema_version": 1,
@@ -80,3 +81,20 @@ def test_rejects_wrong_config_missing_steps_and_invalid_volume(tmp_path: Path) -
     write_journal(tmp_path, traded_lots=4)
     with pytest.raises(ValueError, match="traded lots differ"):
         summarize_journal(tmp_path, CONFIG)
+
+
+@pytest.mark.parametrize(
+    ("configured", "recorded"), [(0.0600000004, 0.06), (2.5e-9, 3e-9), (-2.5e-9, -3e-9)]
+)
+def test_funding_rate_matches_rust_at_ledger_precision(
+    tmp_path: Path, configured: float, recorded: float
+) -> None:
+    write_journal(tmp_path, funding_rate=recorded)
+    _, days = summarize_journal(tmp_path, {**CONFIG, "annual_funding_rate": configured})
+    assert len(days) == 2
+
+
+def test_rejects_a_different_funding_rate(tmp_path: Path) -> None:
+    write_journal(tmp_path, funding_rate=0.060000001)
+    with pytest.raises(ValueError, match="annual_funding_rate differs"):
+        summarize_journal(tmp_path, {**CONFIG, "annual_funding_rate": 0.0600000004})

@@ -21,6 +21,12 @@ def _integer(value: object, label: str, *, minimum: int | None = None) -> int:
     return value
 
 
+def _funding_rate_units(value: float) -> int:
+    # FundingRate in Rust rounds the scaled f64 halfway away from zero.
+    fraction, whole = math.modf(value * 1_000_000_000)
+    return int(whole + math.copysign(1, fraction) if abs(fraction) >= 0.5 else whole)
+
+
 def summarize_journal(directory: Path, config: dict) -> tuple[dict, list[dict]]:
     """Compute fixture metrics from observed closes, fills, and terminal accounting."""
     burn_in = _integer(config["burn_in_days"], "burn-in length", minimum=0)
@@ -66,10 +72,15 @@ def summarize_journal(directory: Path, config: dict) -> tuple[dict, list[dict]]:
                 "population",
                 "limits",
                 "call",
-                "annual_funding_rate",
             ):
                 if metadata[key] != config[key]:
                     raise ValueError(f"journal opening metadata: {key} differs from the scenario")
+            if _funding_rate_units(metadata["annual_funding_rate"]) != _funding_rate_units(
+                config["annual_funding_rate"]
+            ):
+                raise ValueError(
+                    "journal opening metadata: annual_funding_rate differs from the scenario"
+                )
             if (
                 close != instrument["initial_close_ticks"]
                 or metadata["lot_size_micros"] != instrument["lot_size_micros"]
