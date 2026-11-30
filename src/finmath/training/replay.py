@@ -3,6 +3,7 @@
 AI assistance: ChatGPT. See docs/dl-replay.md for conventions and checks.
 """
 
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -270,10 +271,26 @@ def _directional_target_lots(target: float, held_lots: int, lot_micros: int) -> 
 def _grid_units(value: float, unit: float) -> int:
     """Undo the NPZ export's integer-to-float grid transform."""
     units = value / unit
-    nearest = round(units)
-    if nearest <= 0 or abs(units - nearest) > 1e-7:
+    if not isfinite(units):
         raise ValueError("booked replay requires positive grid-aligned prices and limits")
-    return nearest
+    nearest = round(units)
+    best: tuple[float, int] | None = None
+    for candidate in (nearest, nearest - 1, nearest + 1):
+        if candidate <= 0:
+            continue
+        reconstructed = candidate * unit
+        if not isfinite(reconstructed):
+            continue
+        error = abs(value - reconstructed)
+        tolerance = min(
+            0.25 * unit,
+            max(1e-7 * unit, 4.0 * sys.float_info.epsilon * max(abs(value), abs(reconstructed))),
+        )
+        if error <= tolerance and (best is None or error < best[0]):
+            best = (error, candidate)
+    if best is None:
+        raise ValueError("booked replay requires positive grid-aligned prices and limits")
+    return best[1]
 
 
 def entropic_risk(pnl_by_commission: Mapping[float, Sequence[float]]) -> float:
