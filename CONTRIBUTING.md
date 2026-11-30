@@ -64,24 +64,20 @@ Kaggle CLI подключается явно: `uv sync --locked --group kaggle`.
 GPU-зависимости добавляются вместе с задачей обучения в отдельную группу;
 тяжёлое обучение в стандартный CI не входит.
 
-## Один общий CI
+## Continuous integration
 
-Workflow `.github/workflows/ci.yml` запускается на PR и на push в `main`:
+Python, Rust and fixture integration checks run on pull requests. Run these commands from the repository root with the pinned Python environment and the repository's Rust toolchain.
 
-- `lint`: форматирование и Ruff;
-- `test`: CPU-тесты через pytest, без внешних датасетов и credentials.
+| Check | Local command | What it verifies |
+| --- | --- | --- |
+| `lint` | `uv run --locked ruff format --check .` and `uv run --locked ruff check .` | Python formatting and lint rules |
+| `test` | `uv run --locked pytest` | CPU unit and fixture tests |
+| `rust-checks` | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` | Formatting, Clippy lints and simulator tests. CI also measures line and function coverage. |
+| `research-smoke` | `uv run --locked python scripts/run_research_demo.py` | Runs the Rust simulator on synthetic fixtures, checks the registry and computes study statistics in fixture mode. |
 
-Каждый добавляет тесты своего модуля в общий CI. Для Rust за форматирование,
-Clippy, тесты и покрытие отвечает workflow `rust-checks.yml` из PR #25.
-Порядок включения обязательной проверки описан в [настройках репозитория](docs/repository-settings.md).
-Используем маленькие синтетические fixtures, фиксируем
-seeds и проверяем финансовые инварианты, граничные случаи и интерфейсы.
-Короткий smoke run симулятора добавляем, когда появится рабочий симулятор.
-Прохождение текущего теста установки пакета не означает готовность модели.
+To reproduce the published hedge figures, follow the [figure check](docs/research/hedge-diagnostics.md#reproduce-both-figures). Keep routine checks on small fixtures with fixed seeds. Add a test for the financial invariant, boundary or interface affected by a change.
 
-GitHub Actions используют `contents: read`, actions закреплены на полный
-commit SHA. Credentials Kaggle в Actions не нужны. Изменения `.github/`
-проходят отдельное содержательное review вместе с остальным PR.
+PR workflows use read-only repository permissions and actions pinned by commit SHA. The fixture jobs run without Kaggle credentials. Request a substantive review for workflow changes. The [repository settings](docs/repository-settings.md) describe the merge rules.
 
 ## Данные и эксперименты
 
