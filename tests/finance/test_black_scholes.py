@@ -9,7 +9,12 @@ from pathlib import Path
 
 import pytest
 
-from finmath.finance import Instrument, european_call, funding_to_continuous_rate
+from finmath.finance import (
+    Instrument,
+    european_call,
+    funded_european_call,
+    funding_to_continuous_rate,
+)
 
 
 def test_standard_call_value_and_greeks() -> None:
@@ -75,9 +80,8 @@ def test_price_discount_matches_the_ledgers_daily_funding_factor() -> None:
 @pytest.mark.parametrize("spot,delta", [(41.99, 0), (42.0, 0.5), (42.01, 1)])
 def test_deterministic_funded_strike_and_adjacent_ticks(spot: float, delta: float) -> None:
     years = 1 / 252
-    rate = funding_to_continuous_rate(0.06)
     at_boundary = spot == 42.0
-    call = european_call(spot, 42.01, years, 0, rate)
+    call = funded_european_call(spot, 42.01, 1, 0, 0.06, 252)
     assert call.price == pytest.approx(0.01 if delta == 1 else 0)
     assert call.delta == delta
     assert call.gamma == (None if at_boundary else 0)
@@ -95,13 +99,11 @@ def test_tiny_atm_premium_does_not_round_up_from_cdf_cancellation() -> None:
 
 @pytest.mark.parametrize("sigma", [1e-15, 1e-20])
 def test_exact_forward_strike_with_nonzero_funding_and_tiny_sigma(sigma: float) -> None:
-    rate = funding_to_continuous_rate(0.25, 1)
-    call = european_call(80, 100, 1, sigma, rate)
+    call = funded_european_call(80, 100, 1, sigma, 0.25, 1)
     assert call.delta == pytest.approx(0.5, abs=1e-12)
     assert call.price == pytest.approx(80 * sigma / math.sqrt(2 * math.pi), rel=1e-12, abs=0)
 
-    daily_rate = funding_to_continuous_rate(0.06, 252)
-    daily_call = european_call(42.0, 42.01, 1 / 252, sigma, daily_rate)
+    daily_call = funded_european_call(42.0, 42.01, 1, sigma, 0.06, 252)
     assert daily_call.delta == pytest.approx(0.5, abs=1e-12)
     assert daily_call.price == pytest.approx(
         42.0 * sigma * math.sqrt(1 / (252 * 2 * math.pi)), rel=1e-12, abs=0
@@ -141,13 +143,13 @@ def test_shared_funding_pricing_fixtures() -> None:
     instrument = Instrument(**fixture["instrument"])
     for case in fixture["funding_pricing_cases"]:
         days_per_year = case["days_per_year"]
-        rate = funding_to_continuous_rate(case["annual_simple_rate"], days_per_year)
-        metrics = european_call(
+        metrics = funded_european_call(
             case["spot"],
             case["strike"],
-            case["remaining_days"] / days_per_year,
+            case["remaining_days"],
             case["volatility"],
-            rate,
+            case["annual_simple_rate"],
+            days_per_year,
         )
         assert instrument.price_units(metrics.price) == case["expected_price_units"], case["name"]
         assert metrics.delta == case["expected_delta"], case["name"]
@@ -175,8 +177,7 @@ def test_near_money_large_spot_with_tiny_sigma_and_zero_rate(
 
 @pytest.mark.parametrize("sigma", [0, 1e-20])
 def test_compounded_negative_funding_preserves_exact_forward_strike(sigma: float) -> None:
-    rate = funding_to_continuous_rate(-0.5, 1)
-    call = european_call(64, 1, 6, sigma, rate)
+    call = funded_european_call(64, 1, 6, sigma, -0.5, 1)
     assert call.delta == pytest.approx(0.5, abs=1e-12)
     assert call.vega == pytest.approx(64 * math.sqrt(6 / (2 * math.pi)))
     assert call.gamma is None if sigma == 0 else call.gamma > 0
@@ -184,16 +185,15 @@ def test_compounded_negative_funding_preserves_exact_forward_strike(sigma: float
         64 * math.erf(sigma * math.sqrt(6) / (2 * math.sqrt(2))), rel=1e-12, abs=0
     )
     for spot, delta in [(63.99, 0), (64.01, 1)]:
-        assert european_call(spot, 1, 6, sigma, rate).delta == delta
+        assert funded_european_call(spot, 1, 6, sigma, -0.5, 1).delta == delta
 
 
 def test_extreme_discount_retains_nonzero_tail_term() -> None:
-    rate = funding_to_continuous_rate(-0.5, 1)
-    call = european_call(1, 1, 1100, math.sqrt(2 * math.log(2)), rate)
+    call = funded_european_call(1, 1, 1100, math.sqrt(2 * math.log(2)), -0.5, 1)
     assert call.price == pytest.approx(0.4897905660739707, abs=2e-13)
     assert call.delta == pytest.approx(0.5, abs=1e-13)
     assert math.isfinite(call.gamma) and math.isfinite(call.vega)
-    deterministic = european_call(1, 1, 1100, 0, rate)
+    deterministic = funded_european_call(1, 1, 1100, 0, -0.5, 1)
     assert deterministic.price == deterministic.delta == deterministic.vega == 0
 
 
@@ -202,7 +202,7 @@ def test_funding_near_minus_one_uses_exact_integer_factor() -> None:
     rate = funding_to_continuous_rate(-251.999999999, 252)
     expected = 252 * math.log(1 / 252_000_000_000)
     assert rate == expected
-    call = european_call(252_000_000_000, 1, 1 / 252, 1e-4, rate)
+    call = funded_european_call(252_000_000_000, 1, 1, 1e-4, -251.999999999, 252)
     assert call.price == pytest.approx(633301.24, abs=0.02)
     assert call.delta == pytest.approx(0.50000125655, abs=1e-10)
     # A float rate which quantizes to funded=16, although daily_rate rounds to -1.
@@ -218,3 +218,64 @@ def test_log_normal_tail_matches_independent_erfc(value: float) -> None:
 
     expected = math.log(0.5 * math.erfc(-value / math.sqrt(2)))
     assert _log_cdf(value) == pytest.approx(expected, abs=2e-13, rel=0)
+
+
+@pytest.mark.parametrize("sigma", [0, 1e-20])
+def test_two_discrete_days_preserve_exact_funded_strike(sigma):
+    call = funded_european_call(4, 1, 2, sigma, -126, 252)
+    assert call.delta == pytest.approx(0.5, abs=1e-12)
+
+
+@pytest.mark.parametrize(
+    "spot,expected",
+    [
+        (1048575.999999999, 0),
+        (1048576, 0.5),
+        (1048576.000000001, 1),
+    ],
+)
+def test_compounded_strike_neighbours_are_not_snapped(spot, expected):
+    assert funded_european_call(spot, 1, 20, 0, -0.5, 1).delta == expected
+
+
+def test_funding_near_but_below_strike_is_not_atm():
+    assert funded_european_call(99_999_999, 100_000_000, 1, 0, 0.00000252, 252).delta == 0
+
+
+@pytest.mark.parametrize("days_per_year", [1, 252, 360])
+@pytest.mark.parametrize("remaining_days", [1, 2, 6, 20, 60])
+def test_discrete_half_funding_preserves_strike_and_adjacent_floats(days_per_year, remaining_days):
+    boundary = float(2**remaining_days)
+    for spot, delta in [
+        (math.nextafter(boundary, 0), 0),
+        (boundary, 0.5),
+        (math.nextafter(boundary, math.inf), 1),
+    ]:
+        for sigma in (0, 1e-20):
+            call = funded_european_call(
+                spot, 1, remaining_days, sigma, -days_per_year / 2, days_per_year
+            )
+            assert call.delta == pytest.approx(delta, abs=1e-12)
+            if sigma == 0:
+                assert call.gamma == (None if delta == 0.5 else 0)
+                assert call.price == max(spot - boundary, 0)
+
+
+@pytest.mark.parametrize("remaining_days", [-1, 1.5, True, 2**32])
+def test_discrete_pricing_rejects_invalid_integer_horizon(remaining_days):
+    with pytest.raises(ValueError, match="uint32"):
+        funded_european_call(100, 100, remaining_days, 0.2)
+
+
+def test_discrete_extreme_horizon_does_not_build_unbounded_integer_powers():
+    call = funded_european_call(1, 1, 2**32 - 1, 0, -0.5, 1)
+    assert call.price == call.delta == call.vega == 0
+
+
+def test_continuous_pricing_does_not_snap_distinct_strikes():
+    for strike, expected in [
+        (math.nextafter(1.0, 0), 1),
+        (1.0, 0.5),
+        (math.nextafter(1.0, math.inf), 0),
+    ]:
+        assert european_call(1.0, strike, 1, 0, 0).delta == expected
