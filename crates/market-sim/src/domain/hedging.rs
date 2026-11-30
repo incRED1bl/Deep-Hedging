@@ -1,6 +1,7 @@
+use super::classical::ClassicalMethod;
 use super::units::{
-    AnnualizedVolatility, ContractSize, DomainError, MarketStep, OneWayCommissionRate, Shares,
-    TradingDays,
+    AnnualizedVolatility, ContractSize, DomainError, FundingRate, MarketStep, OneWayCommissionRate,
+    Shares, TradingDays,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
@@ -52,7 +53,26 @@ pub enum PolicyError {
     EvaluationFailed,
 }
 
+/// Identity of the selected policy at the start of a run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PolicyProvenance<'a> {
+    Classical {
+        method: ClassicalMethod,
+        annual_funding_rate: FundingRate,
+        days_per_year: TradingDays,
+    },
+    Neural {
+        checkpoint_json: &'a str,
+        days_per_year: TradingDays,
+    },
+    Custom,
+}
+
 pub trait HedgingPolicy {
+    fn provenance(&self) -> PolicyProvenance<'_> {
+        PolicyProvenance::Custom
+    }
+
     /// Write one absolute position per observation in the same order.
     fn targets(
         &self,
