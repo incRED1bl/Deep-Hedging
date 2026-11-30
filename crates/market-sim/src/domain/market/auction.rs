@@ -74,7 +74,57 @@ pub fn clear_auction(
     sort_by_priority(&mut buys, Side::Buy, sorted_ids);
     sort_by_priority(&mut sells, Side::Sell, sorted_ids);
 
+    let lowest_bid = buys[buys.len() - 1].limit().get();
+    let highest_ask = sells[sells.len() - 1].limit().get();
     let prior = prior_close.get();
+    let (price, traded_lots) = if highest_ask <= lowest_bid {
+        // All lots on the smaller side can trade. Excluding whole price levels
+        // on the excess side reduces imbalance while preserving that volume.
+        let (low, high) = match total_demand.cmp(&total_supply) {
+            std::cmp::Ordering::Greater => {
+                let (bid, excluded) = marginal_level(&buys, total_demand - total_supply);
+                (excluded.map_or(highest_ask, |price| price + 1), bid)
+            }
+            std::cmp::Ordering::Less => {
+                let (ask, excluded) = marginal_level(&sells, total_supply - total_demand);
+                (ask, excluded.map_or(lowest_bid, |price| price - 1))
+            }
+            std::cmp::Ordering::Equal => (highest_ask, lowest_bid),
+        };
+        (prior.clamp(low, high), total_demand.min(total_supply))
+    } else {
+        let best = discover_price(prior, total_demand, &buys, &sells);
+        (best.price.0, best.volume)
+    };
+    let close = PriceTicks::new(price).expect("candidate price is positive");
+    let fills = allocate(step, close, traded_lots, &mut buys, &mut sells);
+    Ok(AuctionResult {
+        close,
+        fills,
+        traded_lots,
+    })
+}
+
+// AI-assisted (OpenAI Codex). An exhaustive small-book test checks the full tick ranking.
+// Return the worst level needed to fill the smaller side and the nearest fully excluded level.
+fn marginal_level(orders: &[&Order], mut excess: u64) -> (u64, Option<u64>) {
+    let mut marginal = orders[orders.len() - 1].limit().get();
+    let mut excluded = None;
+    for order in orders.iter().rev() {
+        let price = order.limit().get();
+        if price != marginal {
+            excluded = Some(marginal);
+            marginal = price;
+        }
+        if order.lots().get() > excess {
+            break;
+        }
+        excess -= order.lots().get();
+    }
+    (marginal, excluded)
+}
+
+fn discover_price(prior: u64, total_demand: u64, buys: &[&Order], sells: &[&Order]) -> PriceRank {
     let mut best = price_rank(prior, 0, 0, prior);
     let mut demand = total_demand;
     let mut supply = 0;
@@ -103,13 +153,7 @@ pub fn clear_auction(
         previous_price = price;
     }
 
-    let close = PriceTicks::new(best.price.0).expect("candidate price is positive");
-    let fills = allocate(step, close, best.volume, &mut buys, &mut sells);
-    Ok(AuctionResult {
-        close,
-        fills,
-        traded_lots: best.volume,
-    })
+    best
 }
 
 // AI-assisted (OpenAI Codex). The permutation test compares ordered fills with the comparison sort.

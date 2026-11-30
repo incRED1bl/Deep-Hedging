@@ -175,6 +175,57 @@ fn supports_the_entire_positive_tick_and_lot_range() {
 }
 
 #[test]
+fn fully_crossed_books_match_the_ranking_at_every_tick() {
+    use std::cmp::Reverse;
+
+    for first_tick in [1, u64::MAX - 4] {
+        let last_tick = first_tick + 4;
+        let orders_for = |id, side| {
+            [first_tick, first_tick + 2, last_tick]
+                .into_iter()
+                .flat_map(move |tick| [1, 2].map(|lots| order(id, side, lots, tick)))
+        };
+        let pairs = |first_id, side| {
+            orders_for(first_id, side)
+                .flat_map(|first| orders_for(first_id + 1, side).map(move |second| [first, second]))
+                .collect::<Vec<_>>()
+        };
+        let sells = pairs(2, Side::Sell);
+        for buys in pairs(0, Side::Buy) {
+            for asks in &sells {
+                if buys[0].limit().min(buys[1].limit()) < asks[0].limit().max(asks[1].limit()) {
+                    continue;
+                }
+                let orders = [buys[0], buys[1], asks[0], asks[1]];
+                for prior in first_tick..=last_tick {
+                    let ranked = (first_tick..=last_tick).map(|tick| {
+                        let demand: u64 = buys
+                            .iter()
+                            .filter(|bid| bid.limit().get() >= tick)
+                            .map(|bid| bid.lots().get())
+                            .sum();
+                        let supply: u64 = asks
+                            .iter()
+                            .filter(|ask| ask.limit().get() <= tick)
+                            .map(|ask| ask.lots().get())
+                            .sum();
+                        (
+                            demand.min(supply),
+                            Reverse(demand.abs_diff(supply)),
+                            Reverse(prior.abs_diff(tick)),
+                            Reverse(tick),
+                        )
+                    });
+                    let (volume, _, _, Reverse(close)) = ranked.max().unwrap();
+                    let actual = clear_auction(MarketStep::new(1), price(prior), &orders).unwrap();
+                    assert_eq!((actual.traded_lots, actual.close.get()), (volume, close));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn rejects_duplicate_agent_ids_and_side_quantity_overflow() {
     let bid = order(1, Side::Buy, 1, 100);
     let ask = order(1, Side::Sell, 1, 100);
