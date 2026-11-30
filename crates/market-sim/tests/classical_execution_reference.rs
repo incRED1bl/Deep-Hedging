@@ -168,10 +168,8 @@ fn missing_calls_bad_batches_and_invalid_parameters_are_explicit() {
         time_to_expiry: TradingDays::new(20),
         underlying_exposure: CallExposure::Long(ContractSize::new(100).unwrap()),
     });
-    assert_eq!(
-        policy.targets(&[obs], &mut targets),
-        Err(PolicyError::EvaluationFailed)
-    );
+    policy.targets(&[obs], &mut targets).unwrap();
+    assert!(targets[0].target_shares.get() < 0.0);
     obs.call = Some(CallObservation {
         moneyness: Moneyness::new(1.0).unwrap(),
         time_to_expiry: TradingDays::new(1000),

@@ -93,6 +93,21 @@ def test_tiny_atm_premium_does_not_round_up_from_cdf_cancellation() -> None:
     assert funded.delta == 1.0
 
 
+@pytest.mark.parametrize("sigma", [1e-15, 1e-20])
+def test_exact_forward_strike_with_nonzero_funding_and_tiny_sigma(sigma: float) -> None:
+    rate = funding_to_continuous_rate(0.25, 1)
+    call = european_call(80, 100, 1, sigma, rate)
+    assert call.delta == pytest.approx(0.5, abs=1e-12)
+    assert call.price == pytest.approx(80 * sigma / math.sqrt(2 * math.pi), rel=1e-12, abs=0)
+
+    daily_rate = funding_to_continuous_rate(0.06, 252)
+    daily_call = european_call(42.0, 42.01, 1 / 252, sigma, daily_rate)
+    assert daily_call.delta == pytest.approx(0.5, abs=1e-12)
+    assert daily_call.price == pytest.approx(
+        42.0 * sigma * math.sqrt(1 / (252 * 2 * math.pi)), rel=1e-12, abs=0
+    )
+
+
 @pytest.mark.parametrize(
     "args",
     [
@@ -136,3 +151,70 @@ def test_shared_funding_pricing_fixtures() -> None:
         )
         assert instrument.price_units(metrics.price) == case["expected_price_units"], case["name"]
         assert metrics.delta == case["expected_delta"], case["name"]
+
+
+@pytest.mark.parametrize(
+    "strike,expected_delta",
+    [
+        (1999999.999999999, 1.0),
+        (2000000, 0.5),
+        (2000000.000000001, 0.0),
+    ],
+)
+def test_near_money_large_spot_with_tiny_sigma_and_zero_rate(
+    strike: float, expected_delta: float
+) -> None:
+    spot = 2_000_000
+    call = european_call(spot, strike, 1, 1e-17, 0)
+    assert call.delta == expected_delta
+    assert math.isfinite(call.price)
+    assert max(spot - strike, 0.0) <= call.price <= spot
+    assert call.gamma is not None and math.isfinite(call.gamma) and call.gamma >= 0
+    assert math.isfinite(call.vega) and call.vega >= 0
+
+
+@pytest.mark.parametrize("sigma", [0, 1e-20])
+def test_compounded_negative_funding_preserves_exact_forward_strike(sigma: float) -> None:
+    rate = funding_to_continuous_rate(-0.5, 1)
+    call = european_call(64, 1, 6, sigma, rate)
+    assert call.delta == pytest.approx(0.5, abs=1e-12)
+    assert call.vega == pytest.approx(64 * math.sqrt(6 / (2 * math.pi)))
+    assert call.gamma is None if sigma == 0 else call.gamma > 0
+    assert call.price == pytest.approx(
+        64 * math.erf(sigma * math.sqrt(6) / (2 * math.sqrt(2))), rel=1e-12, abs=0
+    )
+    for spot, delta in [(63.99, 0), (64.01, 1)]:
+        assert european_call(spot, 1, 6, sigma, rate).delta == delta
+
+
+def test_extreme_discount_retains_nonzero_tail_term() -> None:
+    rate = funding_to_continuous_rate(-0.5, 1)
+    call = european_call(1, 1, 1100, math.sqrt(2 * math.log(2)), rate)
+    assert call.price == pytest.approx(0.4897905660739707, abs=2e-13)
+    assert call.delta == pytest.approx(0.5, abs=1e-13)
+    assert math.isfinite(call.gamma) and math.isfinite(call.vega)
+    deterministic = european_call(1, 1, 1100, 0, rate)
+    assert deterministic.price == deterministic.delta == deterministic.vega == 0
+
+
+def test_funding_near_minus_one_uses_exact_integer_factor() -> None:
+    # _rate_units matches the ledger's binary64 multiplication and half-away rounding.
+    rate = funding_to_continuous_rate(-251.999999999, 252)
+    expected = 252 * math.log(1 / 252_000_000_000)
+    assert rate == expected
+    call = european_call(252_000_000_000, 1, 1 / 252, 1e-4, rate)
+    assert call.price == pytest.approx(633301.24, abs=0.02)
+    assert call.delta == pytest.approx(0.50000125655, abs=1e-10)
+    # A float rate which quantizes to funded=16, although daily_rate rounds to -1.
+    annual_rate = math.nextafter(-100_000_000.0, 0)
+    assert funding_to_continuous_rate(annual_rate, 100_000_000) == 100_000_000 * math.log(
+        16 / 100_000_000_000_000_000
+    )
+
+
+@pytest.mark.parametrize("value", [-10.001, -12, -20, -30, -37])
+def test_log_normal_tail_matches_independent_erfc(value: float) -> None:
+    from finmath.finance.black_scholes import _log_cdf
+
+    expected = math.log(0.5 * math.erfc(-value / math.sqrt(2)))
+    assert _log_cdf(value) == pytest.approx(expected, abs=2e-13, rel=0)
