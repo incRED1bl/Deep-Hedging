@@ -370,7 +370,7 @@ fn a_call_settles_once_and_cannot_be_reissued() {
 fn transaction_error_restores_positions_and_option_registry() {
     let mut ledger = ledger();
     let opening = ledger.portfolios().to_vec();
-    let call = make_call(0, money(1));
+    let call = make_call(u64::MAX, money(1));
     let book_day = |ledger: &mut Ledger, outcome: Result<(), AccountingError>| {
         ledger.transact(|ledger| {
             ledger.issue_call(call)?;

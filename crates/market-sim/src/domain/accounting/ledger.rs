@@ -12,7 +12,9 @@ use crate::domain::{
     },
 };
 
+mod issued_ids;
 mod rotation;
+use issued_ids::IssuedIds;
 pub use rotation::{CALL_TENOR, Rotation};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,7 +138,7 @@ pub struct Ledger {
     portfolios: Vec<Portfolio>,
     fee_account: AgentId,
     funding_account: AgentId,
-    issued: BTreeSet<ContractId>,
+    issued: IssuedIds,
     active: BTreeMap<ContractId, OptionContract>,
     managed: BTreeMap<AgentId, ContractId>,
     funding_state: FundingState,
@@ -184,7 +186,7 @@ impl Ledger {
             portfolios: opening.to_vec(),
             fee_account,
             funding_account,
-            issued: BTreeSet::new(),
+            issued: IssuedIds::default(),
             active: BTreeMap::new(),
             managed: BTreeMap::new(),
             funding_state: FundingState::Unfunded,
@@ -438,7 +440,7 @@ impl Ledger {
                     PostingKind::OptionIssue { contract, .. } => {
                         self.active.remove(&contract.id());
                         self.managed.remove(&contract.seller());
-                        self.issued.remove(&contract.id());
+                        self.issued.remove(contract.id());
                     }
                     PostingKind::OptionSettlement { contract, .. } => {
                         self.active.insert(contract.id(), contract);
@@ -591,7 +593,7 @@ impl Ledger {
         }
         self.ensure_participant(contract.buyer())?;
         self.ensure_participant(contract.seller())?;
-        if self.issued.contains(&contract.id()) {
+        if self.issued.contains(contract.id()) {
             return Err(AccountingError::DuplicateContract(contract.id()));
         }
         if self.managed.contains_key(&contract.seller()) {
