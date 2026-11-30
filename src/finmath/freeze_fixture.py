@@ -16,12 +16,14 @@ from finmath.mlp_checkpoint import FEATURES, MlpCheckpoint
 
 FIXTURE_FILES = {"actions.json", "checkpoint.json", "run.json", "selection.json"}
 FEES_BPS = (0, 5, 10, 20, 40)
+FEE_KEYS = tuple(str(fee) for fee in FEES_BPS)
 BAND_WIDTHS = (0, 0.01, 0.025, 0.05, 0.10, 0.20)
 VALIDATION_SEEDS = tuple(range(30_000, 30_050))
 CHECKPOINT_GRID = set(product((32, 64), (0.0003, 0.001), range(5, 101, 5)))
 CRITERION = "mean-of-five-per-cost-entropic-risks"
 ACTION_TOLERANCE = 1e-10
 RISK_TIE_TOLERANCE = 1e-8
+RISK_MEAN_TOLERANCE = 1e-12
 SHA256 = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 KAGGLE_SLUG = re.compile(r"[A-Za-z0-9_-]+/[a-z0-9-]+")
@@ -217,15 +219,33 @@ def _verify_provenance(
             raise ValueError("selection validation seeds differ from the pinned dataset")
 
 
-def _selection_winner(ordered_rows: list[dict]) -> dict | None:
+def _selection_winner(ordered_rows: list[dict], fee_keys: tuple[str, ...]) -> dict | None:
     eligible = [row for row in ordered_rows if row["status"] == "eligible"]
     if not eligible:
         return None
-    if any(not _finite_number(row.get("risk")) for row in eligible):
-        raise ValueError("eligible selection candidates must declare finite risk")
-    minimum = min(row["risk"] for row in eligible)
+    expected_fees = set(fee_keys)
+    recomputed: list[tuple[dict, float]] = []
+    for row in eligible:
+        risk = row.get("risk")
+        risk_by_fee = row.get("risk_by_fee_bps")
+        if (
+            not _finite_number(risk)
+            or not isinstance(risk_by_fee, dict)
+            or risk_by_fee.keys() != expected_fees
+            or any(not _finite_number(value) for value in risk_by_fee.values())
+        ):
+            raise ValueError("eligible selection candidates must declare finite risk")
+        mean_risk = math.fsum(risk_by_fee[fee] / len(fee_keys) for fee in fee_keys)
+        if not math.isclose(
+            risk, mean_risk, rel_tol=RISK_MEAN_TOLERANCE, abs_tol=RISK_MEAN_TOLERANCE
+        ):
+            raise ValueError(
+                "eligible selection candidate risk differs from mean of risk_by_fee_bps"
+            )
+        recomputed.append((row, mean_risk))
+    minimum = min(mean_risk for _, mean_risk in recomputed)
     # §7.2 applies the tolerance to the global minimum before breaking ties.
-    return next(row for row in eligible if row["risk"] - minimum <= RISK_TIE_TOLERANCE)
+    return next(row for row, mean_risk in recomputed if mean_risk - minimum <= RISK_TIE_TOLERANCE)
 
 
 def _verify_selection_scope(selection: dict, run: dict) -> None:
@@ -249,7 +269,7 @@ def _verify_selection_scope(selection: dict, run: dict) -> None:
         or model_grid != CHECKPOINT_GRID
         or any(row["status"] not in {"eligible", "failed"} for row in models)
         or len(model_winners) != 1
-        or model_winners[0] is not _selection_winner(sorted(models, key=model_key))
+        or model_winners[0] is not _selection_winner(sorted(models, key=model_key), FEE_KEYS)
         or any(model_winners[0][key] != value for key, value in selected.items())
     ):
         raise ValueError("selected checkpoint does not match the complete #16 model audit")
@@ -265,7 +285,7 @@ def _verify_selection_scope(selection: dict, run: dict) -> None:
             or {row["width"] for row in rows} != set(BAND_WIDTHS)
             or any(row["status"] not in {"eligible", "failed"} for row in rows)
             or len(winners) != 1
-            or winners[0] is not _selection_winner(sorted(rows, key=itemgetter("width")))
+            or winners[0] is not _selection_winner(sorted(rows, key=itemgetter("width")), (fee,))
             or winners[0]["width"] != selected_bands[fee]
         ):
             raise ValueError(f"selected band at {fee} bps does not match the complete #16 audit")

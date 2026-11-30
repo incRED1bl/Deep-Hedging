@@ -324,9 +324,15 @@ def research_bundle(bundle, tmp_path_factory, request):
         if name == "selection.json":
             model = payload["model"]
             model["epoch"] = 15
+            fee_keys = [str(fee) for fee in manifest["fees_bps"]]
             candidates = product((32, 64), (0.0003, 0.001), range(5, 101, 5))
             payload["model_candidates"] = [
-                dict(model, status="eligible", decision="selected")
+                dict(
+                    model,
+                    status="eligible",
+                    decision="selected",
+                    risk_by_fee_bps=dict.fromkeys(fee_keys, model["risk"]),
+                )
                 if (width, rate, epoch) == (model["width"], model["learning_rate"], model["epoch"])
                 else {
                     "width": width,
@@ -342,6 +348,7 @@ def research_bundle(bundle, tmp_path_factory, request):
                         "width": width,
                         "status": "eligible",
                         "risk": 0.001,
+                        "risk_by_fee_bps": {fee: 0.001},
                         "decision": "selected",
                     }
                     if width == selected
@@ -414,11 +421,106 @@ def test_research_rechecks_model_winner(research_bundle, candidate, risk, reason
     directory, manifest, _ = research_bundle
     path = directory / "selection.json"
     selection = json.loads(path.read_bytes())
+    fee_keys = [str(fee) for fee in manifest["fees_bps"]]
     for row in selection["model_candidates"]:
         if (row["width"], row["learning_rate"], row["epoch"]) == candidate:
-            row.update(status="eligible", risk=risk, decision="higher risk")
+            row.update(
+                status="eligible",
+                risk=risk,
+                risk_by_fee_bps=dict.fromkeys(fee_keys, risk),
+                decision="higher risk",
+            )
     manifest["files"][path.name] = _write_json(path, selection)
     with pytest.raises(ValueError, match=reason):
+        _load_research(research_bundle)
+
+
+def test_research_rejects_mismatched_mlp_risk_vs_per_fee_mean(research_bundle):
+    directory, manifest, _ = research_bundle
+    path = directory / "selection.json"
+    selection = json.loads(path.read_bytes())
+    fee_keys = [str(fee) for fee in manifest["fees_bps"]]
+    for row in selection["model_candidates"]:
+        key = (row["width"], row["learning_rate"], row["epoch"])
+        if key == (32, 0.0003, 15):
+            row.update(risk=0.001, risk_by_fee_bps=dict.fromkeys(fee_keys, 0.1))
+        elif key == (32, 0.0003, 20):
+            row.update(
+                status="eligible",
+                risk=0.02,
+                risk_by_fee_bps=dict.fromkeys(fee_keys, 0.02),
+                decision="higher risk",
+            )
+    manifest["files"][path.name] = _write_json(path, selection)
+    with pytest.raises(ValueError, match="mean of risk_by_fee_bps"):
+        _load_research(research_bundle)
+
+
+def test_research_rejects_mismatched_runner_up_and_band_risk_by_fee(research_bundle):
+    directory, manifest, _ = research_bundle
+    path = directory / "selection.json"
+    original = json.loads(path.read_bytes())
+    fee_keys = [str(fee) for fee in manifest["fees_bps"]]
+
+    selection = json.loads(json.dumps(original))
+    for row in selection["model_candidates"]:
+        if (row["width"], row["learning_rate"], row["epoch"]) == (32, 0.0003, 20):
+            row.update(
+                status="eligible",
+                risk=0.02,
+                risk_by_fee_bps=dict.fromkeys(fee_keys, 0.0001),
+                decision="higher risk",
+            )
+    manifest["files"][path.name] = _write_json(path, selection)
+    with pytest.raises(ValueError, match="mean of risk_by_fee_bps"):
+        _load_research(research_bundle)
+
+    selection = json.loads(json.dumps(original))
+    for row in selection["band_candidates_by_fee_bps"]["20"]:
+        if row["width"] == 0.025:
+            row["risk_by_fee_bps"] = {"20": 0.1}
+    manifest["files"][path.name] = _write_json(path, selection)
+    with pytest.raises(ValueError, match="mean of risk_by_fee_bps"):
+        _load_research(research_bundle)
+
+
+def test_research_accepts_mlp_risk_matching_mean_of_varying_fee_risks(research_bundle):
+    directory, manifest, _ = research_bundle
+    path = directory / "selection.json"
+    selection = json.loads(path.read_bytes())
+    risk_by_fee = {"0": -0.013, "5": 0.007, "10": 0.019, "20": 0.041, "40": 0.111}
+    reported_mean = sum(risk_by_fee.values()) / 5
+    selection["model"]["risk"] = reported_mean
+    for row in selection["model_candidates"]:
+        if (row["width"], row["learning_rate"], row["epoch"]) == (32, 0.0003, 15):
+            row.update(risk=reported_mean, risk_by_fee_bps=risk_by_fee)
+    manifest["files"][path.name] = _write_json(path, selection)
+    _load_research(research_bundle)
+
+
+@pytest.mark.parametrize(
+    "risk_by_fee",
+    [
+        None,
+        [0.001] * 5,
+        {"0": 0.001, "5": 0.001, "10": 0.001, "20": 0.001},
+        {"0": 0.001, "5": 0.001, "10": 0.001, "20": 0.001, "40": 0.001, "80": 0.001},
+        {"0": 0.001, "5": 0.001, "10": math.nan, "20": 0.001, "40": 0.001},
+        {"0": False, "5": 0.0, "10": 0.0, "20": 0.0, "40": 0.0},
+    ],
+)
+def test_research_rejects_invalid_risk_by_fee_bps(research_bundle, risk_by_fee):
+    directory, manifest, _ = research_bundle
+    path = directory / "selection.json"
+    selection = json.loads(path.read_bytes())
+    for row in selection["model_candidates"]:
+        if (row["width"], row["learning_rate"], row["epoch"]) == (32, 0.0003, 15):
+            if risk_by_fee is None:
+                row.pop("risk_by_fee_bps")
+            else:
+                row["risk_by_fee_bps"] = risk_by_fee
+    manifest["files"][path.name] = _write_json(path, selection)
+    with pytest.raises(ValueError, match="must declare finite risk"):
         _load_research(research_bundle)
 
 
@@ -429,7 +531,12 @@ def test_research_rechecks_band_winner_for_each_fee(research_bundle, width, risk
     selection = json.loads(path.read_bytes())
     for row in selection["band_candidates_by_fee_bps"]["20"]:
         if row["width"] == width:
-            row.update(status="eligible", risk=risk, decision="higher risk")
+            row.update(
+                status="eligible",
+                risk=risk,
+                risk_by_fee_bps={"20": risk},
+                decision="higher risk",
+            )
     manifest["files"][path.name] = _write_json(path, selection)
     with pytest.raises(ValueError, match="selected band at 20 bps"):
         _load_research(research_bundle)
@@ -441,6 +548,7 @@ def test_research_breaks_ties_against_global_minimum_independent_of_row_order(
     directory, manifest, _ = research_bundle
     path = directory / "selection.json"
     selection = json.loads(path.read_bytes())
+    fee_keys = [str(fee) for fee in manifest["fees_bps"]]
     model_risks = {
         (32, 0.0003, 5): 0.001 + 5e-9,
         (32, 0.0003, 20): 0.001 - 5e-9,
@@ -450,13 +558,19 @@ def test_research_breaks_ties_against_global_minimum_independent_of_row_order(
     for row in selection["model_candidates"]:
         key = (row["width"], row["learning_rate"], row["epoch"])
         if key in model_risks:
-            row.update(status="eligible", risk=model_risks[key])
+            risk = model_risks[key]
+            row.update(
+                status="eligible",
+                risk=risk,
+                risk_by_fee_bps=dict.fromkeys(fee_keys, risk),
+            )
     selection["model_candidates"].reverse()
     band_risks = {0.01: 0.001 + 5e-9, 0.05: 0.001 - 8e-9}
-    for rows in selection["band_candidates_by_fee_bps"].values():
+    for fee, rows in selection["band_candidates_by_fee_bps"].items():
         for row in rows:
             if row["width"] in band_risks:
-                row.update(status="eligible", risk=band_risks[row["width"]])
+                risk = band_risks[row["width"]]
+                row.update(status="eligible", risk=risk, risk_by_fee_bps={fee: risk})
         rows.reverse()
     manifest["files"][path.name] = _write_json(path, selection)
     _load_research(research_bundle)
