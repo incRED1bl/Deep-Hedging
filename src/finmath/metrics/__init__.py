@@ -150,18 +150,20 @@ class RunMetricsRow:
     max_drawdown: float
     no_trade_day_share: float
     unfilled_hedge_demand_share: float | None
-    limit_hit_count: int
+    limit_hit_count: int | None
     negative_equity_days: int | None
     min_hedger_equity: float | None
     mean_open_calls_shares: float
     zero_booked_fee_share: float | None
     equity_observed_days: int = 0
     schema_version: int = METRICS_SCHEMA_VERSION
+    fixture_only: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a flat JSON-safe mapping with exact uint64 decimal seed string."""
         return {
             "schema_version": self.schema_version,
+            **({"fixture_only": True} if self.fixture_only else {}),
             "policy": self.policy,
             "cost_bps": self.cost_bps,
             "seed": str(self.seed),
@@ -198,6 +200,9 @@ class RunMetricsRow:
         """Deserialize from a flat mapping produced by to_dict()."""
         if payload.get("schema_version") != METRICS_SCHEMA_VERSION:
             raise ValueError("metrics schema version 2 required; regenerate legacy summaries")
+        fixture_only = payload.get("fixture_only", False)
+        if type(fixture_only) is not bool:
+            raise ValueError("fixture_only must be a boolean")
         raw_seed = payload["seed"]
         if isinstance(raw_seed, str):
             seed = int(raw_seed, 10)
@@ -207,6 +212,7 @@ class RunMetricsRow:
             raise ValueError("seed must be an int or base-10 string")
         return cls(
             schema_version=int(payload.get("schema_version", METRICS_SCHEMA_VERSION)),
+            fixture_only=fixture_only,
             policy=str(payload["policy"]),
             cost_bps=_check_int(payload["cost_bps"], "cost_bps", minimum=0),
             seed=_check_int(seed, "seed", minimum=0),
@@ -268,7 +274,11 @@ class RunMetricsRow:
                     payload["unfilled_hedge_demand_share"], "unfilled_hedge_demand_share"
                 )
             ),
-            limit_hit_count=_check_int(payload["limit_hit_count"], "limit_hit_count", minimum=0),
+            limit_hit_count=(
+                None
+                if fixture_only and payload["limit_hit_count"] is None
+                else _check_int(payload["limit_hit_count"], "limit_hit_count", minimum=0)
+            ),
             negative_equity_days=(
                 None
                 if payload["negative_equity_days"] is None
