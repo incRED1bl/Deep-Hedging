@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="492" viewBox="0 0 900 492" role="img" aria-labelledby="title desc">
+<title id="title">Fixture neural</title>
+<desc id="desc">seed 1701 · hedger 160 · 10 bp. End-of-step stock holdings and executed buy and sell quantities in shares by market step.</desc>
+<rect width="100%" height="100%" fill="white"/>
+<g font-family="system-ui,sans-serif" fill="#182338" font-size="13">
+<text x="100" y="32" font-size="21">Fixture neural</text>
+<text x="100" y="54" fill="#475569">seed 1701 · hedger 160 · 10 bp</text>
+<text x="100" y="84">Closing position (shares)</text>
+<text x="100" y="279">Executed trades (shares)</text>
+<text x="675" y="279" fill="#086149">+ Buys</text>
+<text x="765" y="279" fill="#a13a22">− Sells</text>
+<path d="M100 230.00 H865" stroke="#9eacbc"/><text x="91" y="234.00" text-anchor="end">0</text>
+<path d="M100 99.00 H865" stroke="#e0e7ef"/><text x="91" y="103.00" text-anchor="end">0.79</text>
+<path d="M100 432.00 H865" stroke="#e0e7ef"/><text x="91" y="436.00" text-anchor="end">-0.36</text>
+<path d="M100 366.50 H865" stroke="#9eacbc"/><text x="91" y="370.50" text-anchor="end">0</text>
+<path d="M100 301.00 H865" stroke="#e0e7ef"/><text x="91" y="305.00" text-anchor="end">0.36</text>
+<path d="M100.00 145.43 H126.38 V147.09 H152.76 V153.72 H179.14 V162.01 H205.52 V155.38 H231.90 V137.14 H258.28 V118.90 H284.66 V105.63 H311.03 V99.00 H337.41 V99.00 H363.79 V147.09 H390.17 V168.65 H416.55 V168.65 H442.93 V168.65 H469.31 V168.65 H495.69 V143.77 H522.07 V143.77 H548.45 V143.77 H574.83 V143.77 H601.21 V203.47 H627.59 V208.44 H653.97 V208.44 H680.34 V208.44 H706.72 V155.38 H733.10 V152.06 H759.48 V152.06 H785.86 V152.06 H812.24 V211.76 H838.62 V216.73 H865.00 V216.73" stroke="#1b51a2" stroke-width="2" fill="none"/>
+<circle cx="100.00" cy="145.43" r="2.4" fill="#1b51a2"><title>Step 6: 0.51 shares</title></circle>
+<rect x="95.00" y="357.40" width="10.00" height="9.10" fill="#086149"><title>Step 6: Bought 0.05 shares</title></rect>
+<circle cx="126.38" cy="147.09" r="2.4" fill="#1b51a2"><title>Step 7: 0.5 shares</title></circle>
+<rect x="121.38" y="366.50" width="10.00" height="1.82" fill="#a13a22"><title>Step 7: Sold 0.01 shares</title></rect>
+<circle cx="152.76" cy="153.72" r="2.4" fill="#1b51a2"><title>Step 8: 0.46 shares</title></circle>
+<rect x="147.76" y="366.50" width="10.00" height="7.28" fill="#a13a22"><title>Step 8: Sold 0.04 shares</title></rect>
+<circle cx="179.14" cy="162.01" r="2.4" fill="#1b51a2"><title>Step 9: 0.41 shares</title></circle>
+<rect x="174.14" y="366.50" width="10.00" height="9.10" fill="#a13a22"><title>Step 9: Sold 0.05 shares</title></rect>
+<circle cx="205.52" cy="155.38" r="2.4" fill="#1b51a2"><title>Step 10: 0.45 shares</title></circle>
+<rect x="200.52" y="359.22" width="10.00" height="7.28" fill="#086149"><title>Step 10: Bought 0.04 shares</title></rect>
+<circle cx="231.90" cy="137.14" r="2.4" fill="#1b51a2"><title>Step 11: 0.56 shares</title></circle>
+<rect x="226.90" y="346.49" width="10.00" height="20.01" fill="#086149"><title>Step 11: Bought 0.11 shares</title></rect>
+<circle cx="258.28" cy="118.90" r="2.4" fill="#1b51a2"><title>Step 12: 0.67 shares</title></circle>
+<rect x="253.28" y="346.49" width="10.00" height="20.01" fill="#086149"><title>Step 12: Bought 0.11 shares</title></rect>
+<circle cx="284.66" cy="105.63" r="2.4" fill="#1b51a2"><title>Step 13: 0.75 shares</title></circle>
+<rect x="279.66" y="351.94" width="10.00" height="14.56" fill="#086149"><title>Step 13: Bought 0.08 shares</title></rect>
+<circle cx="311.03" cy="99.00" r="2.4" fill="#1b51a2"><title>Step 14: 0.79 shares</title></circle>
+<rect x="306.03" y="359.22" width="10.00" height="7.28" fill="#086149"><title>Step 14: Bought 0.04 shares</title></rect>
+<circle cx="337.41" cy="99.00" r="2.4" fill="#1b51a2"><title>Step 15: 0.79 shares</title></circle>
+<circle cx="363.79" cy="147.09" r="2.4" fill="#1b51a2"><title>Step 16: 0.5 shares</title></circle>
+<rect x="358.79" y="366.50" width="10.00" height="52.76" fill="#a13a22"><title>Step 16: Sold 0.29 shares</title></rect>
+<circle cx="390.17" cy="168.65" r="2.4" fill="#1b51a2"><title>Step 17: 0.37 shares</title></circle>
+<rect x="385.17" y="366.50" width="10.00" height="23.65" fill="#a13a22"><title>Step 17: Sold 0.13 shares</title></rect>
+<circle cx="416.55" cy="168.65" r="2.4" fill="#1b51a2"><title>Step 18: 0.37 shares</title></circle>
+<circle cx="442.93" cy="168.65" r="2.4" fill="#1b51a2"><title>Step 19: 0.37 shares</title></circle>
+<circle cx="469.31" cy="168.65" r="2.4" fill="#1b51a2"><title>Step 20: 0.37 shares</title></circle>
+<circle cx="495.69" cy="143.77" r="2.4" fill="#1b51a2"><title>Step 21: 0.52 shares</title></circle>
+<rect x="490.69" y="339.21" width="10.00" height="27.29" fill="#086149"><title>Step 21: Bought 0.15 shares</title></rect>
+<circle cx="522.07" cy="143.77" r="2.4" fill="#1b51a2"><title>Step 22: 0.52 shares</title></circle>
+<circle cx="548.45" cy="143.77" r="2.4" fill="#1b51a2"><title>Step 23: 0.52 shares</title></circle>
+<circle cx="574.83" cy="143.77" r="2.4" fill="#1b51a2"><title>Step 24: 0.52 shares</title></circle>
+<circle cx="601.21" cy="203.47" r="2.4" fill="#1b51a2"><title>Step 25: 0.16 shares</title></circle>
+<rect x="596.21" y="366.50" width="10.00" height="65.50" fill="#a13a22"><title>Step 25: Sold 0.36 shares</title></rect>
+<circle cx="627.59" cy="208.44" r="2.4" fill="#1b51a2"><title>Step 26: 0.13 shares</title></circle>
+<rect x="622.59" y="366.50" width="10.00" height="5.46" fill="#a13a22"><title>Step 26: Sold 0.03 shares</title></rect>
+<circle cx="653.97" cy="208.44" r="2.4" fill="#1b51a2"><title>Step 27: 0.13 shares</title></circle>
+<circle cx="680.34" cy="208.44" r="2.4" fill="#1b51a2"><title>Step 28: 0.13 shares</title></circle>
+<circle cx="706.72" cy="155.38" r="2.4" fill="#1b51a2"><title>Step 29: 0.45 shares</title></circle>
+<rect x="701.72" y="308.28" width="10.00" height="58.22" fill="#086149"><title>Step 29: Bought 0.32 shares</title></rect>
+<circle cx="733.10" cy="152.06" r="2.4" fill="#1b51a2"><title>Step 30: 0.47 shares</title></circle>
+<rect x="728.10" y="362.86" width="10.00" height="3.64" fill="#086149"><title>Step 30: Bought 0.02 shares</title></rect>
+<circle cx="759.48" cy="152.06" r="2.4" fill="#1b51a2"><title>Step 31: 0.47 shares</title></circle>
+<circle cx="785.86" cy="152.06" r="2.4" fill="#1b51a2"><title>Step 32: 0.47 shares</title></circle>
+<circle cx="812.24" cy="211.76" r="2.4" fill="#1b51a2"><title>Step 33: 0.11 shares</title></circle>
+<rect x="807.24" y="366.50" width="10.00" height="65.50" fill="#a13a22"><title>Step 33: Sold 0.36 shares</title></rect>
+<circle cx="838.62" cy="216.73" r="2.4" fill="#1b51a2"><title>Step 34: 0.08 shares</title></circle>
+<rect x="833.62" y="366.50" width="10.00" height="5.46" fill="#a13a22"><title>Step 34: Sold 0.03 shares</title></rect>
+<circle cx="865.00" cy="216.73" r="2.4" fill="#1b51a2"><title>Step 35: 0.08 shares</title></circle>
+<text x="100.00" y="452" text-anchor="middle">6</text>
+<text x="205.52" y="452" text-anchor="middle">10</text>
+<text x="337.41" y="452" text-anchor="middle">15</text>
+<text x="469.31" y="452" text-anchor="middle">20</text>
+<text x="601.21" y="452" text-anchor="middle">25</text>
+<text x="733.10" y="452" text-anchor="middle">30</text>
+<text x="865.00" y="452" text-anchor="middle">35</text>
+<text x="483" y="478" text-anchor="middle">Market step</text></g></svg>
