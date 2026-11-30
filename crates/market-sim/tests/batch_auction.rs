@@ -108,6 +108,35 @@ fn allocation_is_permutation_invariant_and_rotates_tied_orders() {
 }
 
 #[test]
+fn ordered_books_match_shuffled_price_priority_on_dense_and_sparse_ticks() {
+    for spacing in [1, u64::MAX / 16] {
+        let orders: Vec<_> = (0..160)
+            .map(|id| {
+                let (side, level) = if id % 2 == 0 {
+                    (Side::Buy, 8 + id % 5)
+                } else {
+                    (Side::Sell, 4 + id % 7)
+                };
+                order(
+                    id,
+                    side,
+                    u64::from(1 + id % 13),
+                    1 + u64::from(level) * spacing,
+                )
+            })
+            .collect();
+        let reversed: Vec<_> = orders.iter().rev().copied().collect();
+        let prior = price(1 + 8 * spacing);
+        for step in [0, 1, 47] {
+            let step = MarketStep::new(step);
+            let expected = clear_auction(step, prior, &reversed).unwrap();
+            assert!(!expected.fills.is_empty());
+            assert_eq!(clear_auction(step, prior, &orders).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
 fn tied_sellers_rotate_across_market_steps() {
     let orders = [
         order(1, Side::Buy, 1, 102),

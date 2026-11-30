@@ -71,8 +71,8 @@ pub fn clear_auction(
             traded_lots: 0,
         });
     }
-    buys.sort_unstable_by_key(|order| (Reverse(order.limit()), order.agent()));
-    sells.sort_unstable_by_key(|order| (order.limit(), order.agent()));
+    sort_by_priority(&mut buys, Side::Buy, sorted_ids);
+    sort_by_priority(&mut sells, Side::Sell, sorted_ids);
 
     let prior = prior_close.get();
     let mut best = price_rank(prior, 0, 0, prior);
@@ -110,6 +110,44 @@ pub fn clear_auction(
         fills,
         traded_lots: best.volume,
     })
+}
+
+// AI-assisted (OpenAI Codex). The permutation test compares ordered fills with the comparison sort.
+fn sort_by_priority(orders: &mut Vec<&Order>, side: Side, sorted_ids: bool) {
+    let price_key = |order: &Order| match side {
+        Side::Buy => u64::MAX - order.limit().get(),
+        Side::Sell => order.limit().get(),
+    };
+    if sorted_ids && orders.len() >= 32 {
+        let (first, last) = orders.iter().fold((u64::MAX, 0), |(low, high), order| {
+            let price = price_key(order);
+            (low.min(price), high.max(price))
+        });
+        let span = last - first;
+        // Bound the cost of visiting empty ticks on sparse books.
+        if span < orders.len().saturating_mul(2) as u64 {
+            let mut offsets = vec![0; span as usize + 1];
+            for order in orders.iter() {
+                offsets[(price_key(order) - first) as usize] += 1;
+            }
+            let mut start = 0;
+            for offset in &mut offsets {
+                let count = *offset;
+                *offset = start;
+                start += count;
+            }
+            // Input is in AgentId order, so stable placement also orders tied prices.
+            let mut sorted = vec![orders[0]; orders.len()];
+            for &order in orders.iter() {
+                let offset = &mut offsets[(price_key(order) - first) as usize];
+                sorted[*offset] = order;
+                *offset += 1;
+            }
+            *orders = sorted;
+            return;
+        }
+    }
+    orders.sort_unstable_by_key(|order| (price_key(order), order.agent()));
 }
 
 fn price_rank(price: u64, demand: u64, supply: u64, prior: u64) -> PriceRank {
