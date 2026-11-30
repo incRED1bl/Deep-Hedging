@@ -214,9 +214,11 @@ fn allocate(
     if unfilled == 0 {
         return fills;
     }
-
-    rotate_at_each_price(buys, step);
-    rotate_at_each_price(sells, step);
+    // AI-assisted (OpenAI Codex). These prefixes keep every tied order at the clearing price.
+    let eligible_buys = buys.partition_point(|order| order.limit() >= close);
+    let eligible_sells = sells.partition_point(|order| order.limit() <= close);
+    rotate_at_each_price(&mut buys[..eligible_buys], step);
+    rotate_at_each_price(&mut sells[..eligible_sells], step);
 
     let mut buyer = 0;
     let mut seller = 0;
