@@ -190,7 +190,7 @@ private; доступ к kernel настраивается отдельно. Э�
   mkdir -p "$(dirname "$directory")"
   mkdir "$directory"
   uv run --locked --group kaggle kaggle datasets download "$dataset/$version" -p "$directory" --unzip
-  uv run --no-sync python -m finmath.data_release "$directory" "$pin"
+  uv run --locked --group release python -m finmath.data_release "$directory" "$pin"
 )
 ```
 
@@ -225,6 +225,57 @@ dataset owner/version в pin, сохраняя прежние hashes payload. Cr
 ожидаемый SHA256 manifest из внешнего `artifact-pin.json` и проверяем его
 **до первого шага оптимизатора**. Иной подключённый release должен привести
 к ошибке. [Схема kernel metadata](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels_metadata.md).
+
+### Проверка входов обучения
+
+Перед запуском передайте путь к каталогу, смонтированному Kaggle, и внешний
+pin из конфигурации запуска, сохранённый отдельно от этого каталога.
+Эта команда также проверяет скачанный пакет или синтетический fixture.
+
+```bash
+uv run --locked --group release python -m finmath.training_input \
+  "$FINMATH_MOUNT" "$FINMATH_LOCAL_PIN"
+```
+
+`load_training_release(Path(...), Path(...))` проверяет hash manifest и всех
+payload-файлов, размеры, разбиение и порядок seeds. Принимается
+`exogenous_pretrain`, а `call.maturity_days` должен совпадать с горизонтом
+обоих NPZ. Цены и страйки сверяются с ценовой сеткой инструмента.
+В `simulation-config.json` используются поля формата Rust v1.
+Шаг равен `1 / trading_days_per_year` года. Комиссия и ставка финансирования
+задаются долями, акция измеряется в штуках, а допущение контракта —
+нулевые дивиденды.
+
+В коде обучения сначала вызовите `load_training_release`, затем создайте
+`ReplayConfig(**release.replay_config)` и `Instrument(**release.instrument)`.
+Точный booked replay использует тот же размер тика, размер лота и точность
+денежных проводок, что и market config. После подключения модулей #9 один эпизод из
+проверенного `release` преобразуется так.
+
+```python
+from finmath.finance.black_scholes import european_call, funding_to_continuous_rate
+from finmath.training.replay import ReplayConfig, ReplayEpisode
+
+terms = ReplayConfig(**release.replay_config)
+split = release.train
+index = 0
+seed = int(split.episode_seed[index])
+spot = tuple(map(float, split.spot[index]))
+sigma = tuple(map(float, split.vol_observed[index]))
+strike = float(split.strike[index])
+rate = funding_to_continuous_rate(terms.annual_funding_rate, terms.days_per_year)
+premium = european_call(spot[0], strike, split.horizon / terms.days_per_year, sigma[0], rate).price
+episode = ReplayEpisode(spot, sigma, strike, premium)
+```
+
+Премия использует только выпускные spot и volatility, срок и ставку. На каждом
+шаге политика получает текущие spot и `vol_observed`, срок до исполнения и
+фактическую позицию из replay. Причинность самих значений `vol_observed`
+проверяется у генератора. Нормализация подбирается при обучении только по train.
+Локальный smoke с синтетическим пакетом проверяет загрузку и параметры
+replay. Доступ к private dataset и точную версию проверяем после публикации.
+
+### Публикация кода kernel
 
 Подготовленный код можно сохранить на Kaggle без выполнения:
 
