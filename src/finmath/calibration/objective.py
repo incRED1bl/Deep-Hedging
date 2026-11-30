@@ -14,6 +14,12 @@ ACF_LAGS = (1, 5, 20)
 METRICS = ("annualized_volatility", "p05", "p95", *(f"abs_return_acf_{lag}" for lag in ACF_LAGS))
 
 
+def _reference_sha256(value: object) -> str:
+    if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
+        raise ValueError("expected a valid FRED snapshot SHA256")
+    return value
+
+
 def _moments(snapshot: dict, count: int) -> dict[str, float]:
     if count <= max(ACF_LAGS) or snapshot["return_count"] != count:
         raise ValueError(f"each summary must contain the target sample length ({count} returns)")
@@ -86,6 +92,7 @@ def evaluate(target: dict, simulations: dict[str, dict], seeds: list[str]) -> di
 
 def rank_candidates(meta: dict, input_grid: dict) -> dict:
     # The holdout is only evaluated in a separate command after selecting a candidate.
+    raw_sha256 = _reference_sha256(meta["source"]["raw_sha256"])
     target = meta["splits"]["calibration"]
     parse_seeds(input_grid["seeds"], source="calibration seeds")
     if not input_grid["candidates"]:
@@ -102,7 +109,7 @@ def rank_candidates(meta: dict, input_grid: dict) -> dict:
     return {
         "selected": scores[0]["candidate"] if scores else None,
         "selected_config_sha256": scores[0]["config_sha256"] if scores else None,
-        "reference_sha256": meta["source"]["raw_sha256"],
+        "reference_sha256": raw_sha256,
         "seeds": input_grid["seeds"],
         "scores": scores,
         "failures": failures,
@@ -110,8 +117,8 @@ def rank_candidates(meta: dict, input_grid: dict) -> dict:
 
 
 def evaluate_holdout(meta: dict, results: dict, selection: dict) -> dict:
-    raw_sha256 = meta["source"]["raw_sha256"]
-    if raw_sha256 != selection["reference_sha256"]:
+    raw_sha256 = _reference_sha256(meta["source"]["raw_sha256"])
+    if raw_sha256 != _reference_sha256(selection["reference_sha256"]):
         raise ValueError("holdout and calibration must come from the same source snapshot")
     candidate = results["candidate"]
     if not candidate or candidate != selection["selected"]:

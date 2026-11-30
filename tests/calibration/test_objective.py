@@ -126,3 +126,23 @@ def test_null_summary_does_not_stop_the_grid() -> None:
     assert report["selected"] == "valid"
     assert [row["candidate"] for row in report["scores"]] == ["valid"]
     assert report["failures"] == {"broken": "seed 10000: expected a summary object"}
+
+
+@pytest.mark.parametrize("invalid_digest", [None, "", "a" * 63, "z" * 64])
+def test_rank_and_holdout_require_valid_fred_snapshot_digests(invalid_digest: object) -> None:
+    good = "a" * 64
+    meta = {
+        "source": {"raw_sha256": good},
+        "splits": {"calibration": snapshot(), "holdout": snapshot()},
+    }
+    grid = {"seeds": ["10000"], "candidates": {"base": {"10000": snapshot()}}}
+    selection = rank_candidates(meta, grid)
+    invalid_meta = {**meta, "source": {"raw_sha256": invalid_digest}}
+    invalid_selection = {**selection, "reference_sha256": invalid_digest}
+    holdout = {"candidate": "base", "seeds": ["10050"], "simulations": {"10050": snapshot()}}
+    with pytest.raises(ValueError, match="valid FRED snapshot SHA256"):
+        rank_candidates(invalid_meta, grid)
+    with pytest.raises(ValueError, match="valid FRED snapshot SHA256"):
+        evaluate_holdout(invalid_meta, holdout, invalid_selection)
+    with pytest.raises(ValueError, match="valid FRED snapshot SHA256"):
+        evaluate_holdout(meta, holdout, invalid_selection)
