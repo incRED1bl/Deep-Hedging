@@ -171,3 +171,50 @@ def test_near_money_large_spot_with_tiny_sigma_and_zero_rate(
     assert max(spot - strike, 0.0) <= call.price <= spot
     assert call.gamma is not None and math.isfinite(call.gamma) and call.gamma >= 0
     assert math.isfinite(call.vega) and call.vega >= 0
+
+
+@pytest.mark.parametrize("sigma", [0, 1e-20])
+def test_compounded_negative_funding_preserves_exact_forward_strike(sigma: float) -> None:
+    rate = funding_to_continuous_rate(-0.5, 1)
+    call = european_call(64, 1, 6, sigma, rate)
+    assert call.delta == pytest.approx(0.5, abs=1e-12)
+    assert call.vega == pytest.approx(64 * math.sqrt(6 / (2 * math.pi)))
+    assert call.gamma is None if sigma == 0 else call.gamma > 0
+    assert call.price == pytest.approx(
+        64 * math.erf(sigma * math.sqrt(6) / (2 * math.sqrt(2))), rel=1e-12, abs=0
+    )
+    for spot, delta in [(63.99, 0), (64.01, 1)]:
+        assert european_call(spot, 1, 6, sigma, rate).delta == delta
+
+
+def test_extreme_discount_retains_nonzero_tail_term() -> None:
+    rate = funding_to_continuous_rate(-0.5, 1)
+    call = european_call(1, 1, 1100, math.sqrt(2 * math.log(2)), rate)
+    assert call.price == pytest.approx(0.4897905660739707, abs=2e-13)
+    assert call.delta == pytest.approx(0.5, abs=1e-13)
+    assert math.isfinite(call.gamma) and math.isfinite(call.vega)
+    deterministic = european_call(1, 1, 1100, 0, rate)
+    assert deterministic.price == deterministic.delta == deterministic.vega == 0
+
+
+def test_funding_near_minus_one_uses_exact_integer_factor() -> None:
+    # _rate_units matches the ledger's binary64 multiplication and half-away rounding.
+    rate = funding_to_continuous_rate(-251.999999999, 252)
+    expected = 252 * math.log(1 / 252_000_000_000)
+    assert rate == expected
+    call = european_call(252_000_000_000, 1, 1 / 252, 1e-4, rate)
+    assert call.price == pytest.approx(633301.24, abs=0.02)
+    assert call.delta == pytest.approx(0.50000125655, abs=1e-10)
+    # A float rate which quantizes to funded=16, although daily_rate rounds to -1.
+    annual_rate = math.nextafter(-100_000_000.0, 0)
+    assert funding_to_continuous_rate(annual_rate, 100_000_000) == 100_000_000 * math.log(
+        16 / 100_000_000_000_000_000
+    )
+
+
+@pytest.mark.parametrize("value", [-10.001, -12, -20, -30, -37])
+def test_log_normal_tail_matches_independent_erfc(value: float) -> None:
+    from finmath.finance.black_scholes import _log_cdf
+
+    expected = math.log(0.5 * math.erfc(-value / math.sqrt(2)))
+    assert _log_cdf(value) == pytest.approx(expected, abs=2e-13, rel=0)
