@@ -12,6 +12,7 @@ import pytest
 from finmath.finance import (
     Instrument,
     european_call,
+    funded_call_delta,
     funded_european_call,
     funding_to_continuous_rate,
 )
@@ -279,3 +280,68 @@ def test_continuous_pricing_does_not_snap_distinct_strikes():
         (math.nextafter(1.0, math.inf), 0),
     ]:
         assert european_call(1.0, strike, 1, 0, 0).delta == expected
+
+
+@pytest.mark.parametrize("annual_rate,expected", [(1e-9, 1.0), (-1e-9, 0.0)])
+def test_small_daily_funding_is_not_lost_when_spot_equals_strike(annual_rate, expected):
+    assert funded_european_call(1, 1, 1, 1e-20, annual_rate, 100_000_000).delta == expected
+
+
+@pytest.mark.parametrize(
+    "spot,days,sigma,rate,day_count,expected",
+    [
+        (1, 1, 1e-308, 0, 252, 0.5),
+        (1, 1, 1e-309, 0, 252, 0.5),
+        (1, 1, 1e-320, 0, 252, 0.5),
+        (4, 2, 1e-309, -126, 252, 0.5),
+        (
+            float(2**1023),
+            1023,
+            0.01,
+            -0.5,
+            1,
+            0.5 * math.erfc(-0.01 * math.sqrt(1023) / (2 * math.sqrt(2))),
+        ),
+    ],
+)
+def test_delta_only_remains_finite_when_full_greeks_overflow(
+    spot, days, sigma, rate, day_count, expected
+):
+    with pytest.raises(ValueError, match="Greek"):
+        funded_european_call(spot, 1, days, sigma, rate, day_count)
+    assert funded_call_delta(spot, 1, days, sigma, rate, day_count) == pytest.approx(
+        expected, abs=1e-14
+    )
+
+
+@pytest.mark.parametrize(
+    "spot,days,sigma,rate",
+    [
+        (90, 0, 0.2, 0),
+        (100, 20, 0, 0),
+        (100, 20, 0.2, 0),
+        (80, 1, 1e-20, 0.25),
+        (120, 20, 0.3, -0.01),
+    ],
+)
+def test_delta_only_and_full_pricing_share_terms(spot, days, sigma, rate):
+    assert (
+        funded_call_delta(spot, 100, days, sigma, rate)
+        == funded_european_call(spot, 100, days, sigma, rate).delta
+    )
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        (0, 1, 1, 0.2),
+        (1, 0, 1, 0.2),
+        (1, 1, -1, 0.2),
+        (1, 1, 1, -0.2),
+        (1, 1, 1, math.inf),
+        (1, 1, 1, 0.2, -252),
+    ],
+)
+def test_delta_only_preserves_invalid_input_rejection(args):
+    with pytest.raises(ValueError):
+        funded_call_delta(*args)

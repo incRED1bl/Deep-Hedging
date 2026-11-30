@@ -47,6 +47,31 @@ def funded_european_call(
     Compare prices to the rounded discounted strike, as the Rust price-grid API does.
     Use this entry point for discrete funding; a continuous float rate loses its source.
     """
+    rate, discount = _funding_inputs(remaining_days, annual_simple_rate, days_per_year)
+    return _european_call(
+        spot, strike, remaining_days / days_per_year, volatility, rate, discount=discount
+    )
+
+
+def funded_call_delta(
+    spot: float,
+    strike: float,
+    remaining_days: int,
+    volatility: float,
+    annual_simple_rate: float = 0.0,
+    days_per_year: int = 252,
+) -> float:
+    """Finite hedge delta without evaluating an unused price, gamma or vega."""
+    rate, discount = _funding_inputs(remaining_days, annual_simple_rate, days_per_year)
+    _, gap, total_vol, forward_log = _call_inputs(
+        spot, strike, remaining_days / days_per_year, volatility, rate, discount=discount
+    )
+    return _step_delta(gap) if total_vol == 0 else _cdf(forward_log / total_vol + total_vol / 2)
+
+
+def _funding_inputs(
+    remaining_days: int, annual_simple_rate: float, days_per_year: int
+) -> tuple[float, Fraction | None]:
     if type(remaining_days) is not int or not 0 <= remaining_days < 2**32:
         raise ValueError("remaining days must be a uint32 integer")
     rate = funding_to_continuous_rate(annual_simple_rate, days_per_year)
@@ -58,9 +83,7 @@ def funded_european_call(
         if max(ratio.numerator, ratio.denominator).bit_length() * remaining_days <= 4096
         else None
     )
-    return _european_call(
-        spot, strike, remaining_days / days_per_year, volatility, rate, discount=discount
-    )
+    return rate, discount
 
 
 def european_call(
@@ -88,37 +111,15 @@ def _european_call(
     *,
     discount: Fraction | None = None,
 ) -> CallMetrics:
-    if not all(isfinite(value) for value in (spot, strike, years, volatility, rate)):
-        raise ValueError("pricing inputs must be finite")
-    if spot <= 0 or strike <= 0 or years < 0 or volatility < 0:
-        raise ValueError("positive prices, nonnegative time and volatility required")
+    discounted_strike, gap, total_vol, forward_log = _call_inputs(
+        spot, strike, years, volatility, rate, discount=discount
+    )
     if years == 0:
-        gap = spot - strike
         return CallMetrics(max(gap, 0.0), _step_delta(gap), None if gap == 0 else 0.0, 0.0)
-
-    log_discount = -rate * years
-    try:
-        discounted_strike = (
-            float(Fraction(str(strike)) * discount)
-            if discount is not None
-            else strike * exp(log_discount)
-        )
-    except OverflowError:
-        log_strike = log(strike) + log_discount
-        discounted_strike = exp(log_strike) if log_strike <= log(float_info.max) else float("inf")
-    total_vol = volatility * sqrt(years)
-    if not isfinite(total_vol):
-        raise ValueError("total volatility exceeds float range")
-    gap = spot - discounted_strike
     if total_vol == 0:
         vega = spot * sqrt(years / (2 * pi)) if gap == 0 else 0.0
         return CallMetrics(max(gap, 0.0), _step_delta(gap), None if gap == 0 else 0.0, vega)
-
-    forward_log = (
-        0.0
-        if discount is not None and gap == 0.0
-        else _forward_log_moneyness(spot, strike, log_discount, discounted_strike, gap)
-    )
+    log_discount = -rate * years
     d1 = forward_log / total_vol + total_vol / 2
     d2 = d1 - total_vol
     delta = _cdf(d1)
@@ -141,6 +142,48 @@ def _european_call(
     if not all(isfinite(value) for value in (price, gamma, vega)):
         raise ValueError("price or Greek exceeds float range")
     return CallMetrics(min(spot, max(intrinsic, price)), delta, gamma, vega)
+
+
+def _call_inputs(
+    spot: float,
+    strike: float,
+    years: float,
+    volatility: float,
+    rate: float,
+    *,
+    discount: Fraction | None = None,
+) -> tuple[float, float, float, float]:
+    """Shared validation and numerical terms for full pricing and delta-only queries."""
+    if not all(isfinite(value) for value in (spot, strike, years, volatility, rate)):
+        raise ValueError("pricing inputs must be finite")
+    if spot <= 0 or strike <= 0 or years < 0 or volatility < 0:
+        raise ValueError("positive prices, nonnegative time and volatility required")
+    if years == 0:
+        return strike, spot - strike, 0.0, 0.0
+
+    log_discount = -rate * years
+    try:
+        discounted_strike = (
+            float(Fraction(str(strike)) * discount)
+            if discount is not None
+            else strike * exp(log_discount)
+        )
+    except OverflowError:
+        log_strike = log(strike) + log_discount
+        discounted_strike = exp(log_strike) if log_strike <= log(float_info.max) else float("inf")
+    total_vol = volatility * sqrt(years)
+    if not isfinite(total_vol):
+        raise ValueError("total volatility exceeds float range")
+    gap = spot - discounted_strike
+    if total_vol == 0:
+        return discounted_strike, gap, total_vol, 0.0
+
+    forward_log = (
+        0.0
+        if discount is not None and gap == 0.0 and spot != strike
+        else _forward_log_moneyness(spot, strike, log_discount, discounted_strike, gap)
+    )
+    return discounted_strike, gap, total_vol, forward_log
 
 
 def _forward_log_moneyness(

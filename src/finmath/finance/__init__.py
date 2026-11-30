@@ -4,6 +4,7 @@ from .accounting import Fill, HedgeAccount, Instrument, ShortCall, normalized_sh
 from .black_scholes import (
     CallMetrics,
     european_call,
+    funded_call_delta,
     funded_european_call,
     funding_to_continuous_rate,
 )
@@ -15,6 +16,7 @@ __all__ = [
     "Instrument",
     "ShortCall",
     "european_call",
+    "funded_call_delta",
     "funded_european_call",
     "funding_to_continuous_rate",
     "normalized_shortfall",
