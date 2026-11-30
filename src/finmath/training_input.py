@@ -4,13 +4,12 @@ AI assistance: OpenAI ChatGPT. Verified with staged synthetic releases.
 """
 
 import argparse
-import json
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
 from typing import TypedDict
 
-from finmath.data_release import ReplayPaths, _verify_release
+from finmath.data_release import ReplayPaths, _verify_release, parse_finite_json
 
 # Protocol v1 bounds are trusted here independently of the packager's --protocol.
 _REPLAY_SEED_RANGES = {"train": (20_000, 29_999), "validation": (30_000, 30_049)}
@@ -72,7 +71,10 @@ def load_training_release(directory: Path, pin: Path) -> TrainingRelease:
         if ((seeds < lower) | (seeds > upper)).any():
             raise ValueError(f"{split}: seed outside protocol range [{lower}, {upper}]")
     train, validation = paths["train"], paths["validation"]
-    config = json.loads((directory / "simulation-config.json").read_text(encoding="utf-8"))
+    config_path = directory / "simulation-config.json"
+    config = parse_finite_json(config_path.read_bytes(), source=config_path.name)
+    if not isinstance(config, dict):
+        raise ValueError("simulation-config.json must contain a JSON object")
     _integer("schema_version", config["schema_version"], 1, 1)
     call = config["call"]
     limits = config["limits"]

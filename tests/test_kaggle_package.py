@@ -3,7 +3,6 @@ import json
 import sys
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from finmath.data_release import verify_release
@@ -124,8 +123,9 @@ def test_pin_publication_failure_allows_retry(tmp_path: Path, inputs: tuple[Path
 
 
 def save_paths(
-    path: Path, seeds, *, dtype=np.uint64, horizon: int = 2, price: float = 100, strike: float = 100
+    path: Path, seeds, *, dtype="uint64", horizon: int = 2, price: float = 100, strike: float = 100
 ) -> None:
+    np = pytest.importorskip("numpy")
     np.savez(
         path,
         episode_seed=np.asarray(seeds, dtype=dtype),
@@ -151,7 +151,7 @@ def test_exogenous_checks_seed_order_before_publishing(
         assert not output.exists()
         assert not pin.exists()
 
-    save_paths(train, [20000, 20001], dtype=np.int64)
+    save_paths(train, [20000, 20001], dtype="int64")
     with pytest.raises(ValueError, match="dtype uint64"):
         stage_release(source, output, pin_output=pin, **args)
     save_paths(train, [20000, 20001], price=float("nan"))
@@ -345,6 +345,7 @@ def test_training_preflight_accepts_fine_grid_float_rounding_from_packer(
     release = load_training_release(mount, pin)
     assert release.instrument["cash_decimal_places"] == 7
     assert release.instrument["tick_value_per_share"] == 1
+    np = pytest.importorskip("numpy")
     assert np.array_equal(release.train.spot, np.full((2, 3), fine_price, dtype=np.float64))
     assert np.array_equal(release.train.strike, np.full(2, fine_price, dtype=np.float64))
 
@@ -379,6 +380,7 @@ def test_training_preflight_accepts_adjacent_tick_on_nanotick_grid(
     release = load_training_release(mount, pin)
     assert release.instrument["cash_decimal_places"] == 9
     assert release.instrument["tick_value_per_share"] == 1
+    np = pytest.importorskip("numpy")
     assert np.array_equal(release.train.spot, np.full((2, 3), price, dtype=np.float64))
     assert np.array_equal(release.train.strike, np.full(2, price, dtype=np.float64))
 
@@ -432,3 +434,20 @@ def test_training_preflight_accepts_positive_quantized_daily_funding_factor(
     release = load_training_release(mount, pin)
     assert release.replay_config["days_per_year"] == 1
     assert release.replay_config["annual_funding_rate"] == -0.9999999994
+
+
+@pytest.mark.parametrize("filename", ["calibration.json", "simulation-config.json"])
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity", "1e9999"])
+def test_nonfinite_payload_json_preserves_existing_pin(
+    tmp_path: Path, inputs: tuple[Path, dict], filename: str, number: str
+) -> None:
+    source, args = inputs
+    pin = tmp_path / "external.json"
+    stage_release(source, tmp_path / "previous", pin_output=pin, **args)
+    previous_pin = pin.read_bytes()
+    (source / filename).write_text('{"metadata":{"rate":' + number + "}}", encoding="utf-8")
+    output = tmp_path / "invalid"
+    with pytest.raises(ValueError, match=rf"{filename}: non-finite JSON number"):
+        stage_release(source, output, pin_output=pin, **args)
+    assert pin.read_bytes() == previous_pin
+    assert not output.exists()

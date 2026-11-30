@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
+from math import isfinite
 from pathlib import Path
 from typing import TYPE_CHECKING
 from zipfile import BadZipFile
@@ -68,6 +69,21 @@ def sha256_file(path: Path) -> str:
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
+def parse_finite_json(data: str | bytes, *, source: str) -> object:
+    """Read JSON without non-finite Python floats, including exponent overflow."""
+
+    def finite_number(text: str) -> float:
+        value = float(text)
+        if not isfinite(value):
+            raise ValueError(f"non-finite JSON number {text!r}")
+        return value
+
+    try:
+        return json.loads(data, parse_float=finite_number, parse_constant=finite_number)
+    except ValueError as error:
+        raise ValueError(f"{source}: {error}") from error
+
+
 def verify_release(directory: Path, pin_path: Path) -> None:
     _verify_release(directory, pin_path)
 
@@ -117,6 +133,9 @@ def _verify_release(
         or manifest["splits"].keys() != {"train", "validation"}
     ):
         raise ValueError("manifest references must match the schema v1 file names and splits")
+
+    for name in ("calibration.json", "simulation-config.json"):
+        parse_finite_json(entries[name].read_bytes(), source=name)
 
     seeds = {}
     horizons = set()

@@ -128,21 +128,29 @@ Git, metadata, notebook или логи. В обычном CI Kaggle auth и upl
 `exogenous_pretrain` упаковщик и проверка скачанного релиза сверяют порядок
 `uint64` seeds в NPZ с каждым JSON-списком, формы и численные типы массивов,
 а также допустимость цен, страйков и волатильности. Генератор проверяет
-причинность признаков и соответствие параметрам #9.
+причинность признаков и соответствие параметрам #9. NumPy ставится через
+группу `release` для проверки NPZ и replay preflight. Для `interactive_seeded`
+достаточно стандартного окружения. Python CI подключает `release` явно,
+чтобы выполнять оба набора тестов.
+
+`FINMATH_PROTOCOL` указывает на JSON протокола с `seed_ranges_inclusive`
+для `train` и `validation`. В примере используется файл из [PR #32](https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/pull/32).
+Для совместимой копии передайте её путь через `--protocol`.
 
 ```bash
+FINMATH_PROTOCOL="research/protocol-v1.json"
 uv run --group release python -m finmath.kaggle_package \
   "$FINMATH_SYNTHETIC_PAYLOAD" "$FINMATH_RELEASE_DIR" \
   --dataset "$FINMATH_DATASET" --title "$FINMATH_TITLE" \
   --mode "$FINMATH_GENERATION_MODE" --created-at "$FINMATH_RELEASE_CREATED_AT" \
-  --commit "$FINMATH_GENERATOR_COMMIT" --protocol research/protocol-v1.json \
+  --commit "$FINMATH_GENERATOR_COMMIT" --protocol "$FINMATH_PROTOCOL" \
   --pin-output "$FINMATH_LOCAL_PIN"
 ```
 
 Храните `FINMATH_LOCAL_PIN` вне каталогов загрузки и исходных payload.
 Укажите отдельный путь от `uv.lock` и файла протокола. Команда заменяет
-pin только после успешной сборки. После публикации добавьте в pin фактические `dataset_version` и `local_path` по
-шаблону `kaggle/templates/artifact-pin.json.example`. Перед загрузкой сверьте
+pin только после успешной сборки. После публикации добавьте в pin
+фактические `dataset_version` и `local_path` по шаблону `kaggle/templates/artifact-pin.json.example`. Перед загрузкой сверьте
 численные входы и применимость лицензии ко всем payload-файлам.
 
 ```bash

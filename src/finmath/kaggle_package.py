@@ -9,7 +9,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from finmath.data_release import PAYLOADS, read_seeds, sha256_file, verify_release
+from finmath.data_release import (
+    PAYLOADS,
+    parse_finite_json,
+    read_seeds,
+    sha256_file,
+    verify_release,
+)
 
 DATASET_ID = re.compile(r"[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9-]*")
 
@@ -90,7 +96,7 @@ def stage_release(
             if not text.strip() or "REPLACE_WITH" in text:
                 raise ValueError(f"{name}: empty content or template placeholder")
             if name.endswith(".json") and (
-                not isinstance(data := json.loads(text), dict) or not data
+                not isinstance(data := parse_finite_json(text, source=name), dict) or not data
             ):
                 raise ValueError(f"{name}: expected a populated JSON object")
         manifest_path = staging / "manifest.json"
