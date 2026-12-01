@@ -296,6 +296,7 @@ def test_small_daily_funding_is_not_lost_when_spot_equals_strike(annual_rate, ex
         (1, 1, 1e-309, 0, 252, 0.5),
         (1, 1, 1e-320, 0, 252, 0.5),
         (4, 2, 1e-309, -126, 252, 0.5),
+        (float(2**1023), 1023, 0, -0.5, 1, 0.5),
         (
             float(2**1023),
             1023,
@@ -314,6 +315,27 @@ def test_delta_only_remains_finite_when_full_greeks_overflow(
     assert funded_call_delta(spot, 1, days, sigma, rate, day_count) == pytest.approx(
         expected, abs=1e-14
     )
+
+
+def test_continuous_zero_volatility_rejects_nonfinite_right_vega():
+    with pytest.raises(ValueError, match="Greek"):
+        european_call(1e308, 1e308, 100, 0)
+    # Expiry has zero vega, and off-boundary deterministic calls have zero right vega.
+    expiry = european_call(1e308, 1e308, 0, 0)
+    off_boundary = european_call(1e308, 1, 100, 0)
+    assert expiry.delta == 0.5 and expiry.vega == 0
+    assert off_boundary.delta == 1 and off_boundary.vega == 0
+
+
+def test_funded_absolute_prices_and_rounded_moneyness_have_distinct_boundaries():
+    spot, strike, days = 90.522271907, 100.04159, 504
+    discount = Fraction(5040, 5041) ** days
+    assert float(Fraction(str(strike)) * discount) == spot
+    # Dividing first rounds to a different grid, just as Rust CallPricing::terms does.
+    assert spot / strike == 0.9048463934549621 < float(discount)
+    assert funded_european_call(spot, strike, days, 0, 0.05).delta == 0.5
+    assert funded_call_delta(spot, strike, days, 0, 0.05) == 0.5
+    assert funded_call_delta(spot / strike, 1, days, 0, 0.05) == 0
 
 
 @pytest.mark.parametrize(

@@ -47,7 +47,9 @@ def funded_european_call(
 ) -> CallMetrics:
     """Call under ledger funding, retaining the integer horizon and daily ratio.
 
-    Compare prices to the rounded discounted strike, as the Rust price-grid API does.
+    Compare spot to K * discount rounded once to binary64 in absolute price units.
+    Rust first rounds S_ticks / K_ticks to moneyness; boundary deltas can differ.
+    Full pricing rejects nonfinite Greeks, including right-hand vega at sigma=0.
     Use this entry point for discrete funding; a continuous float rate loses its source.
     """
     rate, discount = _funding_inputs(remaining_days, annual_simple_rate, days_per_year)
@@ -152,6 +154,8 @@ def _european_call(
         return CallMetrics(max(gap, 0.0), _step_delta(gap), None if gap == 0 else 0.0, 0.0)
     if total_vol == 0:
         vega = spot * sqrt(years / (2 * pi)) if gap == 0 else 0.0
+        if not isfinite(vega):
+            raise ValueError("price or Greek exceeds float range")
         return CallMetrics(max(gap, 0.0), _step_delta(gap), None if gap == 0 else 0.0, vega)
     log_discount = -rate * years
     d1 = forward_log / total_vol + total_vol / 2
