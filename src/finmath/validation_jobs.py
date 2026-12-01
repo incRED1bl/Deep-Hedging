@@ -79,6 +79,24 @@ class CandidateRegistry:
                     return job
         raise ValueError(f"checkpoint lacks verified training artifacts: {key}")
 
+    def check_output_path(self, output: Path) -> None:
+        """Protect the pinned release and Kaggle workflow paths from derived writes."""
+        managed = {self.local_release_path}
+        for job in self.jobs:
+            managed.update(
+                (
+                    job.results_path,
+                    job.freeze_path,
+                    job.receipt_path,
+                    kaggle_kernel._pending(job.receipt_path),
+                    job.config_path.parent / FAILURE_NAME,
+                    job.config_path.parent / PATHS["stage"],
+                )
+            )
+        resolved = output.resolve()
+        if any(resolved.is_relative_to(source.resolve()) for source in managed):
+            raise ValueError("write derived files outside the dataset and Kaggle workflow paths")
+
 
 def _job_id(width: int, rate: float) -> str:
     return f"w{width}-lr-{str(rate).removeprefix('0.')}"
@@ -204,6 +222,11 @@ def create_plan(template_path: Path, output_dir: Path) -> dict:
     base = read_job(template_path)
     if _regular_bytes(template_path) != template_bytes:
         raise ValueError("the job template changed while generating the plan")
+    max_base_title = 50 - max(len(_job_id(*key)) + 1 for key in JOB_GRID)
+    if len(base.title) > max_base_title:
+        raise ValueError(
+            f"shorten the base Kaggle title and slug to at most {max_base_title} characters"
+        )
     shared_dataset = template["dataset"] | {"local_path": str(base.local_path.resolve())}
     kaggle_kernel._new(output_dir)
     if base.local_path.resolve().is_relative_to(output_dir.resolve()):
@@ -442,20 +465,7 @@ def _registry_snapshot(plan_path: Path, path: Path) -> tuple[dict, CandidateRegi
 def collect_results(plan_path: Path, output: Path) -> dict:
     """Verify original sources and write the registry once, including unreported rows."""
     snapshot, registry = _registry_snapshot(plan_path, output)
-    resolved = output.resolve()
-    managed = {registry.local_release_path}
-    for job in registry.jobs:
-        managed.update(
-            (
-                job.results_path,
-                job.freeze_path,
-                job.receipt_path,
-                job.config_path.parent / FAILURE_NAME,
-                job.config_path.parent / PATHS["stage"],
-            )
-        )
-    if any(resolved.is_relative_to(source.resolve()) for source in managed):
-        raise ValueError("write the registry outside the dataset and Kaggle workflow paths")
+    registry.check_output_path(output)
     kaggle_kernel._new(output)
     kaggle_kernel._write_once(output, snapshot)
     return {

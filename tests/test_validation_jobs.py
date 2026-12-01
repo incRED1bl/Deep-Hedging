@@ -129,14 +129,16 @@ def test_plan_cli_generates_four_offline_configs(tmp_path, capsys, monkeypatch):
     assert plan["shared"]["training"]["seed"] == 40_000
 
 
-def test_collect_refuses_output_at_reserved_workflow_path(tmp_path):
+@pytest.mark.parametrize("suffix", ["", ".pending"])
+def test_collect_refuses_output_at_reserved_workflow_path(tmp_path, suffix):
     output = tmp_path / "jobs"
     validation_jobs.create_plan(_make_template(tmp_path, None, None), output)
     plan = output / "plan.json"
     job = _job_configs(plan)[0]
+    reserved = job.receipt.with_name(job.receipt.name + suffix)
     with pytest.raises(ValueError, match="outside the dataset and Kaggle workflow paths"):
-        validation_jobs.collect_results(plan, job.receipt)
-    assert not job.receipt.exists()
+        validation_jobs.collect_results(plan, reserved)
+    assert not reserved.exists()
 
 
 def test_collect_cli_verifies_exact_version_and_pnl_for_all_80_candidates(tmp_path, capsys):
