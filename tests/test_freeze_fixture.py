@@ -13,7 +13,7 @@ from zipfile import ZipFile
 import pytest
 
 from finmath.freeze_fixture import load_fixture, load_frozen
-from finmath.market_handoff import _bytes, _make_plan, _plan_provenance
+from finmath.market_handoff import _bytes, _make_plan, _plan_provenance, _verify_run
 
 
 def _write_json(path, data):
@@ -509,6 +509,18 @@ def _mock_interactive_transfer(directory, manifest, release_files):
             "effective_config_json": _bytes(effective).decode(),
             "observations": [sample],
             "journal_sha256": hashlib.sha256(identifier.encode()).hexdigest(),
+            "contract_outcomes": [
+                {
+                    "id": index,
+                    "issued_at": 500 if index < 9 else 2480,
+                    "expires_at": 520 if index < 9 else 2500,
+                    "size_shares": 1,
+                    "issue_close_ticks": 10_000,
+                    "settled": True,
+                    "net_pnl_cash_units": (1 if index < 5 else -1) * 1_000_000_000,
+                }
+                for index in range(10)
+            ],
             "ledger_totals": {
                 "hedger_requested_lots": demand,
                 "hedger_unfilled_lots": demand - filled,
@@ -543,9 +555,9 @@ def _mock_interactive_transfer(directory, manifest, release_files):
             "lifetime_net_pnl": 5.5,
             "complete_contracts_count": 10,
             "incomplete_contracts_excluded": 2,
-            "hedging_error_mean": 0.05,
+            "hedging_error_mean": 0.0,
             "hedging_error_rmse": 0.1,
-            "hedging_error_tail_loss": 0.12,
+            "hedging_error_tail_loss": 0.1,
             "max_drawdown": 0.25,
             "no_trade_day_share": (2000 - filled) / 2000,
             "unfilled_hedge_demand_share": (demand - filled) / demand,
@@ -878,6 +890,18 @@ def test_research_requires_the_pinned_calibration(research_bundle):
             lambda e: e["runs"][0]["metrics"].update(equity_observed_days=0),
             "incomplete or inconsistent",
         ),
+        (
+            lambda e: e["runs"][0]["metrics"].update(hedging_error_rmse=100.0),
+            "hedging error metrics differ",
+        ),
+        (
+            lambda e: e["runs"][0]["metrics"].update(hedging_error_mean=0.1),
+            "hedging error metrics differ",
+        ),
+        (
+            lambda e: e["runs"][0]["metrics"].update(hedging_error_tail_loss=0.0),
+            "hedging error metrics differ",
+        ),
         (lambda e: e["runs"][0]["applied"].update(band_half_width=0.05), "applied inputs"),
         (lambda e: e["artifact_sha256"].update({"actions.json": "0" * 64}), "artifact SHA256"),
         (
@@ -912,6 +936,16 @@ def test_market_transfer_checks_each_action_matches_the_cell_fee(research_bundle
         _load_research(research_bundle)
 
 
+def _replace_sample_with_five_lot_fill(row):
+    record = row["observations"][0]
+    record.update(requested_lots=5, submitted_lots=5, closing_lots=35)
+    fill = record["fills"][0]
+    fill["lots"] = 5
+    fill["notional"]["units"] *= 5
+    fill["fee_per_side"]["units"] *= 5
+    record["stock_cash_delta_units"] *= 5
+
+
 @pytest.mark.parametrize(
     ("modify", "reason"),
     [
@@ -932,6 +966,27 @@ def test_market_transfer_checks_each_action_matches_the_cell_fee(research_bundle
             lambda row: row["ledger_totals"].update(hedger_equity_terminal_cash_units=1),
             "incomplete or inconsistent",
         ),
+        (_replace_sample_with_five_lot_fill, "sampled hedger_requested_lots exceeds"),
+        (
+            lambda row: row["observations"].append(row["observations"][0]),
+            "duplicate original observation",
+        ),
+        (
+            lambda row: row["contract_outcomes"][1].update(id=0),
+            "inconsistent completed contract accounting",
+        ),
+        (
+            lambda row: row["contract_outcomes"][0].update(issued_at=499, expires_at=519),
+            "inconsistent completed contract accounting",
+        ),
+        (
+            lambda row: row["contract_outcomes"][-1].update(issued_at=2481, expires_at=2501),
+            "inconsistent completed contract accounting",
+        ),
+        (
+            lambda row: row["contract_outcomes"][0].update(settled=False),
+            "inconsistent completed contract accounting",
+        ),
     ],
 )
 def test_market_transfer_verifies_original_runner_records(research_bundle, modify, reason):
@@ -949,6 +1004,174 @@ def test_market_transfer_verifies_original_runner_records(research_bundle, modif
     manifest["files"][evidence_path.name] = _write_json(evidence_path, evidence)
     with pytest.raises(ValueError, match=reason):
         _load_research(research_bundle)
+
+
+@pytest.fixture
+def booked_market_cell(research_bundle):
+    directory, _, _ = research_bundle
+    source = json.loads((directory / "market-source.json").read_bytes())
+    report = json.loads((directory / "interactive-validation.json").read_bytes())
+    plan = json.loads((directory / "market-plan.json").read_bytes())
+    config = json.loads((directory / "market-config.json").read_bytes())
+    cell = next(cell for cell in plan["cells"] if cell["policy"] == "bs" and cell["cost_bps"] == 5)
+    identifier = cell["scenario_id"]
+    source_row = next(row for row in source["runs"] if row["scenario_id"] == identifier)
+    report_row = next(row for row in report["runs"] if row["scenario_id"] == identifier)
+    return report_row, source_row, cell, config
+
+
+def _verify_booked_cell(booked_market_cell):
+    report, source, _, _ = booked_market_cell
+    report["source_record_sha256"] = hashlib.sha256(_bytes(source)).hexdigest()
+    return _verify_run(*booked_market_cell)
+
+
+@pytest.mark.parametrize(
+    ("field", "divisor"),
+    [
+        ("total_commission_paid", 1),
+        ("net_pnl_observed", 1),
+        ("net_pnl_per_hedger", 40),
+    ],
+)
+def test_market_money_uses_exact_ledger_cash_units(booked_market_cell, field, divisor):
+    report, source, _, _ = booked_market_cell
+    anchor = 2**53 + 7
+    million_cash_units = 1_000_000 * 100_000_000
+    source["ledger_totals"].update(
+        hedger_equity_burn_in_cash_units=anchor,
+        hedger_equity_terminal_cash_units=anchor + million_cash_units,
+        hedger_commission_cash_units=million_cash_units,
+    )
+    report["metrics"].update(
+        total_commission_paid=1_000_000,
+        net_pnl_observed=1_000_000,
+        net_pnl_per_hedger=25_000,
+    )
+    _verify_booked_cell(booked_market_cell)
+    expected = report["metrics"][field]
+    report["metrics"][field] = math.nextafter(expected, math.inf)
+    _verify_booked_cell(booked_market_cell)
+
+    for changed_units in (1, 50_000):
+        report["metrics"][field] = (million_cash_units + changed_units) / (100_000_000 * divisor)
+        with pytest.raises(ValueError, match="inconsistent research market metrics"):
+            _verify_booked_cell(booked_market_cell)
+
+
+def test_market_money_accepts_the_binary64_representation_of_large_ledger_totals(
+    booked_market_cell,
+):
+    report, source, _, _ = booked_market_cell
+    units = 2**61 + 17
+    cash_value = units / 100_000_000
+    assert (
+        cash_value.as_integer_ratio()[0] * 100_000_000 != units * cash_value.as_integer_ratio()[1]
+    )
+    source["ledger_totals"].update(
+        hedger_equity_terminal_cash_units=units, hedger_commission_cash_units=units
+    )
+    report["metrics"].update(
+        total_commission_paid=cash_value,
+        net_pnl_observed=cash_value,
+        net_pnl_per_hedger=cash_value / 40,
+    )
+    _verify_booked_cell(booked_market_cell)
+
+
+def test_market_contract_errors_accept_rounding_from_quote_currency(booked_market_cell):
+    report, source, _, _ = booked_market_cell
+    for contract in source["contract_outcomes"]:
+        contract.update(issue_close_ticks=30, net_pnl_cash_units=-10_000_000)
+    shortfall = 0.1 / 0.3
+    assert shortfall != 10_000_000 / 30_000_000
+    report["metrics"].update(
+        hedging_error_mean=shortfall,
+        hedging_error_rmse=shortfall,
+        hedging_error_tail_loss=shortfall,
+    )
+    _verify_booked_cell(booked_market_cell)
+
+
+def test_sampled_fills_cannot_exceed_the_booked_total_with_same_requested_lots(booked_market_cell):
+    report, source, _, _ = booked_market_cell
+    _replace_sample_with_five_lot_fill(source)
+    source["ledger_totals"].update(
+        hedger_requested_lots=5,
+        hedger_unfilled_lots=4,
+        partial_fill_orders=1,
+        full_fill_orders=0,
+    )
+    report["metrics"]["unfilled_hedge_demand_share"] = 0.8
+    with pytest.raises(ValueError, match="sampled hedger_filled_lots exceeds"):
+        _verify_booked_cell(booked_market_cell)
+
+
+def test_sampled_unfilled_lots_cannot_exceed_the_booked_total(booked_market_cell):
+    report, source, _, _ = booked_market_cell
+    record = source["observations"][0]
+    record.update(requested_lots=3, submitted_lots=3)
+    source["ledger_totals"].update(
+        hedger_requested_lots=3,
+        hedger_unfilled_lots=1,
+        partial_fill_orders=1,
+        full_fill_orders=0,
+    )
+    report["metrics"].update(
+        unfilled_hedge_demand_share=1 / 3, hedger_executed_shares_per_day=0.02 / 2000
+    )
+    with pytest.raises(ValueError, match="sampled hedger_unfilled_lots exceeds"):
+        _verify_booked_cell(booked_market_cell)
+
+
+def test_bilateral_samples_preserve_distinct_fills_and_hedger_sides(booked_market_cell):
+    report, source, _, _ = booked_market_cell
+    buyer = source["observations"][0]
+    fill = buyer["fills"][0]
+    fill["seller"] = 161
+    fee = fill["fee_per_side"]["units"]
+    notional = fill["notional"]["units"]
+    buyer.update(
+        requested_lots=2,
+        submitted_lots=2,
+        closing_lots=32,
+        stock_cash_delta_units=-2 * (notional + fee),
+        fills=[fill, fill.copy()],
+    )
+    seller = {
+        **buyer,
+        "hedger_id": 161,
+        "requested_lots": -2,
+        "submitted_lots": -2,
+        "closing_lots": 28,
+        "stock_cash_delta_units": 2 * (notional - fee),
+    }
+    source["observations"].append(seller)
+    source["ledger_totals"].update(
+        hedger_requested_lots=4,
+        hedger_commission_cash_units=4 * fee,
+        full_fill_orders=2,
+        positive_cost_fills=2,
+    )
+    report["metrics"].update(
+        total_commission_paid=4 * fee / 100_000_000,
+        hedger_executed_shares_per_day=0.04 / 2000,
+    )
+    assert set(_verify_booked_cell(booked_market_cell)) == {(500, 160), (500, 161)}
+
+    source["ledger_totals"]["full_fill_orders"] = 1
+    with pytest.raises(ValueError, match="sampled full_fill_orders exceeds"):
+        _verify_booked_cell(booked_market_cell)
+    source["ledger_totals"]["full_fill_orders"] = 2
+
+    source["ledger_totals"]["positive_cost_fills"] = 1
+    with pytest.raises(ValueError, match="sampled positive_cost_fills exceeds"):
+        _verify_booked_cell(booked_market_cell)
+    source["ledger_totals"]["positive_cost_fills"] = 2
+
+    seller.update(fills=[fill], closing_lots=29, stock_cash_delta_units=notional - fee)
+    with pytest.raises(ValueError, match="inconsistent bilateral fill samples"):
+        _verify_booked_cell(booked_market_cell)
 
 
 def test_research_rejects_relabelled_fixture_without_original_runner_source(research_bundle):

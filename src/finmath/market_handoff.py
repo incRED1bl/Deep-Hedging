@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import math
+from collections import Counter, defaultdict
 from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -26,7 +27,8 @@ from finmath.freeze_fixture import (
     SHA256,
     VALIDATION_SEEDS,
 )
-from finmath.metrics import RunMetricsRow
+from finmath.metrics import ContractOutcome, RunMetricsRow, aggregate_contract_errors
+from finmath.png import is_readable_png
 from finmath.training.replay import _directional_target_lots, _shares, features
 from finmath.training_artifacts import prepare_freeze
 
@@ -441,7 +443,9 @@ def finalize_freeze(
     return {"output": str(output), "manifest_sha256": manifest_sha256}
 
 
-def _verify_execution(record: dict, config: dict, cell: dict, opening_metadata: dict) -> str | None:
+def _verify_execution(
+    record: dict, config: dict, cell: dict, opening_metadata: dict
+) -> tuple[int, str | None]:
     scenario_id = cell["scenario_id"]
     label = f"{scenario_id}: invalid term or reconciliation in booked execution sample"
     burn_in = config["burn_in_days"]
@@ -502,9 +506,12 @@ def _verify_execution(record: dict, config: dict, cell: dict, opening_metadata: 
             raise ValueError(label)
         notional = instrument.stock_value(fill["price_ticks"], lots)
         fee = instrument.fee(notional, cell["requested"]["one_way_commission"])
-        if fill["notional"] != {"currency": currency, "units": notional} or fill[
-            "fee_per_side"
-        ] != {"currency": currency, "units": fee}:
+        if any(
+            not isinstance(fill.get(field), dict)
+            or type(fill[field].get("units")) is not int
+            or fill[field] != {"currency": currency, "units": units}
+            for field, units in (("notional", notional), ("fee_per_side", fee))
+        ):
             raise ValueError(
                 f"{scenario_id}: booked notional or commission differs from the ledger"
             )
@@ -518,10 +525,10 @@ def _verify_execution(record: dict, config: dict, cell: dict, opening_metadata: 
     ):
         raise ValueError(label)
     if not submitted:
-        return None
+        return filled, None
     if not filled:
-        return "unfilled_orders"
-    return "full_fill_orders" if filled == submitted else "partial_fill_orders"
+        return filled, "unfilled_orders"
+    return filled, "full_fill_orders" if filled == submitted else "partial_fill_orders"
 
 
 def _execution_orders(action: dict, execution: dict, config: dict) -> None:
@@ -635,7 +642,7 @@ def _opening(source: dict, cell: dict, config: dict) -> dict:
     return metadata
 
 
-def _source_observations(source: dict, cell: dict, config: dict) -> tuple[dict, set[str]]:
+def _source_observations(source: dict, cell: dict, config: dict) -> tuple[dict, Counter[str]]:
     metadata = _opening(source, cell, config)
     config_hash = _sha(source["effective_config_json"].encode("utf-8"))
     if config_hash != cell["effective_config_sha256"]:
@@ -643,17 +650,125 @@ def _source_observations(source: dict, cell: dict, config: dict) -> tuple[dict, 
             f"{cell['scenario_id']}: original effective config SHA256 differs from the plan"
         )
     observations = {}
-    cases = set()
+    sampled = Counter()
+    # A posting may be present in both hedgers' samples. Keep multiplicity for
+    # identical postings in a single auction, including split orders at the same price.
+    bilateral = defaultdict(Counter)
     for record in source["observations"]:
-        if case := _verify_execution(record, config, cell, metadata):
-            cases.add(case)
+        filled, case = _verify_execution(record, config, cell, metadata)
         key = (record["observation_step"], record["hedger_id"])
         if key in observations:
             raise ValueError(f"{cell['scenario_id']}: duplicate original observation {key}")
         observations[key] = record
+        if case is not None:
+            sampled[case] += 1
+        absolute_filled = abs(filled)
+        sampled["hedger_requested_lots"] += abs(record["submitted_lots"])
+        sampled["hedger_unfilled_lots"] += abs(record["submitted_lots"]) - absolute_filled
+        sampled["hedger_filled_lots"] += absolute_filled
+        for fill in record["fills"]:
+            fingerprint = (
+                record["observation_step"],
+                fill["buyer"],
+                fill["seller"],
+                fill["lots"],
+                fill["price_ticks"],
+                fill["fee_per_side"]["units"],
+            )
+            bilateral[fingerprint][record["hedger_id"]] += 1
     if not observations:
         raise ValueError(f"{cell['scenario_id']}: missing original market observations")
-    return observations, cases
+
+    first_hedger = sum(PROTOCOL_POPULATION.values()) - PROTOCOL_POPULATION["hedgers"]
+    for (step, buyer, seller, lots, _, fee), copies in bilateral.items():
+        if (
+            (step, buyer) in observations
+            and (step, seller) in observations
+            and copies[buyer] != copies[seller]
+        ):
+            raise ValueError(f"{cell['scenario_id']}: inconsistent bilateral fill samples")
+        count = max(copies.values())
+        if cell["cost_bps"]:
+            sampled["positive_cost_fills"] += count
+            outcome = "nonzero_booked_fee_fills" if fee else "zero_booked_fee_fills"
+            sampled[outcome] += count
+        for hedger in (buyer, seller):
+            if hedger >= first_hedger:
+                sampled["hedger_commission_cash_units"] += fee * count
+                if hedger not in copies:
+                    # An unsampled hedger counterpart necessarily submitted these filled lots.
+                    sampled["hedger_requested_lots"] += lots * count
+                    sampled["hedger_filled_lots"] += lots * count
+    return observations, sampled
+
+
+def _verify_contract_errors(source: dict, row: RunMetricsRow, config: dict) -> None:
+    scenario_id = source["scenario_id"]
+    message = f"{scenario_id}: missing or inconsistent completed contract accounting"
+    records = source.get("contract_outcomes")
+    if not isinstance(records, list) or len(records) != row.complete_contracts_count:
+        raise ValueError(message)
+    contract_ids = set()
+    outcomes = []
+    fields = (
+        "id",
+        "issued_at",
+        "expires_at",
+        "size_shares",
+        "issue_close_ticks",
+        "net_pnl_cash_units",
+    )
+    call = config["call"]
+    tick_value = config["instrument"]["tick_value_per_share"]
+    for record in records:
+        if not isinstance(record, dict) or any(type(record.get(key)) is not int for key in fields):
+            raise ValueError(message)
+        identifier, issue, expiry, size, close, pnl = (record[key] for key in fields)
+        if (
+            identifier < 0
+            or identifier in contract_ids
+            or issue < config["burn_in_days"]
+            or expiry != issue + call["maturity_days"]
+            or expiry > config["burn_in_days"] + config["observed_days"]
+            or size != call["size_shares"]
+            or close <= 0
+            or record.get("settled") is not True
+        ):
+            raise ValueError(message)
+        contract_ids.add(identifier)
+        # Net P&L and issuance spot use the same exact cash units, so scale cancels.
+        outcomes.append(ContractOutcome(issue, expiry, size, close * tick_value, pnl))
+    expected = aggregate_contract_errors(
+        outcomes,
+        burn_in_days=config["burn_in_days"],
+        observed_days=config["observed_days"],
+    )
+    pairs = (
+        (row.hedging_error_mean, expected.hedging_error_mean),
+        (row.hedging_error_rmse, expected.hedging_error_rmse),
+        (row.hedging_error_tail_loss, expected.hedging_error_tail_loss),
+    )
+    rmse = expected.hedging_error_rmse
+    # The RMS scale also bounds quote-currency rounding when errors cancel in the mean.
+    if rmse is None or any(
+        observed is None
+        or reference is None
+        or not math.isclose(
+            observed, reference, rel_tol=0, abs_tol=8 * math.ulp(max(abs(reference), rmse))
+        )
+        for observed, reference in pairs
+    ):
+        raise ValueError(
+            f"{scenario_id}: hedging error metrics differ from completed contract accounting"
+        )
+
+
+def _cash_matches(value: float, units: int, scale: int) -> bool:
+    # At high magnitudes the nearest binary64 value may be more than half a unit away.
+    if value == units / scale:
+        return True
+    numerator, denominator = value.as_integer_ratio()
+    return 2 * abs(numerator * scale - units * denominator) < denominator
 
 
 def _verify_run(run: dict, source: dict, cell: dict, config: dict) -> dict:
@@ -723,16 +838,17 @@ def _verify_run(run: dict, source: dict, cell: dict, config: dict) -> dict:
         row.unfilled_hedge_demand_share is None
         if requested == 0
         else row.unfilled_hedge_demand_share is not None
-        and math.isclose(row.unfilled_hedge_demand_share, unfilled / requested, abs_tol=1e-12)
+        and math.isclose(
+            row.unfilled_hedge_demand_share, unfilled / requested, rel_tol=0, abs_tol=1e-12
+        )
     )
     cash_scale = 10 ** config["instrument"]["cash_decimal_places"]
+    net_pnl_units = equity_end - equity_anchor
     zero_fee_share = zero_fees / positive_fills if positive_fills else None
     if (
         row.fixture_only
-        or not math.isclose(row.total_commission_paid, commission_units / cash_scale, abs_tol=1e-10)
-        or not math.isclose(
-            row.net_pnl_observed, (equity_end - equity_anchor) / cash_scale, abs_tol=1e-10
-        )
+        or not _cash_matches(row.total_commission_paid, commission_units, cash_scale)
+        or not _cash_matches(row.net_pnl_observed, net_pnl_units, cash_scale)
         or row.zero_booked_fee_share != zero_fee_share
         or (row.seed, row.policy, row.cost_bps)
         != (int(cell["seed"]), cell["policy"], cell["cost_bps"])
@@ -752,31 +868,35 @@ def _verify_run(run: dict, source: dict, cell: dict, config: dict) -> dict:
             )
         )
         or row.equity_observed_days != config["observed_days"]
-        or not math.isclose(
-            row.net_pnl_per_hedger * row.hedger_count, row.net_pnl_observed, abs_tol=1e-8
-        )
+        or not _cash_matches(row.net_pnl_per_hedger, net_pnl_units, cash_scale * row.hedger_count)
         or (row.cost_bps == 0 and row.total_commission_paid != 0)
         or not 0 <= row.no_trade_day_share <= 1
         or not demand_share_matches
         or not math.isclose(
-            row.hedger_executed_shares_per_day, observed_shares / row.observed_days, abs_tol=1e-12
+            row.hedger_executed_shares_per_day,
+            observed_shares / row.observed_days,
+            rel_tol=0,
+            abs_tol=1e-12,
         )
         or not 0 <= row.negative_equity_days <= row.observed_days
-        or (
-            row.complete_contracts_count
-            and any(
-                value is None
-                for value in (
-                    row.hedging_error_mean,
-                    row.hedging_error_rmse,
-                    row.hedging_error_tail_loss,
-                )
-            )
-        )
     ):
         raise ValueError(f"{scenario_id}: incomplete or inconsistent research market metrics")
-    observations, cases = _source_observations(source, cell, config)
-    if cases != {label for label, count in case_counts.items() if count}:
+    _verify_contract_errors(source, row, config)
+    observations, sampled = _source_observations(source, cell, config)
+    bounds = {
+        "hedger_requested_lots": requested,
+        "hedger_filled_lots": requested - unfilled,
+        "hedger_unfilled_lots": unfilled,
+        "hedger_commission_cash_units": commission_units,
+        "positive_cost_fills": positive_fills,
+        "zero_booked_fee_fills": zero_fees,
+        "nonzero_booked_fee_fills": positive_fills - zero_fees,
+        **case_counts,
+    }
+    for field, bound in bounds.items():
+        if sampled[field] > bound:
+            raise ValueError(f"{scenario_id}: sampled {field} exceeds the booked ledger total")
+    if any(count and not sampled[label] for label, count in case_counts.items()):
         raise ValueError(f"{scenario_id}: observed samples do not cover the recorded fill outcomes")
     limit_hits = sum(record["limit_hit"] for record in observations.values())
     if limit_hits > row.limit_hit_count:
@@ -786,7 +906,7 @@ def _verify_run(run: dict, source: dict, cell: dict, config: dict) -> dict:
 
 def _valid_figure(name: str, data: bytes) -> bool:
     if name.endswith(".png"):
-        return data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
+        return is_readable_png(data)
     try:
         root = ElementTree.fromstring(data)
     except ElementTree.ParseError:
