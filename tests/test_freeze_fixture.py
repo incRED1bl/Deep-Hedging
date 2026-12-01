@@ -508,13 +508,14 @@ def _mock_interactive_transfer(directory, manifest, release_files):
             },
             "effective_config_json": _bytes(effective).decode(),
             "observations": [sample],
-            "journal_sha256": "d" * 64,
+            "journal_sha256": hashlib.sha256(identifier.encode()).hexdigest(),
             "ledger_totals": {
                 "hedger_requested_lots": demand,
                 "hedger_unfilled_lots": demand - filled,
                 "hedger_commission_cash_units": booked_fee,
                 "hedger_equity_burn_in_cash_units": 0,
                 "hedger_equity_terminal_cash_units": 500_000_000,
+                "complete_contracts_count": 10,
                 "positive_cost_fills": int(fee > 0) * filled,
                 "zero_booked_fee_fills": 0,
                 "full_fill_orders": int(filled == demand),
@@ -560,7 +561,7 @@ def _mock_interactive_transfer(directory, manifest, release_files):
                 "scenario_id": identifier,
                 "status": "completed",
                 "effective_config_sha256": cell["effective_config_sha256"],
-                "journal_sha256": "d" * 64,
+                "journal_sha256": source_row["journal_sha256"],
                 "applied": cell["requested"],
                 "metrics": metrics,
                 "source_record_sha256": hashlib.sha256(_bytes(source_row)).hexdigest(),
@@ -881,7 +882,7 @@ def test_research_requires_the_pinned_calibration(research_bundle):
         (lambda e: e["artifact_sha256"].update({"actions.json": "0" * 64}), "artifact SHA256"),
         (
             lambda e: next(iter(e["figure_windows"].values())).update(last_step=2501),
-            "invalid validation window",
+            "invalid validation figure window",
         ),
     ],
 )
@@ -924,6 +925,10 @@ def test_market_transfer_checks_each_action_matches_the_cell_fee(research_bundle
             "booked notional or commission",
         ),
         (
+            lambda row: row["ledger_totals"].update(complete_contracts_count=0),
+            "missing or inconsistent completed contract accounting",
+        ),
+        (
             lambda row: row["ledger_totals"].update(hedger_equity_terminal_cash_units=1),
             "incomplete or inconsistent",
         ),
@@ -964,5 +969,5 @@ def test_research_rejects_text_with_a_figure_extension(research_bundle):
     evidence = json.loads(evidence_path.read_bytes())
     evidence["artifact_sha256"][figure.name] = manifest["files"][figure.name]
     manifest["files"][evidence_path.name] = _write_json(evidence_path, evidence)
-    with pytest.raises(ValueError, match="figure is empty or has an invalid validation window"):
+    with pytest.raises(ValueError, match="file contents do not match"):
         _load_research(research_bundle)

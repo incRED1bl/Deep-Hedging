@@ -27,7 +27,7 @@ from finmath.freeze_fixture import (
     VALIDATION_SEEDS,
 )
 from finmath.metrics import RunMetricsRow
-from finmath.training.replay import _directional_target_lots, features
+from finmath.training.replay import _directional_target_lots, _shares, features
 from finmath.training_artifacts import prepare_freeze
 
 PLAN_NAME = "market-plan.json"
@@ -321,6 +321,7 @@ def _read_handoff(handoff: Path, pin: str) -> tuple[dict, dict[str, bytes]]:
         or manifest["split"] != "validation"
         or manifest["final_test_included"] is not False
         or manifest["files"].keys() != {PLAN_NAME, CONFIG_NAME}
+        or not all(_matches(SHA256, digest) for digest in manifest["files"].values())
         or not _matches(SHA256, manifest["candidate_preparation_sha256"])
     ):
         raise ValueError("invalid validation handoff manifest")
@@ -346,6 +347,7 @@ def _read_handoff(handoff: Path, pin: str) -> tuple[dict, dict[str, bytes]]:
         or preparation["purpose"] != "validation_selected_candidate"
         or preparation["final_test_included"] is not False
         or preparation["files"].keys() != expected
+        or not all(_matches(SHA256, digest) for digest in preparation["files"].values())
     ):
         raise ValueError("invalid prepared training candidate")
     for name, digest in preparation["files"].items():
@@ -362,13 +364,16 @@ def _evidence_files(directory: Path, pin: str | None, *, missing_source: bool) -
     missing = {name for name in required if not (directory / name).is_file()}
     if missing_source:
         missing.add(f"{SOURCE_NAME} from the research runner")
-    if EVIDENCE_NAME in missing or ACTIONS_NAME in missing:
-        detail = ", ".join(sorted(missing))
-        if EVIDENCE_NAME in missing:
-            detail += ", and the declared positions and trades figures"
-        raise ValueError(f"missing interactive validation artifacts: {detail}")
+    if EVIDENCE_NAME in missing:
+        missing.add("declared positions and trades figures")
+        raise ValueError(f"missing interactive validation artifacts: {', '.join(sorted(missing))}")
     if not _matches(SHA256, pin):
-        raise ValueError("supply an independent interactive validation evidence SHA256")
+        detail = (
+            f"missing interactive validation artifacts: {', '.join(sorted(missing))}. "
+            if missing
+            else ""
+        )
+        raise ValueError(f"{detail}supply an independent interactive validation evidence SHA256")
     evidence_data = _file(directory / EVIDENCE_NAME, pin)
     evidence = _object(evidence_data, EVIDENCE_NAME)
     if not evidence.get("figures"):
@@ -528,7 +533,7 @@ def _execution_orders(action: dict, execution: dict, config: dict) -> None:
     lot_micros = config["instrument"]["lot_size_micros"]
     action_features = action["features"]
     opening = execution["opening_lots"]
-    opening_shares = float(opening * lot_micros) / 1_000_000
+    opening_shares = _shares(opening, lot_micros)
     observation = execution["observation"]
     close, strike, expiry, vol = (
         observation[key]
@@ -565,7 +570,10 @@ def _execution_orders(action: dict, execution: dict, config: dict) -> None:
         not math.isclose(
             target, action["target_fraction"] * exposure, rel_tol=0, abs_tol=ACTION_TOLERANCE
         )
-        or _directional_target_lots(target, opening, lot_micros) - opening
+        or _directional_target_lots(
+            target, opening, lot_micros, config["limits"]["max_abs_position_lots"]
+        )
+        - opening
         != execution["requested_lots"]
     ):
         raise ValueError(f"{scenario_id}: action target differs from the requested order")
@@ -673,6 +681,13 @@ def _verify_run(run: dict, source: dict, cell: dict, config: dict) -> dict:
             "zero_booked_fee_fills",
         )
     )
+    complete_contracts = totals["complete_contracts_count"]
+    if (
+        type(complete_contracts) is not int
+        or complete_contracts <= 0
+        or complete_contracts != row.complete_contracts_count
+    ):
+        raise ValueError(f"{scenario_id}: missing or inconsistent completed contract accounting")
     case_counts = {
         label: totals[label]
         for label in ("full_fill_orders", "partial_fill_orders", "unfilled_orders")
@@ -801,9 +816,10 @@ def _verify_figures(evidence: dict, files: dict, cells: dict, config: dict) -> N
             or not isinstance(kinds, list)
             or not kinds
             or not all(kind in ("positions", "trades") for kind in kinds)
-            or not _valid_figure(name, files[name])
         ):
-            raise ValueError(f"{name}: figure is empty or has an invalid validation window")
+            raise ValueError(f"{name}: invalid validation figure window")
+        if not _valid_figure(name, files[name]):
+            raise ValueError(f"{name}: file contents do not match the declared PNG or SVG format")
         fields.update(kinds)
     if fields != {"positions", "trades"}:
         raise ValueError("missing interactive validation artifacts: positions and trades figures")
@@ -861,10 +877,15 @@ def verify_interactive_transfer(files: dict, manifest: dict, release: Path) -> N
         )
     cells = {cell["scenario_id"]: cell for cell in plan["cells"]}
     source_runs = {}
+    journal_digests = set()
     for row in source["runs"]:
         identifier = row["scenario_id"]
         if identifier in source_runs or identifier not in cells:
             raise ValueError(f"duplicate or unexpected original market cell: {identifier}")
+        digest = row["journal_sha256"]
+        if not _matches(SHA256, digest) or digest in journal_digests:
+            raise ValueError(f"{identifier}: invalid or reused original journal SHA256")
+        journal_digests.add(digest)
         source_runs[identifier] = row
     if missing := sorted(cells.keys() - source_runs.keys()):
         raise ValueError(f"missing {len(missing)} original market cells, first is {missing[0]}")

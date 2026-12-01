@@ -7,10 +7,10 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from math import exp, fsum, isfinite, log
+from math import exp, fsum, inf, isfinite, log, nextafter
 
 from finmath.finance import Fill, HedgeAccount, Instrument, ShortCall
-from finmath.finance.accounting import RATE_SCALE, _rate_units
+from finmath.finance.accounting import RATE_SCALE, SHARE_SCALE, _rate_units
 
 FEATURE_NAMES = (
     "log_moneyness",
@@ -266,7 +266,9 @@ def replay_booked_episode(
         target = _bounded_target(
             _fraction_target_shares(policy, episode, config, day, position), config
         )
-        target_lots = _directional_target_lots(target, account.net_lots, lot_micros)
+        target_lots = _directional_target_lots(
+            target, account.net_lots, lot_micros, max_position_lots
+        )
         target_lots = min(max_position_lots, target_lots)
         order = _admitted_order(target_lots, account.net_lots, max_order_lots)
         numerator, denominator = Decimal(str(fill_fraction)).as_integer_ratio()
@@ -285,19 +287,58 @@ def replay_booked_episode(
 
 
 def _shares(lots: int, lot_micros: int) -> float:
-    return (lots * lot_micros) / 1_000_000
+    return float(lots * lot_micros) / SHARE_SCALE
 
 
-def _directional_target_lots(target: float, held_lots: int, lot_micros: int) -> int:
-    if target == _shares(held_lots, lot_micros):
+def _unique_lot_boundary(target: float, lots: int, lot_micros: int) -> bool:
+    if target != _shares(lots, lot_micros) or any(
+        _shares(neighbor, lot_micros) == target
+        for neighbor in (lots - 1, lots + 1)
+        if -(2**63) <= neighbor < 2**63
+    ):
+        return False
+
+    micros = lots * lot_micros
+    previous, prev_denominator = nextafter(target, -inf).as_integer_ratio()
+    following, next_denominator = nextafter(target, inf).as_integer_ratio()
+    return (
+        previous * SHARE_SCALE <= micros * prev_denominator
+        and micros * next_denominator <= following * SHARE_SCALE
+    )
+
+
+def _directional_target_lots(
+    target: float, held_lots: int, lot_micros: int, position_cap: int
+) -> int:
+    """Match the Rust hedge executor's directional integer target before order clipping."""
+    opening = _shares(held_lots, lot_micros)
+    if target == opening:
         return held_lots
+
     numerator, denominator = target.as_integer_ratio()
-    lower, remainder = divmod(numerator * 1_000_000, denominator * lot_micros)
+    micros = numerator * SHARE_SCALE
+    # Match the executor's signed integer saturation for targets beyond its lot domain.
+    bound = (1 << 96) * denominator
+    lower, remainder = divmod(max(-bound, min(micros, bound)), denominator * lot_micros)
     upper = lower + bool(remainder)
-    for boundary in (lower, upper):
-        if target == _shares(boundary, lot_micros):
-            return boundary
-    return lower if held_lots <= lower else upper
+
+    if held_lots <= lower:
+        desired = (
+            upper
+            if remainder
+            and upper <= position_cap
+            and _unique_lot_boundary(target, upper, lot_micros)
+            else lower
+        )
+    else:
+        desired = (
+            lower
+            if remainder
+            and lower >= -position_cap
+            and _unique_lot_boundary(target, lower, lot_micros)
+            else upper
+        )
+    return max(held_lots, desired) if target > opening else min(held_lots, desired)
 
 
 def _grid_units(value: float, unit: float) -> int:
