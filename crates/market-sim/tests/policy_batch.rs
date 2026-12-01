@@ -129,6 +129,16 @@ fn classical_policies_exercise_limits_and_position_sign() {
 }
 
 // AI-assisted (OpenAI Codex). Scalar expectations exercise both hidden layers and normalization.
+#[test]
+fn selected_checkpoint_requires_the_portable_export() {
+    NeuralPolicy::from_portable_json(&portable_model().to_string(), YEAR).unwrap();
+    assert!(matches!(
+        NeuralPolicy::from_portable_json(MODEL, YEAR),
+        Err(ModelError::InvalidModel)
+    ));
+    assert!(NeuralPolicy::from_portable_json("{}", YEAR).is_err());
+}
+
 fn portable_model() -> serde_json::Value {
     serde_json::json!({
         "schema_version": 2,

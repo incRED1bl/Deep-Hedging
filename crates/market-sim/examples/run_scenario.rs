@@ -3,6 +3,7 @@ use std::error::Error;
 use std::fs;
 use std::io;
 
+use market_sim::application::scenario::Scenario;
 use market_sim::application::simulation::Simulation;
 use market_sim::domain::classical::{BandWidth, ClassicalMethod, ClassicalPolicy};
 use market_sim::domain::hedging::HedgingPolicy;
@@ -17,26 +18,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err(usage().into());
     };
     let scenario = parse_scenario(&fs::read_to_string(config)?)?;
-    let classical = |method| {
-        ClassicalPolicy::new(
-            method,
-            scenario.funding_rate,
-            scenario.trading_days_per_year,
-        )
-    };
-    let policy: Box<dyn HedgingPolicy> = match (method.as_str(), model) {
-        ("bs", []) => Box::new(classical(ClassicalMethod::BlackScholes)?),
-        ("leland", []) => Box::new(classical(ClassicalMethod::Leland)?),
-        ("band", []) => Box::new(classical(ClassicalMethod::Band {
-            width: BandWidth::new(0.05)?,
-        })?),
-        ("neural", [model]) => Box::new(NeuralPolicy::from_json(
-            &fs::read_to_string(model)?,
-            scenario.trading_days_per_year,
-        )?),
-        _ => return Err(usage().into()),
-    };
-
+    let policy = parse_policy(&scenario, method, model)?;
     let mut journal = JsonDirectoryJournal::new(journal)?;
     let mut simulation = Simulation::streaming(scenario, &*policy, &SeededShocks, &mut journal)?;
     simulation.run()?;
@@ -49,9 +31,47 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn parse_policy(
+    scenario: &Scenario,
+    method: &str,
+    args: &[String],
+) -> Result<Box<dyn HedgingPolicy>, Box<dyn Error>> {
+    let classical = |method| {
+        ClassicalPolicy::new(
+            method,
+            scenario.funding_rate,
+            scenario.trading_days_per_year,
+        )
+    };
+    let policy: Box<dyn HedgingPolicy> = match (method, args) {
+        ("bs", []) => Box::new(classical(ClassicalMethod::BlackScholes)?),
+        ("leland", []) => Box::new(classical(ClassicalMethod::Leland)?),
+        ("band", [option, width]) if option == "--band-width" => {
+            Box::new(classical(ClassicalMethod::Band {
+                width: BandWidth::new(width.parse()?)?,
+            })?)
+        }
+        ("neural", [option, checkpoint]) if option == "--checkpoint" => {
+            Box::new(NeuralPolicy::from_portable_json(
+                &fs::read_to_string(checkpoint)?,
+                scenario.trading_days_per_year,
+            )?)
+        }
+        // Keep existing fixture invocations with an explicit model path usable.
+        ("neural", [model]) if !model.starts_with("--") => Box::new(NeuralPolicy::from_json(
+            &fs::read_to_string(model)?,
+            scenario.trading_days_per_year,
+        )?),
+        _ => return Err(usage().into()),
+    };
+
+    Ok(policy)
+}
+
 fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: run_scenario CONFIG.json {bs|leland|band|neural} JOURNAL_DIR [MODEL.json]",
+        "usage: run_scenario CONFIG.json {bs|leland|band|neural} JOURNAL_DIR \
+         [--band-width HALF_WIDTH | --checkpoint CHECKPOINT.json | FIXTURE_MODEL.json]",
     )
 }
