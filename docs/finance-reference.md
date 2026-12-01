@@ -25,21 +25,50 @@ gamma=None, поскольку обычной второй производно�
 `funded_european_call(spot, strike, remaining_days, volatility,
 annual_simple_rate=0, days_per_year=252)`. Он сохраняет целое число дней
 и точное сокращённое отношение дневного множителя. Дисконтированный
-страйк округляется один раз в binary64, как в grid API Rust; сторона
+страйк округляется один раз в binary64 в исходных единицах цены; сторона
 определяется сравнением цены с этим порогом, а не вычитанием логарифмов.
+Короткие рациональные степени считаются точно. Для больших степеней
+используется возведение в степень двоичным алгоритмом с нижней и верхней
+десятичными границами; точность увеличивается, пока обе границы не округлятся
+в один binary64. Поэтому ограничение размера целых чисел не переключает
+расчёт на приближённую экспоненту, в том числе на горизонте uint32.
+
+Побитовое совпадение delta на границе с Rust не гарантируется. Python
+сравнивает исходный `S` с округлённым `K * discount`, используя десятичное
+представление `K` для точной рациональной арифметики. Rust `CallPricing::terms`
+получает уже округлённое отношение целых тиков `S_ticks / K_ticks` и сравнивает
+его с безразмерным порогом discount. Разный порядок нормализации и округления
+может выбрать разные стороны границы при sigma=0 или очень малой sigma.
+Например, при `S=90.522271907`, `K=100.04159`, 504 днях, `D=252`,
+`r_simple=0.05`, `sigma=0` Python даёт delta=0.5. В Rust отношение цен
+равно `0.9048463934549621`, порог — `0.9048463934549622`, поэтому delta=0.
+Это ограничение сравнения двух API, а не основание вводить ATM-допуск в эталон.
+
 Обычный `european_call` принимает непрерывную ставку: из одного её float
 восстановить исходные funding и число дней невозможно.
-При положительной sigma и нулевом log-forward moneyness используется
-формула через erf, чтобы малые премии не теряли значащие цифры.
-Для большого отрицательного funding произведение `K * exp(-r*T) * Phi(d2)`
-считается в логарифмах: переполнение одной скидки не делает цену
-непредставимой. В левом хвосте применяется разложение Mills:
-`Phi(-x) = phi(x)/x * (1 - 1/x² + 3/x⁴ - 15/x⁶ + ...)`, получаемое
-повторным интегрированием нормального хвоста по частям; следующий член
-равен предыдущему, умноженному на `-(2n-1)/x²`. Суммирование останавливается
-до роста членов или при отсутствии изменения суммы.
+Ordinary inputs use the binary64 path in `black_scholes.py`, with `erf` at
+zero log-forward moneyness and an OTM value plus intrinsic for ITM calls.
+Tiny total volatility, extreme price/time scales, and normal tails use the
+bounded standard-library Decimal path in `_extended_black_scholes.py`.
+It keeps products and Greek denominators unrounded until the final conversion.
+Positive sigma and time therefore remain stochastic even when their binary64
+product `sigma * sqrt(T)` underflows. Exact rational drift arithmetic preserves
+cancellation when `r + sigma**2/2` is zero despite huge individual terms.
+
+For OTM prices, `R(x) = Phi(-x) / phi(x)` factors out the shared density.
+A central normal integral and Laplace's continued fraction evaluate `R`.
+Close arguments use one local derivative expansion for their difference,
+avoiding cancellation and discontinuities between those two evaluations.
+Very large standardized arguments saturate before exponentiation. Decimal
+precision depends on finite-input volatility digits, never on a huge exponent.
+Delta-only queries retain the ordinary CDF path whenever total volatility is
+normal and bounded, without evaluating price or Greek products.
+The independent fixtures in `tests/fixtures/black-scholes-finite-extremes.json`
+use an integral of vega, verified at 80 and 130 decimal digits.
+
 Искусственного sigma floor нет. Неопределённая gamma не подменяется нулём.
-При некорректных/непредставимых float inputs возвращается ValueError.
+При некорректных входах или непредставимых цене/греках возвращается ValueError,
+включая переполнение правой vega при sigma=0. В момент экспирации vega=0.
 Это скалярный численный эталон, не дифференцируемый PyTorch training layer.
 
 ## Ставка: устранение разницы между pricing и ledger
@@ -180,10 +209,10 @@ K=100000000, days=1, D=252, r_simple=0.00000252` (delta=0).
 При sigma=0 и 1e-20 проверяются 15 сочетаний D=1/252/360 и числа
 дней 1/2/6/20/60, включая соседние binary64 значения. Дневной множитель
 сначала сокращается как Fraction из целых rate units; затем берётся
-целая степень. Работа ограничена 4096 битами в числителе/знаменателе:
-этого достаточно для всех точных границ u64 price grid. На огромных
-сроках, где такие степени не помещаются, используется log-domain путь,
-без выделения памяти под неограниченные целые. Граница горизонта — uint32,
+целая степень. До 4096 бит в числителе/знаменателе степень вычисляется точно;
+для больших степеней используются направленные десятичные границы с
+увеличением точности до однозначного округления в binary64, без перехода
+на exp и без выделения памяти под неограниченные целые. Граница горизонта — uint32,
 как у TradingDays Rust. Контроль максимального горизонта не строит большие степени.
 
 
@@ -201,6 +230,8 @@ moneyness. Delta-only путь не вычисляет цену, gamma и vega, 
 S=4/K=1, два дня при funding -126/252; S=2**1023/K=1 при 1023 днях,
 D=1, funding -0.5 и sigma=.01. В последнем случае delta проверяется
 по аналитическому Phi(sigma*sqrt(T)/2), хотя vega не помещается в float.
+Для тех же S/K, срока и funding при sigma=0 правая vega также не помещается
+в float: полный pricing возвращает ValueError, а funded_call_delta даёт 0.5.
 При S=K и ненулевом funding, слишком малом для изменения округлённого
 страйка, сохраняется исходный log-discount: D=100000000, r_simple=±1e-9
 и sigma=1e-20 дают delta=1/0, а не ложное значение ATM=0.5.

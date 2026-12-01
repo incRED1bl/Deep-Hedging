@@ -332,6 +332,40 @@ fn policy_and_journal_failures_leave_the_last_day_available_and_retryable() {
 }
 
 #[test]
+fn streaming_keeps_the_last_published_day_across_a_failed_rotation_and_retry() {
+    let mut scenario = parse_scenario(SCENARIO).unwrap();
+    scenario.burn_in = TradingDays::new(2);
+    scenario.observed_days = TradingDays::new(20);
+    scenario.funding_rate = FundingRate::new(0.03).unwrap();
+    let policy = NeuralPolicy::from_json(MODEL, scenario.trading_days_per_year).unwrap();
+    let mut full = CapturedJournal::default();
+    let mut reference = Simulation::new(scenario, &policy, &SeededShocks, &mut full).unwrap();
+    reference.run().unwrap();
+    let final_balances = reference.ledger().portfolios().to_vec();
+
+    let mut sink = FailingJournal {
+        fail_at_step: 20,
+        days: Vec::new(),
+    };
+    let mut stream = Simulation::streaming(scenario, &policy, &SeededShocks, &mut sink).unwrap();
+    assert_eq!(stream.ledger().postings(), full.0[0].postings);
+    for (previous, next) in full.0.iter().zip(full.0.iter().skip(1)) {
+        if next.market.state.step.get() == 20 {
+            let previous_balances = stream.ledger().portfolios().to_vec();
+            assert!(matches!(stream.advance(), Err(SimulationError::Journal(_))));
+            assert_eq!(stream.state(), previous.market.state);
+            assert_eq!(stream.ledger().postings(), previous.postings);
+            assert_eq!(stream.ledger().portfolios(), previous_balances);
+        }
+        assert!(stream.advance().unwrap());
+        assert_eq!(stream.ledger().postings(), next.postings);
+    }
+    assert!(!stream.advance().unwrap());
+    assert_eq!(stream.ledger().portfolios(), final_balances);
+    assert_eq!(sink.days, full.0);
+}
+
+#[test]
 fn fresh_directory_journal_persists_ledger_postings_and_terminal_mark() {
     let mut scenario = parse_scenario(SCENARIO).unwrap();
     scenario.burn_in = TradingDays::new(2);

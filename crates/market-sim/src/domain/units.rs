@@ -98,8 +98,11 @@ impl Shares {
     }
 
     pub(crate) fn from_lots(lots: NetLots, lot_size: LotSize) -> Self {
-        let micros = i128::from(lots.get()) * i128::from(lot_size.get());
-        Self(micros as f64 / f64::from(LotSize::MICROS_PER_SHARE))
+        let micros = match lots.get().checked_mul(i64::from(lot_size.get())) {
+            Some(micros) => micros as f64,
+            None => (i128::from(lots.get()) * i128::from(lot_size.get())) as f64,
+        };
+        Self(micros / f64::from(LotSize::MICROS_PER_SHARE))
     }
 }
 

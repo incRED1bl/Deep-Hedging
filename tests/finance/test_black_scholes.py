@@ -5,6 +5,8 @@ AI assistance: ChatGPT; inputs and tolerances are explicit below.
 
 import json
 import math
+from decimal import localcontext
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -214,11 +216,10 @@ def test_funding_near_minus_one_uses_exact_integer_factor() -> None:
 
 
 @pytest.mark.parametrize("value", [-10.001, -12, -20, -30, -37])
-def test_log_normal_tail_matches_independent_erfc(value: float) -> None:
-    from finmath.finance.black_scholes import _log_cdf
-
+def test_extended_normal_tail_delta_matches_independent_erfc(value: float) -> None:
     expected = math.log(0.5 * math.erfc(-value / math.sqrt(2)))
-    assert _log_cdf(value) == pytest.approx(expected, abs=2e-13, rel=0)
+    delta = european_call(1, 1, 1, 1, value - 0.5).delta
+    assert math.log(delta) == pytest.approx(expected, abs=2e-13, rel=0)
 
 
 @pytest.mark.parametrize("sigma", [0, 1e-20])
@@ -294,6 +295,7 @@ def test_small_daily_funding_is_not_lost_when_spot_equals_strike(annual_rate, ex
         (1, 1, 1e-309, 0, 252, 0.5),
         (1, 1, 1e-320, 0, 252, 0.5),
         (4, 2, 1e-309, -126, 252, 0.5),
+        (float(2**1023), 1023, 0, -0.5, 1, 0.5),
         (
             float(2**1023),
             1023,
@@ -312,6 +314,27 @@ def test_delta_only_remains_finite_when_full_greeks_overflow(
     assert funded_call_delta(spot, 1, days, sigma, rate, day_count) == pytest.approx(
         expected, abs=1e-14
     )
+
+
+def test_continuous_zero_volatility_rejects_nonfinite_right_vega():
+    with pytest.raises(ValueError, match="Greek"):
+        european_call(1e308, 1e308, 100, 0)
+    # Expiry has zero vega, and off-boundary deterministic calls have zero right vega.
+    expiry = european_call(1e308, 1e308, 0, 0)
+    off_boundary = european_call(1e308, 1, 100, 0)
+    assert expiry.delta == 0.5 and expiry.vega == 0
+    assert off_boundary.delta == 1 and off_boundary.vega == 0
+
+
+def test_funded_absolute_prices_and_rounded_moneyness_have_distinct_boundaries():
+    spot, strike, days = 90.522271907, 100.04159, 504
+    discount = Fraction(5040, 5041) ** days
+    assert float(Fraction(str(strike)) * discount) == spot
+    # Dividing first rounds to a different grid, just as Rust CallPricing::terms does.
+    assert spot / strike == 0.9048463934549621 < float(discount)
+    assert funded_european_call(spot, strike, days, 0, 0.05).delta == 0.5
+    assert funded_call_delta(spot, strike, days, 0, 0.05) == 0.5
+    assert funded_call_delta(spot / strike, 1, days, 0, 0.05) == 0
 
 
 @pytest.mark.parametrize(
@@ -345,3 +368,199 @@ def test_delta_only_and_full_pricing_share_terms(spot, days, sigma, rate):
 def test_delta_only_preserves_invalid_input_rejection(args):
     with pytest.raises(ValueError):
         funded_call_delta(*args)
+
+
+@pytest.mark.parametrize("sigma", [0, 1e-20])
+def test_two_year_funded_boundary_and_adjacent_floats(sigma):
+    boundary = 92.204489934
+    assert float(Fraction("101.90071") * Fraction(5040, 5041) ** 504) == boundary
+    for spot, expected in [
+        (math.nextafter(boundary, 0), 0),
+        (boundary, 0.5),
+        (math.nextafter(boundary, math.inf), 1),
+    ]:
+        assert funded_call_delta(spot, 101.90071, 504, sigma, 0.05) == expected
+        call = funded_european_call(spot, 101.90071, 504, sigma, 0.05)
+        assert call.delta == expected
+        if sigma == 0:
+            assert call.price == max(spot - boundary, 0)
+        elif spot == boundary:
+            assert call.price == pytest.approx(
+                boundary * math.erf(sigma * math.sqrt(2) / (2 * math.sqrt(2))),
+                rel=1e-14,
+                abs=0,
+            )
+
+
+@pytest.mark.parametrize("days", [1, 20, 107, 108, 252, 504, 1024, 4096, 8192])
+@pytest.mark.parametrize("rate_units", [-126_000_000_000, -50_000_000, -1, 0, 1, 50_000_000])
+def test_funded_boundaries_against_unbounded_rational_oracle(days, rate_units):
+    # Independent exact powers cross the old 4096-bit cutoff in both directions.
+    strike = 101.90071
+    exact = Fraction(str(strike)) * Fraction(252_000_000_000, 252_000_000_000 + rate_units) ** days
+    try:
+        boundary = float(exact)
+    except OverflowError:
+        boundary = math.inf
+    if not math.isfinite(boundary):
+        assert funded_call_delta(1, strike, days, 0, rate_units / 1e9) == 0
+        assert funded_european_call(1, strike, days, 0, rate_units / 1e9).price == 0
+        return
+    if boundary == 0:
+        assert funded_call_delta(1, strike, days, 0, rate_units / 1e9) == 1
+        assert funded_european_call(1, strike, days, 0, rate_units / 1e9).price == 1
+        return
+    for spot, expected in [
+        (math.nextafter(boundary, 0), 0),
+        (boundary, 0.5),
+        (math.nextafter(boundary, math.inf), 1),
+    ]:
+        for sigma in (0, 1e-20):
+            args = (spot, strike, days, sigma, rate_units / 1e9)
+            assert funded_call_delta(*args) == expected
+            assert funded_european_call(*args).delta == expected
+
+
+def test_discrete_funding_is_independent_of_decimal_context():
+    with localcontext() as context:
+        context.prec = 3
+        context.Emax = 9
+        context.Emin = -9
+        assert funded_call_delta(92.204489934, 101.90071, 504, 0, 0.05) == 0.5
+
+
+def test_discrete_premium_cash_rounding_for_kaggle_replay():
+    premium = funded_european_call(1_000_000, 1_000_000, 20, 0, 0.06).price
+    assert Instrument(9, 1, 1_000_000).price_units(premium) == 4_750_020_757_668
+
+
+@pytest.mark.parametrize("rate,expected", [(-0.05, 0), (0, 0.5), (0.05, 1)])
+def test_maximum_uint32_horizon_for_both_funded_entry_points(rate, expected):
+    args = (100, 100, 2**32 - 1, 0, rate)
+    assert funded_call_delta(*args) == expected
+    value = funded_european_call(*args)
+    assert value.delta == expected
+    assert value.price == (100 if expected == 1 else 0)
+
+
+@pytest.mark.parametrize("spot", [1e-100, 1e-50, 1.0, 1e100])
+@pytest.mark.parametrize("rate", [740.0, 800.0, 1500.0])
+def test_discount_factor_underflow_keeps_representable_discounted_strike(spot, rate):
+    from decimal import Decimal
+
+    with localcontext() as context:
+        context.prec = 100
+        discounted = float(Decimal.from_float(1e308) * (-Decimal.from_float(rate)).exp())
+    call = european_call(spot, 1e308, 1, 0, rate)
+    assert call.price == max(spot - discounted, 0)
+    assert call.delta == (1 if spot > discounted else 0 if spot < discounted else 0.5)
+
+
+@pytest.mark.parametrize("years", [2.0, 10.0, 1e100])
+def test_overflowed_negative_rate_horizon_has_finite_zero_metrics(years):
+    call = european_call(1, 1, years, 1, -1e308)
+    assert call.price == call.delta == call.gamma == call.vega == 0
+
+
+@pytest.mark.parametrize(
+    "args,field,expected",
+    [
+        ((1e308, 1e308, 1, 1, -40), "price", 3.9089708239393476e-35),
+        ((1e-309, 1e-309, 1, 10, -50), "gamma", 3.989422804014317e307),
+        ((1e308, 1e308, 1, 1, 40), "vega", 2.6616325248110605e-49),
+        ((1e300, 1e300, 1e-323, 0), "vega", 1.2540573331991177e138),
+        ((1e300, 1e300, 1e-300, 1e-200), "price", 3.989422804014327e-51),
+        ((1e300, 1e300, 1e-300, 1e-200), "gamma", 3.989422804014327e49),
+        ((100, math.nextafter(100, math.inf), 1, 1e-16), "price", 3.499830834789947e-16),
+        ((1e8, math.nextafter(1e8, math.inf), 1, 1e-14), "price", 3.9153599047548966e-7),
+    ],
+)
+def test_representable_prices_and_greeks_survive_intermediate_range_limits(args, field, expected):
+    assert getattr(european_call(*args), field) == pytest.approx(expected, rel=2e-13, abs=0)
+
+
+def test_near_atm_premium_preserves_booking_units():
+    call = european_call(1e8, math.nextafter(1e8, math.inf), 1, 1e-14)
+    assert Instrument(9, 1, 1).price_units(call.price) == 392
+
+
+@pytest.mark.parametrize("exponent", [100, 200, 300, 400, 500, 512])
+def test_exact_drift_cancellation_survives_overflowed_total_variance(exponent):
+    sigma = 2.0**exponent
+    rate = -(2.0 ** (2 * exponent - 1))
+    value = european_call(1, 1, 1e308, sigma, rate)
+    assert value.price == value.delta == 0.5
+    assert value.vega == pytest.approx(math.sqrt(1e308) / math.sqrt(2 * math.pi))
+    assert value.gamma == pytest.approx(
+        (1 / math.sqrt(2 * math.pi) / sigma) / math.sqrt(1e308), rel=2e-13, abs=0
+    )
+
+
+@pytest.mark.parametrize("rate", [-1e308, 1e308])
+@pytest.mark.parametrize("sigma", [1.0, 1e308])
+def test_finite_endpoint_products_saturate_without_unbounded_exponentiation(rate, sigma):
+    value = european_call(1, 1, 1e308, sigma, rate)
+    expected = 0 if rate < 0 and sigma == 1 else 1
+    assert value.price == value.delta == expected
+    assert value.gamma == value.vega == 0
+
+
+@pytest.mark.parametrize(
+    "case",
+    json.loads(
+        (Path(__file__).parent.parent / "fixtures/black-scholes-finite-extremes.json").read_text()
+    )["cases"],
+    ids=lambda case: case["name"],
+)
+def test_finite_extremes_against_independent_high_precision_integral(case):
+    # The fixture integrates vega instead of subtracting the implementation's
+    # normal-tail legs. Relative/ULP tolerances retain sensitivity below 1e-300.
+    metrics = european_call(*case["args"])
+    for key, expected in case["expected"].items():
+        actual = getattr(metrics, key)
+        if expected is None or expected == 0:
+            assert actual == expected, key
+        else:
+            assert actual == pytest.approx(expected, rel=2e-13, abs=2 * math.ulp(expected)), key
+
+
+@pytest.mark.parametrize("sigma", [1e-20, 1e-200, math.ulp(0)])
+def test_extended_pricing_is_independent_of_decimal_context(sigma):
+    expected = european_call(1e308, 1e308, 1, sigma)
+    with localcontext() as context:
+        context.prec = 3
+        context.Emax = 9
+        context.Emin = -9
+        assert european_call(1e308, 1e308, 1, sigma) == expected
+
+
+@pytest.mark.parametrize("scale", [1e-300, 1.0, 100.0, 1e300])
+@pytest.mark.parametrize("years", [math.ulp(0), 1e-300, 1.0, 1e300])
+def test_zero_volatility_right_vega_scales_before_rounding(scale, years):
+    from decimal import Decimal
+
+    with localcontext() as context:
+        context.prec = 100
+        expected = float(
+            Decimal(scale)
+            * Decimal(years).sqrt()
+            / Decimal("6.28318530717958647692528676655900576839433879875021").sqrt()
+        )
+    if math.isinf(expected):
+        with pytest.raises(ValueError, match="Greek"):
+            european_call(scale, scale, years, 0)
+    else:
+        assert european_call(scale, scale, years, 0).vega == pytest.approx(
+            expected, rel=2e-15, abs=math.ulp(expected)
+        )
+
+
+@pytest.mark.parametrize("spot", [1e-100, 1.0, 1e100])
+@pytest.mark.parametrize("sigma", [1e-20, 1e-80, 1e-100, 1e-200])
+@pytest.mark.parametrize("distance", [math.nextafter(8.0, 0), 8.0, math.nextafter(8.0, math.inf)])
+def test_tiny_premiums_are_continuous_across_normal_tail_algorithm_boundary(spot, sigma, distance):
+    # phi(8) - 8*Phi(-8), independently evaluated at 280 decimal digits.
+    # Adjacent binary64 distances change this constant by less than 2e-14.
+    expected = spot * sigma * 7.550262411946499e-17
+    value = european_call(spot, spot, 1, sigma, -distance * sigma)
+    assert value.price == pytest.approx(expected, rel=5e-14, abs=2 * math.ulp(expected))

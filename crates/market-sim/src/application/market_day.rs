@@ -1,6 +1,6 @@
 use super::ports::{ShockAddress, ShockKind, ShockSource};
 use super::scenario::Scenario;
-use crate::domain::agents::{AgentDecision, AgentPopulation, AgentState};
+use crate::domain::agents::{AgentDecision, AgentPopulation};
 use crate::domain::hedging::TargetPosition;
 use crate::domain::market::auction::{AuctionError, AuctionResult, clear_auction};
 use crate::domain::market::{Fill, Order, Side};
@@ -186,6 +186,7 @@ impl MarketDay {
         })
     }
 
+    #[inline]
     fn order(
         &self,
         id: AgentId,
@@ -197,12 +198,11 @@ impl MarketDay {
         match decision {
             AgentDecision::Background(signal) => {
                 let fraction = (signal / FULL_ORDER_SIGNAL).clamp(-1.0, 1.0);
-                let quantity = (fraction * limits.max_order_lots().get() as f64).round() as i128;
                 let limit = relative_limit(
                     close,
                     signal.clamp(-MAX_BACKGROUND_LIMIT_MOVE, MAX_BACKGROUND_LIMIT_MOVE),
                 );
-                limits.limit_order(id, held, quantity, limit)
+                limits.background_order(id, held, fraction, limit)
             }
             AgentDecision::Hedge(target) => {
                 let order =
@@ -274,31 +274,27 @@ impl PreparedDay {
         closing_positions: &[NetLots],
     ) -> Result<(MarketDay, MarketRecord), MarketDayError> {
         self.next.check_position_count(closing_positions)?;
-        let mut positions = CohortPositions::default();
-        for ((agent, &actual), expected) in self
-            .next
-            .population
-            .agents()
+        if let Some(index) = closing_positions
             .iter()
-            .zip(closing_positions)
-            .zip(self.expected_closing_positions)
+            .zip(&self.expected_closing_positions)
+            .position(|(actual, expected)| actual != expected)
         {
-            if actual != expected {
-                return Err(MarketDayError::ClosingPositionMismatch {
-                    agent: agent.id(),
-                    expected,
-                    actual,
-                });
-            }
-            let aggregate = match agent {
-                AgentState::Fundamentalist { .. } => &mut positions.fundamentalists,
-                AgentState::TrendTrader { .. } => &mut positions.trend_traders,
-                AgentState::NoiseTrader { .. } => &mut positions.noise_traders,
-                AgentState::Hedger { .. } => &mut positions.hedgers,
-            };
-            aggregate.net_lots += i128::from(expected.get());
-            aggregate.gross_lots += u128::from(expected.get().unsigned_abs());
+            return Err(MarketDayError::ClosingPositionMismatch {
+                agent: AgentId::new(index as u32),
+                expected: self.expected_closing_positions[index],
+                actual: closing_positions[index],
+            });
         }
+        let cohorts = self.next.scenario.population;
+        let (fundamentalists, rest) = closing_positions.split_at(cohorts.fundamentalists as usize);
+        let (trend_traders, rest) = rest.split_at(cohorts.trend_traders as usize);
+        let (noise_traders, hedgers) = rest.split_at(cohorts.noise_traders as usize);
+        let positions = CohortPositions {
+            fundamentalists: aggregate(fundamentalists),
+            trend_traders: aggregate(trend_traders),
+            noise_traders: aggregate(noise_traders),
+            hedgers: aggregate(hedgers),
+        };
         let record = MarketRecord {
             state: self.next.state,
             fills: self.auction.fills,
@@ -307,6 +303,15 @@ impl PreparedDay {
         };
         Ok((self.next, record))
     }
+}
+
+fn aggregate(positions: &[NetLots]) -> PositionAggregate {
+    let mut aggregate = PositionAggregate::default();
+    for &position in positions {
+        aggregate.net_lots += i128::from(position.get());
+        aggregate.gross_lots += u128::from(position.get().unsigned_abs());
+    }
+    aggregate
 }
 
 fn positions_after_execution(opening_positions: &[NetLots], fills: &[Fill]) -> Vec<NetLots> {
