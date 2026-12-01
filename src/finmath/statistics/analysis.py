@@ -740,6 +740,10 @@ def analyze_protocol_matrix(
     all_seeds: set[int] = set()
     for row in parsed:
         if mode == "final":
+            if row.fixture_only or row.limit_hit_count is None:
+                raise ValueError(
+                    "final mode cannot use fixture-only or unobserved limit diagnostics"
+                )
             for field, expected in (
                 ("burn_in_days", 500),
                 ("observed_days", 2000),

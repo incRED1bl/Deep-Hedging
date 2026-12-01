@@ -4,10 +4,12 @@
 import json
 import math
 import subprocess
+from dataclasses import dataclass, field
 from pathlib import Path
-from statistics import stdev
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
+
+from finmath.metrics import METRICS_SCHEMA_VERSION, RunMetricsRow, realized_volatility
 
 if TYPE_CHECKING:
     from finmath.experiments.registry import Run
@@ -27,8 +29,80 @@ def _funding_rate_units(value: float) -> int:
     return int(whole + math.copysign(1, fraction) if abs(fraction) >= 0.5 else whole)
 
 
-def summarize_journal(directory: Path, config: dict) -> tuple[dict, list[dict]]:
-    """Compute fixture metrics from observed closes, fills, and terminal accounting."""
+def _money_units(cash: dict, currency: str, *, minimum: int | None = None) -> int:
+    if cash["currency"] != currency:
+        raise ValueError("journal cash currency differs from the scenario")
+    return _integer(cash["units"], "cash units", minimum=minimum)
+
+
+def _cohort_pnl(rows: list[dict], hedgers: range, currency: str) -> int:
+    if sorted(_integer(row["agent"], "hedger ID") for row in rows) != list(hedgers):
+        raise ValueError("journal terminal P&L must include every hedger exactly once")
+    return sum(_money_units(row["pnl"], currency) for row in rows)
+
+
+@dataclass
+class _JournalDiagnostics:
+    hedgers: range
+    currency: str
+    burn_in: int
+    active_calls: dict[int, dict] = field(default_factory=dict)
+    issued: set[int] = field(default_factory=set)
+    complete_contracts: int = 0
+    open_shares: int = 0
+    observed_open_shares: int = 0
+    hedger_lots: int = 0
+    hedger_fee_units: int = 0
+    turnover_units: int = 0
+    fills: int = 0
+    zero_fee_fills: int = 0
+
+    def record(self, step: int, postings: list[dict]) -> None:
+        observed = step > self.burn_in
+        for posting in postings:
+            kind = posting["type"]
+            if kind in {"call_issue", "call_settlement"}:
+                self.update_call(step, kind, posting["contract"])
+            elif observed and kind == "fill":
+                lots = _integer(posting["lots"], "filled lots", minimum=1)
+                fee = _money_units(posting["fee_per_side"], self.currency, minimum=0)
+                parties = (posting["buyer"], posting["seller"])
+                hedger_sides = sum(
+                    _integer(p, "fill party", minimum=0) in self.hedgers for p in parties
+                )
+                self.hedger_lots += lots * hedger_sides
+                self.hedger_fee_units += fee * hedger_sides
+                self.turnover_units += _money_units(posting["notional"], self.currency, minimum=0)
+                self.fills += 1
+                self.zero_fee_fills += fee == 0
+        if observed:
+            self.observed_open_shares += self.open_shares
+
+    def update_call(self, step: int, kind: str, contract: dict) -> None:
+        contract_id = _integer(contract["id"], "contract id", minimum=0)
+        shares = _integer(contract["size_shares"], "call size", minimum=1)
+        seller = _integer(contract["seller"], "call seller", minimum=0)
+        issued = _integer(contract["issued_at"], "issue step", minimum=0)
+        expiry = _integer(contract["expires_at"], "expiry step", minimum=issued + 1)
+        if seller not in self.hedgers:
+            raise ValueError("journal short call must belong to a hedger")
+        if kind == "call_issue":
+            if issued != step or contract_id in self.issued:
+                raise ValueError("wrong issue step or repeated contract ID")
+            self.issued.add(contract_id)
+            self.active_calls[contract_id] = contract
+            self.open_shares += shares
+        else:
+            if self.active_calls.pop(contract_id, None) != contract or expiry != step:
+                raise ValueError("settlement must match the active contract at expiry")
+            self.complete_contracts += issued >= self.burn_in
+            self.open_shares -= shares
+
+
+def summarize_journal(
+    directory: Path, config: dict, *, run: "Run | None" = None, model: bytes | None = None
+) -> tuple[dict, list[dict]]:
+    """Read a v1 journal; an identified run also produces a fixture-only v2 metrics row."""
     burn_in = _integer(config["burn_in_days"], "burn-in length", minimum=0)
     observed = _integer(config["observed_days"], "observed length", minimum=2)
     trading_days = _integer(config["trading_days_per_year"], "trading calendar", minimum=1)
@@ -45,14 +119,19 @@ def summarize_journal(directory: Path, config: dict) -> tuple[dict, list[dict]]:
     if extra := actual_names - expected_names:
         raise ValueError(f"journal has unexpected step {min(extra)}")
 
-    def money_units(cash: dict, *, minimum: int | None = None) -> int:
-        if cash["currency"] != quote_currency:
-            raise ValueError("journal cash currency differs from the scenario")
-        return _integer(cash["units"], "cash units", minimum=minimum)
+    population = config["population"]
+    first_hedger = sum(population.values()) - population["hedgers"]
+    hedgers = range(first_hedger, first_hedger + population["hedgers"])
+    diagnostics = _JournalDiagnostics(hedgers, quote_currency, burn_in) if run is not None else None
+    if run is not None and not hedgers:
+        raise ValueError("protocol metrics require at least one hedger")
+    if run is not None and (
+        run.seed != config["seed"] or run.cost_bps / 10_000 != config["one_way_commission"]
+    ):
+        raise ValueError("run key differs from effective scenario seed or commission")
 
     daily = []
-    log_returns = []
-    close = 0
+    closes = []
     for step in range(final_step + 1):
         entry = json.loads((directory / f"{step:010d}.json").read_bytes())
         if entry["schema_version"] != 1 or entry["step"] != step:
@@ -60,7 +139,7 @@ def summarize_journal(directory: Path, config: dict) -> tuple[dict, list[dict]]:
         included = step > burn_in
         if entry["included_in_metrics"] is not included:
             raise ValueError(f"journal {step}: burn-in marker differs from the scenario")
-        previous_close, close = close, _integer(entry["close_ticks"], "close ticks", minimum=1)
+        close = _integer(entry["close_ticks"], "close ticks", minimum=1)
         if step == 0:
             metadata = entry["metadata"]
             for key in (
@@ -75,6 +154,13 @@ def summarize_journal(directory: Path, config: dict) -> tuple[dict, list[dict]]:
             ):
                 if metadata[key] != config[key]:
                     raise ValueError(f"journal opening metadata: {key} differs from the scenario")
+            if run is not None:
+                policy = metadata["policy"]
+                if policy["method"] != POLICY_ARGUMENTS[run.policy]:
+                    raise ValueError("journal policy differs from the requested run")
+                if run.policy == "dl" and model is not None:
+                    if policy["checkpoint_json"].encode("utf-8") != model:
+                        raise ValueError("journal checkpoint differs from the requested model")
             if _funding_rate_units(metadata["annual_funding_rate"]) != _funding_rate_units(
                 config["annual_funding_rate"]
             ):
@@ -85,37 +171,89 @@ def summarize_journal(directory: Path, config: dict) -> tuple[dict, list[dict]]:
                 close != instrument["initial_close_ticks"]
                 or metadata["lot_size_micros"] != instrument["lot_size_micros"]
                 or metadata["cash_decimal_places"] != instrument["cash_decimal_places"]
-                or money_units(metadata["tick_value_per_share"])
+                or _money_units(metadata["tick_value_per_share"], quote_currency)
                 != instrument["tick_value_per_share"]
             ):
                 raise ValueError("journal opening instrument differs from the scenario")
-        if step == burn_in:
-            cutoff_close = close
+        if diagnostics is not None:
+            diagnostics.record(step, entry["postings"])
+        if step >= burn_in:
+            closes.append(close)
         if not included:
             continue
         fills = [p for p in entry["postings"] if p["type"] == "fill"]
         lots = _integer(entry["traded_lots"], "traded lots", minimum=0)
         if lots != sum(_integer(fill["lots"], "filled lots", minimum=1) for fill in fills):
             raise ValueError(f"journal {step}: traded lots differ from bilateral fills")
-        fees = 2 * sum(money_units(fill["fee_per_side"], minimum=0) for fill in fills)
-        log_returns.append(math.log(close / previous_close))
+        fees = 2 * sum(
+            _money_units(fill["fee_per_side"], quote_currency, minimum=0) for fill in fills
+        )
         daily.append({"step": step, "close_ticks": close, "traded_lots": lots, "fee_units": fees})
 
-    pnls = entry["terminal"]["observed_hedger_pnl"]
-    population = config["population"]
-    first_hedger = sum(population.values()) - population["hedgers"]
-    hedgers = range(first_hedger, first_hedger + population["hedgers"])
-    if sorted(_integer(pnl["agent"], "hedger ID") for pnl in pnls) != list(hedgers):
-        raise ValueError("journal terminal P&L must include every hedger exactly once")
-
-    return {
-        "annualized_realized_volatility": stdev(log_returns) * math.sqrt(trading_days),
+    terminal = entry["terminal"]
+    net_pnl = _cohort_pnl(terminal["observed_hedger_pnl"], hedgers, quote_currency) / cash_scale
+    metrics = {
+        "annualized_realized_volatility": realized_volatility(closes, days_per_year=trading_days),
         "executed_shares_per_day": sum(row["traded_lots"] for row in daily) * lot_size / observed,
-        "net_pnl_observed": sum(money_units(pnl["pnl"]) for pnl in pnls) / cash_scale,
+        "net_pnl_observed": net_pnl,
         "total_fees_observed": sum(row["fee_units"] for row in daily) / cash_scale,
         "no_trade_share": sum(row["traded_lots"] == 0 for row in daily) / observed,
-        "burn_in_close_ticks": cutoff_close,
-    }, daily
+        "burn_in_close_ticks": closes[0],
+    }
+    if run is None or diagnostics is None:
+        return metrics, daily
+
+    if any(call["expires_at"] <= final_step for call in diagnostics.active_calls.values()):
+        raise ValueError("journal lacks a settlement for an expired contract")
+    peak = closes[0]
+    max_drawdown = 0.0
+    for close in closes[1:]:
+        peak = max(peak, close)
+        max_drawdown = max(max_drawdown, 1 - close / peak)
+    row = RunMetricsRow.from_dict(
+        {
+            **metrics,
+            "schema_version": METRICS_SCHEMA_VERSION,
+            "fixture_only": True,
+            "policy": run.policy,
+            "cost_bps": run.cost_bps,
+            "seed": run.seed,
+            "burn_in_days": burn_in,
+            "observed_days": observed,
+            "days_per_year": trading_days,
+            "hedger_count": len(hedgers),
+            "hedger_executed_shares_per_day": diagnostics.hedger_lots * lot_size / observed,
+            "dollar_volume_per_day": diagnostics.turnover_units / cash_scale / observed,
+            "total_commission_paid": diagnostics.hedger_fee_units / cash_scale,
+            "net_pnl_per_hedger": net_pnl / len(hedgers),
+            "lifetime_net_pnl": _cohort_pnl(
+                terminal["lifetime_hedger_pnl"], hedgers, quote_currency
+            )
+            / cash_scale,
+            "complete_contracts_count": diagnostics.complete_contracts,
+            "incomplete_contracts_excluded": len(diagnostics.issued)
+            - diagnostics.complete_contracts,
+            # Journal v1 contains issue/settlement and fills but no per-contract hedge subledgers.
+            "hedging_error_mean": None,
+            "hedging_error_rmse": None,
+            "hedging_error_tail_loss": None,
+            "max_drawdown": max_drawdown,
+            "no_trade_day_share": metrics["no_trade_share"],
+            # Submitted demand, limit decisions and individual daily equities are absent from v1.
+            "unfilled_hedge_demand_share": None,
+            "limit_hit_count": None,
+            "negative_equity_days": None,
+            "equity_observed_days": 0,
+            "min_hedger_equity": None,
+            "mean_open_calls_shares": diagnostics.observed_open_shares / observed,
+            "zero_booked_fee_share": (
+                diagnostics.zero_fee_fills / diagnostics.fills
+                if run.cost_bps > 0 and diagnostics.fills
+                else None
+            ),
+        }
+    )
+    return {**metrics, **row.to_dict()}, daily
 
 
 def run_market_fixture(
@@ -142,4 +280,4 @@ def run_market_fixture(
             raise RuntimeError(
                 f"Rust fixture exited {process.returncode}: {process.stderr.strip()}"
             )
-        return summarize_journal(journal, effective)
+        return summarize_journal(journal, effective, run=run, model=model)

@@ -179,3 +179,32 @@ def test_market_cli_executes_the_hashed_copy_after_source_replacement(
     assert json.loads(manifest)["simulator"]["executable_sha256"] == (
         hashlib.sha256(b"first executable").hexdigest()
     )
+
+
+def test_legacy_market_database_is_preserved_and_requires_new_metrics_database(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "legacy.sqlite"
+    options = dict(
+        seeds=SEEDS,
+        commit="a" * 40,
+        config=CONFIG,
+        data_hash="b" * 64,
+        model_hash="c" * 64,
+        simulator={"commit": "d" * 40, "executable_sha256": "e" * 64},
+    )
+    initialize(db, **options)
+    run_pending(db, success, limit=1)
+    with closing(sqlite3.connect(db)) as connection, connection:
+        manifest = json.loads(
+            connection.execute("SELECT manifest_json FROM provenance").fetchone()[0]
+        )
+        assert manifest.pop("metrics_schema_version") == 2
+        legacy = json.dumps(manifest, sort_keys=True, separators=(",", ":"))
+        connection.execute("UPDATE provenance SET manifest_json=?", (legacy,))
+        old_runs = connection.execute("SELECT * FROM runs").fetchall()
+    with pytest.raises(ValueError, match="use a separate database"):
+        initialize(db, **options)
+    with closing(sqlite3.connect(db)) as connection:
+        assert connection.execute("SELECT manifest_json FROM provenance").fetchone() == (legacy,)
+        assert connection.execute("SELECT * FROM runs").fetchall() == old_runs

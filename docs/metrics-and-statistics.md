@@ -135,3 +135,17 @@
 (3 компаратора × 5 комиссий), а полная описательная таблица — 75 строк.
 Потребители результата должны учитывать nullable `estimate` и `bootstrap_ci`;
 формат входных run metrics v2 не изменён.
+
+## Rust journal v1 fixture rows
+
+The experiment registry writes a version 2 metrics row with `fixture_only: true` for each
+real Rust fixture run. Market volume counts both-party fills once. Hedger volume and
+`total_commission_paid` count each participating hedger. The legacy `total_fees_observed`
+field includes fees from both sides of every trade. Terminal P&L comes from posted
+valuations. Open call shares are measured after the day's settlements and issues.
+
+The journal records contract lifetimes, so complete and excluded counts are available.
+It does not assign a self-financing P&L to each contract. All three contract error measures
+remain null even when complete contracts exist. Submitted demand, limit decisions and daily
+individual equity levels are unavailable. Those diagnostics are null and `equity_observed_days`
+is zero. Fixture analysis accepts these rows. Final analysis rejects them.

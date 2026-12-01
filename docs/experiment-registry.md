@@ -1,53 +1,71 @@
-# Реестр экспериментов
+# Fixture experiment registry
 
-Прототип #15 проверяет матрицу из 1 000 сочетаний на отладочных входах.
-Один `market seed` повторяется во всех 20 сочетаниях политики и комиссии.
-Ключ строки — политика `bs/leland/band/dl`, односторонняя комиссия в целых
-базисных пунктах `0/5/10/20/40` и точное целое семя.
+The SQLite registry tracks 1,000 combinations of four policies, five one-way commissions and 50 paired market seeds. Each row identifies its policy (`bs`, `leland`, `band` or `dl`), commission (0, 5, 10, 20 or 40 bp) and seed. The registry maps `dl` to the Rust simulator's `neural` argument.
 
-## Отладочный запуск
+## Run and resume from a clean checkout
 
-Сохраните 50 уникальных seeds из 1000–1999 как JSON-массив десятичных строк.
-Передайте синтетические файлы, предназначенные для отладки. Команды из корня
-репозитория:
+This example prepares 50 synthetic seeds, builds the local simulator and executes two cells. It uses 2 burn-in days and 24 observed days per cell. The small data file identifies the fixture input in the registry's provenance. The simulator receives its market configuration and prototype checkpoint from this checkout.
 
-```bash
-uv run python -m finmath.experiments.registry \
-  --database artifacts/runner-fixture/runs.sqlite \
-  --seeds artifacts/runner-fixture/seeds.json \
-  --config crates/market-sim/tests/fixtures/simulation-config.json \
-  --data artifacts/runner-fixture/data.json \
-  --model artifacts/runner-fixture/model.json \
-  --commit "$(git rev-parse HEAD)"
+Run from the repository root in a POSIX shell with Git, Rust, Cargo and uv installed.
+
+```sh
+work=$(mktemp -d)
+fixtures=crates/market-sim/tests/fixtures
+
+uv run --locked python - "$work" "$fixtures/integrated-scenario.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+work, source = map(Path, sys.argv[1:])
+scenario = json.loads(source.read_text())
+scenario.update(burn_in_days=2, observed_days=24)
+(work / "scenario.json").write_text(json.dumps(scenario))
+(work / "seeds.json").write_text(json.dumps([str(seed) for seed in range(1701, 1751)]))
+(work / "data.json").write_text(json.dumps({"kind": "synthetic fixture"}))
+PY
+
+cargo build --release --locked -p market-sim --example run_scenario
+revision=$(git rev-parse HEAD)
+run_cells() {
+  uv run --locked python -m finmath.experiments.registry \
+    --database "$work/runs.sqlite" --seeds "$work/seeds.json" \
+    --config "$work/scenario.json" --data "$work/data.json" \
+    --model "$fixtures/prototype-model.json" --commit "$revision" \
+    --market-executable target/release/examples/run_scenario \
+    --simulator-commit "$revision" "$@"
+}
+run_cells --limit 2
 ```
 
-Повтор команды на той же базе пропускает `done`. Для повторной попытки после
-технической ошибки добавьте `--retry-failed`. Незавершённая транзакция
-после прерывания освобождает блокировку. История ошибок остаётся в
-`run_errors`, а `runs` содержит итоговое состояние, число попыток, время,
-JSON метрик и временных агрегатов. Смена commit, конфигурации, seed-списка
-или SHA256 артефактов требует отдельной базы. Отрицательные финансовые
-результаты сохраняются как штатные исходы.
+The first invocation reports `{"done":2,"pending":998}`. Run `run_cells --limit 2` again in the same shell to process the next two cells. In a fresh database, `--limit 20` covers one seed across all policies and commissions. Omitting the limit processes the remaining cells. Use `--retry-failed` to retry failures.
 
-## Прогон с Rust-движком
+The registry copies the simulator binary before running cells and records its SHA256. Resuming checks that digest, the scenario, both Git revisions, ordered seed list and data and model digests. Use a fresh database when these inputs change.
 
-Соберите `cargo build --locked --release -p market-sim --example run_scenario`
-в checkout ветки интеграции #29. В предыдущей команде укажите
-`integrated-scenario.json` и `prototype-model.json` из Rust fixtures, добавьте
-`--market-executable` с путём к `target/release/examples/run_scenario` и
-`--simulator-commit` с SHA checkout. Используйте отдельную базу для этого
-движка. Runner создаёт отдельную копию исполняемого файла на весь запуск
-команды. Реестр хранит commit и SHA256 этой копии, а все ячейки используют
-её же. При возобновлении SHA256 должен совпасть с уже записанным.
+For a registry bookkeeping test, omit both simulator flags and choose a separate database. That mode generates synthetic arithmetic values directly.
 
-`--limit 20` выполняет до 20 очередных ячеек. В новой базе это четыре
-политики на пяти уровнях комиссии с одним и тем же первым seed. В ячейке
-runner подставляет комиссию и seed, проверяет непрерывность журнала и
-сверяет конфигурацию из записи шага 0. Волатильность берётся из закрытий
-после burn-in. Объём считается по двусторонним сделкам и пересчитывается в
-акции, комиссии и P&L — из целых денежных единиц журнала. Ошибка сверки
-записывается в историю ячейки. Полный временный журнал удаляется после
-сохранения агрегатов или записи ошибки.
+## Inspect completed cells
 
-CLI принимает только fixture seeds. Контрактные hedging errors, итоговый
-формат метрик и замер на замороженной модели относятся к #13, #14 и #18.
+```sh
+uv run --locked python - "$work/runs.sqlite" <<'PY'
+import sqlite3
+import sys
+
+with sqlite3.connect(sys.argv[1]) as db:
+    for row in db.execute("""
+        SELECT seed, policy, cost_bps,
+               json_extract(metrics_json, '$.annualized_realized_volatility'),
+               json_extract(metrics_json, '$.executed_shares_per_day')
+        FROM runs WHERE status='done' ORDER BY seed, cost_bps, policy
+    """):
+        print(*row)
+PY
+```
+
+`runs` keeps each cell's outcome, timing, attempts, metrics and daily aggregates. `run_errors` retains the failure history. Interrupted transactions release their locks. Completed cells are skipped, and negative financial outcomes remain in the data.
+
+The fixture runner checks the opening metadata, journal continuity, fills and terminal P&L. It removes each temporary journal after collecting the aggregates. The CLI accepts only fixture seeds in the range 1000–1999.
+
+Each simulator-backed row has `schema_version: 2` and `fixture_only: true`. Journal v1 records issues and settlements, so the registry can count completed contracts. It lacks per-contract P&L, submitted demand, limit decisions and daily individual equity. Corresponding diagnostics are null, with `equity_observed_days` equal to zero. Use `mode="fixture"` to analyze these rows. [Metrics and statistics](metrics-and-statistics.md#rust-journal-v1-fixture-rows) · [Research protocol](protocol.md)
+
+<!-- AI assistance: OpenAI Codex. Commands use the simulator, scenario and synthetic weights in the same checkout. -->

@@ -1,0 +1,26 @@
+# Documentation
+
+To run the first comparison, start with the [repository quickstart](../README.md#run-the-fixture-comparison). Choose a guide below for the question you want to answer. Language labels identify the language of each linked guide.
+
+| Task | Guide |
+| --- | --- |
+| Understand the hypotheses, seeds, commission grid and evaluation window | [Research protocol (RU)](protocol.md) · [Machine-readable design](../research/protocol-v1.json) |
+| Run a simulation and inspect its journal | [Strategy integration (EN)](architecture/strategy-integration.md) · [Scenario contracts (EN)](architecture/scenario-contracts.md) |
+| Resume fixture runs or inspect a SQLite result | [Experiment registry (EN)](experiment-registry.md) |
+| Interpret volatility, executed shares, P&L and paired tests | [Metrics and statistics (RU/EN)](metrics-and-statistics.md) |
+| Inspect an individual hedger's executed trades | [Reproducible fixture figures (EN)](research/hedge-diagnostics.md) |
+| Prepare calibration data and select a reference market | [S&P 500 data (RU)](sp500-calibration-data.md) · [Calibration objective (RU)](calibration-objective.md) |
+| Prepare model artifacts and choose a checkpoint | [Data and Kaggle (RU)](data-and-kaggle.md) · [Validation selection (RU)](validation-selection.md) |
+| Check what a research release contains and reproduce its verification | [Research releases (EN)](research-release.md) |
+
+## Inside the simulator
+
+The architecture guides describe how trading decisions reach the daily auction and how fills change holdings and cash. [Architecture blueprint (EN)](architecture/blueprint.md) · [Market dynamics (EN)](architecture/market-dynamics.md) · [Batch auction (EN)](architecture/batch-auction.md) · [Portfolio accounting (EN)](architecture/accounting.md)
+
+## Research background
+
+The report covers [data and calibration (RU)](report/data-and-calibration.md), [models and statistics (RU)](report/models-and-statistics.md) and [deep hedging (RU)](report/deep-hedging.md). For the sources behind the design, see the [annotated bibliography (RU)](research/bibliography.md) and [protocol literature review (RU)](research/literature.md).
+
+## Contributing
+
+Run the [local checks](../CONTRIBUTING.md#continuous-integration) before opening a pull request. See [repository settings (EN)](repository-settings.md) for required status checks and merge rules.
