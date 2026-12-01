@@ -10,6 +10,7 @@ from decimal import Decimal
 from math import exp, fsum, isfinite, log
 
 from finmath.finance import Fill, HedgeAccount, Instrument, ShortCall
+from finmath.finance.accounting import RATE_SCALE, _rate_units
 
 FEATURE_NAMES = (
     "log_moneyness",
@@ -76,7 +77,10 @@ class ReplayConfig:
             raise ValueError("size and day count must be positive integers")
         if not isfinite(self.commission) or self.commission < 0:
             raise ValueError("commission must be finite and nonnegative")
-        if not isfinite(self.annual_funding_rate) or self.daily_funding_rate <= -1:
+        if (
+            not isfinite(self.annual_funding_rate)
+            or RATE_SCALE * self.days_per_year + _rate_units(self.annual_funding_rate) <= 0
+        ):
             raise ValueError("daily funding multiplier must be positive and finite")
         if any(
             not isfinite(limit) or limit <= 0

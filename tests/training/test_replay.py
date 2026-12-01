@@ -228,6 +228,42 @@ def test_replay_validates_paths_controls_and_target_values():
         replay_episode(valid, config, lambda _: float("nan"))
 
 
+@pytest.mark.parametrize(
+    "days_per_year, annual_funding_rate",
+    [(1, -0.9999999999), (1, -0.9999999996), (252, -251.9999999996)],
+)
+def test_replay_rejects_nonpositive_quantized_daily_funding_multiplier(
+    days_per_year, annual_funding_rate
+):
+    with pytest.raises(ValueError, match="multiplier"):
+        ReplayConfig(
+            commission=0,
+            days_per_year=days_per_year,
+            annual_funding_rate=annual_funding_rate,
+        )
+
+
+@pytest.mark.parametrize(
+    "days_per_year, annual_funding_rate",
+    [
+        (1, -0.9999999994),
+        (252, -251.999999999),
+        (100_000_000, nextafter(-100_000_000.0, 0)),
+        (252, 0.252),
+        (252, 0.0),
+    ],
+)
+def test_replay_accepts_positive_quantized_daily_funding_multiplier(
+    days_per_year, annual_funding_rate
+):
+    config = ReplayConfig(
+        commission=0,
+        days_per_year=days_per_year,
+        annual_funding_rate=annual_funding_rate,
+    )
+    assert config.daily_funding_rate == annual_funding_rate / days_per_year
+
+
 def test_entropic_risk_weights_groups_equally_and_uses_all_episodes():
     pnl = dict.fromkeys(COMMISSION_GRID, [0.0])
     pnl[0.0] = [-0.1, 0.1]
