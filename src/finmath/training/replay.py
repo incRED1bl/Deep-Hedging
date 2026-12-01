@@ -10,6 +10,7 @@ from decimal import Decimal
 from math import exp, fsum, isfinite, log
 
 from finmath.finance import Fill, HedgeAccount, Instrument, ShortCall
+from finmath.finance.accounting import RATE_SCALE, _rate_units
 
 FEATURE_NAMES = (
     "log_moneyness",
@@ -76,7 +77,10 @@ class ReplayConfig:
             raise ValueError("size and day count must be positive integers")
         if not isfinite(self.commission) or self.commission < 0:
             raise ValueError("commission must be finite and nonnegative")
-        if not isfinite(self.annual_funding_rate) or self.daily_funding_rate <= -1:
+        if (
+            not isfinite(self.annual_funding_rate)
+            or RATE_SCALE * self.days_per_year + _rate_units(self.annual_funding_rate) <= 0
+        ):
             raise ValueError("daily funding multiplier must be positive and finite")
         if any(
             not isfinite(limit) or limit <= 0
@@ -300,10 +304,10 @@ def entropic_risk(pnl_by_commission: Mapping[float, Sequence[float]]) -> float:
     risks = []
     for commission in COMMISSION_GRID:
         values = pnl_by_commission[commission]
-        scaled_losses = [-RISK_AVERSION * pnl for pnl in values]
-        if not scaled_losses or any(not isfinite(loss) for loss in scaled_losses):
+        if len(values) == 0 or any(not isfinite(pnl) for pnl in values):
             raise ValueError("each commission group needs finite normalized P&L")
-        maximum = max(scaled_losses)
-        mean_exp = fsum(exp(loss - maximum) for loss in scaled_losses) / len(scaled_losses)
-        risks.append((maximum + log(mean_exp)) / RISK_AVERSION)
+        # Center before scaling so finite extreme P&L cannot overflow the offset.
+        worst = min(values)
+        mean_exp = fsum(exp(-RISK_AVERSION * (pnl - worst)) for pnl in values) / len(values)
+        risks.append(-worst + log(mean_exp) / RISK_AVERSION)
     return fsum(risk / len(COMMISSION_GRID) for risk in risks)
