@@ -187,7 +187,7 @@ def validate_runtime_pins(
 ) -> None:
     """Check the format of exact runtime pins during preparation and startup."""
     for name, value, pattern in (
-        ("Python", python, r"3\.12\.[0-9]+"),
+        ("Python", python, r"3\.(?:12|13)\.[0-9]+"),
         ("PyTorch", pytorch, r"[0-9]+\.[0-9]+\.[0-9]+(?:\+[a-zA-Z0-9._-]+)?"),
         ("NumPy", numpy, r"[0-9]+\.[0-9]+\.[0-9]+"),
         ("CUDA", cuda, r"[0-9]+\.[0-9]+"),

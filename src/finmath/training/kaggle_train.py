@@ -164,10 +164,6 @@ def run_training(
     if output.exists():
         raise FileExistsError(f"training output already exists: {output}")
 
-    verified = preflight_training_release(
-        release, pin, expected_dataset=expected_dataset, expected_version=expected_version
-    )
-    data, dataset_pin, terms = verified.data, verified.pin, verified.terms
     target_device, runtime = _runtime(
         device,
         expected_python=expected_python,
@@ -175,6 +171,10 @@ def run_training(
         expected_numpy=expected_numpy,
         expected_cuda=expected_cuda,
     )
+    verified = preflight_training_release(
+        release, pin, expected_dataset=expected_dataset, expected_version=expected_version
+    )
+    data, dataset_pin, terms = verified.data, verified.pin, verified.terms
     torch.set_num_threads(1)
     torch.use_deterministic_algorithms(True)
     torch.manual_seed(seed)

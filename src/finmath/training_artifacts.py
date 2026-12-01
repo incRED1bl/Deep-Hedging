@@ -306,12 +306,14 @@ def verify_results(directory: Path, receipt_path: Path) -> VerifiedTrainingResul
     """Verify every file, epoch, validation episode and checkpoint using the original receipt."""
     from finmath.kaggle_kernel import (
         RESULT_LIMIT,
+        SERVER_IMAGE,
         _positive,
         _read,
         _result_paths,
         _verify_file,
         _verify_identity,
         read_receipt,
+        verify_server_image,
     )
 
     if directory.is_symlink() or not directory.is_dir():
@@ -336,7 +338,8 @@ def verify_results(directory: Path, receipt_path: Path) -> VerifiedTrainingResul
     names = set(hashes)
     if _result_paths(identity, names) != names:
         raise ValueError("provenance manifest differs from the expected training inventory")
-    _verify_inventory(directory, names | {PROVENANCE_NAME, RECEIPT_NAME})
+    verify_server_image(directory, receipt, provenance)
+    _verify_inventory(directory, names | {PROVENANCE_NAME, RECEIPT_NAME, SERVER_IMAGE})
     for name in sorted(names):
         entry = hashes[name]
         _positive(entry["size"], "result file size")
@@ -378,6 +381,52 @@ def verify_results(directory: Path, receipt_path: Path) -> VerifiedTrainingResul
             for epoch, entry in zip(epochs, index, strict=True)
         },
     )
+
+
+def verify_runtime_probe(directory: Path, receipt_path: Path) -> dict:
+    """Verify the pinned GPU probe without consulting Kaggle again."""
+    from finmath.kaggle_kernel import (
+        SERVER_IMAGE,
+        _positive,
+        _read,
+        _verify_file,
+        _verify_identity,
+        read_receipt,
+        verify_server_image,
+    )
+
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError("expected a regular probe result directory")
+    receipt = read_receipt(receipt_path)
+    if receipt["release"] is not None or receipt["runtime"] is None:
+        raise ValueError("expected a runtime probe submission receipt")
+    if _json_bytes(_read(directory / RECEIPT_NAME)) != _json_bytes(receipt):
+        raise ValueError("downloaded submission receipt differs from the original receipt")
+    name = "run.json"
+    _verify_inventory(directory, {PROVENANCE_NAME, RECEIPT_NAME, SERVER_IMAGE, name})
+    provenance_path = directory / PROVENANCE_NAME
+    if provenance_path.stat().st_size > 1 << 20:
+        raise ValueError("expected a provenance manifest up to 1 MiB")
+    provenance = provenance_path.read_bytes()
+    manifest = _object(provenance, PROVENANCE_NAME)
+    identity = _verify_identity(manifest, receipt)
+    evidence = verify_server_image(directory, receipt, provenance)
+    hashes = manifest["files"]
+    if hashes.keys() != {name}:
+        raise ValueError("provenance manifest differs from the expected probe inventory")
+    entry = hashes[name]
+    if _positive(entry["size"], "result file size") > 1 << 20:
+        raise ValueError("expected runtime probe result up to 1 MiB")
+    _verify_file(directory / name, entry)
+    result = _read(directory / name)
+    runtime = result.get("runtime")
+    if (
+        result.get("purpose") != "runtime_probe"
+        or not isinstance(runtime, dict)
+        or not _runtime_matches(runtime, identity["runtime"])
+    ):
+        raise ValueError("probe runtime differs from the requested runtime")
+    return {"receipt": receipt, "server_image": evidence, "runtime": runtime}
 
 
 def _check_destination(directory: Path, output: Path) -> None:
