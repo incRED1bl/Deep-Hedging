@@ -46,15 +46,26 @@ annual_simple_rate=0, days_per_year=252)`. Он сохраняет целое ч
 
 Обычный `european_call` принимает непрерывную ставку: из одного её float
 восстановить исходные funding и число дней невозможно.
-При положительной sigma и нулевом log-forward moneyness используется
-формула через erf, чтобы малые премии не теряли значащие цифры.
-Для большого отрицательного funding произведение `K * exp(-r*T) * Phi(d2)`
-считается в логарифмах: переполнение одной скидки не делает цену
-непредставимой. В левом хвосте применяется разложение Mills:
-`Phi(-x) = phi(x)/x * (1 - 1/x² + 3/x⁴ - 15/x⁶ + ...)`, получаемое
-повторным интегрированием нормального хвоста по частям; следующий член
-равен предыдущему, умноженному на `-(2n-1)/x²`. Суммирование останавливается
-до роста членов или при отсутствии изменения суммы.
+Ordinary inputs use the binary64 path in `black_scholes.py`, with `erf` at
+zero log-forward moneyness and an OTM value plus intrinsic for ITM calls.
+Tiny total volatility, extreme price/time scales, and normal tails use the
+bounded standard-library Decimal path in `_extended_black_scholes.py`.
+It keeps products and Greek denominators unrounded until the final conversion.
+Positive sigma and time therefore remain stochastic even when their binary64
+product `sigma * sqrt(T)` underflows. Exact rational drift arithmetic preserves
+cancellation when `r + sigma**2/2` is zero despite huge individual terms.
+
+For OTM prices, `R(x) = Phi(-x) / phi(x)` factors out the shared density.
+A central normal integral and Laplace's continued fraction evaluate `R`.
+Close arguments use one local derivative expansion for their difference,
+avoiding cancellation and discontinuities between those two evaluations.
+Very large standardized arguments saturate before exponentiation. Decimal
+precision depends on finite-input volatility digits, never on a huge exponent.
+Delta-only queries retain the ordinary CDF path whenever total volatility is
+normal and bounded, without evaluating price or Greek products.
+The independent fixtures in `tests/fixtures/black-scholes-finite-extremes.json`
+use an integral of vega, verified at 80 and 130 decimal digits.
+
 Искусственного sigma floor нет. Неопределённая gamma не подменяется нулём.
 При некорректных входах или непредставимых цене/греках возвращается ValueError,
 включая переполнение правой vega при sigma=0. В момент экспирации vega=0.
