@@ -122,10 +122,36 @@ Git, metadata, notebook или логи. В обычном CI Kaggle auth и upl
 
 ### Лев: создать private training dataset
 
-Скопировать `kaggle/templates/dataset-metadata.json.example` в подготовленный
-пакет под именем `dataset-metadata.json`, заполнить metadata и manifest,
-проверить содержимое папки. `DATASET_OWNER` — Kaggle username Льва.
-**Лев** выполняет:
+Упаковщик собирает точный набор payload-файлов, проверяет принадлежность seed
+к train/validation по протоколу и записывает размеры и SHA256 в manifest.
+На вход подаётся отдельная папка с синтетическими payload-файлами. В режиме
+`exogenous_pretrain` упаковщик и проверка скачанного релиза сверяют порядок
+`uint64` seeds в NPZ с каждым JSON-списком, формы и численные типы массивов,
+а также допустимость цен, страйков и волатильности. Генератор проверяет
+причинность признаков и соответствие параметрам #9. NumPy ставится через
+группу `release` для проверки NPZ и replay preflight. Для `interactive_seeded`
+достаточно стандартного окружения. Python CI подключает `release` явно,
+чтобы выполнять оба набора тестов.
+
+`FINMATH_PROTOCOL` указывает на JSON протокола с `seed_ranges_inclusive`
+для `train` и `validation`. В примере используется файл из [PR #32](https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/pull/32).
+Для совместимой копии передайте её путь через `--protocol`.
+
+```bash
+FINMATH_PROTOCOL="research/protocol-v1.json"
+uv run --group release python -m finmath.kaggle_package \
+  "$FINMATH_SYNTHETIC_PAYLOAD" "$FINMATH_RELEASE_DIR" \
+  --dataset "$FINMATH_DATASET" --title "$FINMATH_TITLE" \
+  --mode "$FINMATH_GENERATION_MODE" --created-at "$FINMATH_RELEASE_CREATED_AT" \
+  --commit "$FINMATH_GENERATOR_COMMIT" --protocol "$FINMATH_PROTOCOL" \
+  --pin-output "$FINMATH_LOCAL_PIN"
+```
+
+Храните `FINMATH_LOCAL_PIN` вне каталогов загрузки и исходных payload.
+Укажите отдельный путь от `uv.lock` и файла протокола. Команда заменяет
+pin только после успешной сборки. После публикации добавьте в pin
+фактические `dataset_version` и `local_path` по шаблону `kaggle/templates/artifact-pin.json.example`. Перед загрузкой сверьте
+численные входы и применимость лицензии ко всем payload-файлам.
 
 ```bash
 FINMATH_RELEASE_DIR="data/kaggle-upload/REPLACE_WITH_RELEASE_ID"
@@ -172,7 +198,7 @@ private; доступ к kernel настраивается отдельно. Э�
   mkdir -p "$(dirname "$directory")"
   mkdir "$directory"
   uv run --locked --group kaggle kaggle datasets download "$dataset/$version" -p "$directory" --unzip
-  uv run --no-sync python -m finmath.data_release "$directory" "$pin"
+  uv run --locked --group release python -m finmath.data_release "$directory" "$pin"
 )
 ```
 
@@ -207,6 +233,57 @@ dataset owner/version в pin, сохраняя прежние hashes payload. Cr
 ожидаемый SHA256 manifest из внешнего `artifact-pin.json` и проверяем его
 **до первого шага оптимизатора**. Иной подключённый release должен привести
 к ошибке. [Схема kernel metadata](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels_metadata.md).
+
+### Проверка входов обучения
+
+Перед запуском передайте путь к каталогу, смонтированному Kaggle, и внешний
+pin из конфигурации запуска, сохранённый отдельно от этого каталога.
+Эта команда также проверяет скачанный пакет или синтетический fixture.
+
+```bash
+uv run --locked --group release python -m finmath.training_input \
+  "$FINMATH_MOUNT" "$FINMATH_LOCAL_PIN"
+```
+
+`load_training_release(Path(...), Path(...))` проверяет hash manifest и всех
+payload-файлов, размеры, разбиение и порядок seeds. Принимается
+`exogenous_pretrain`, а `call.maturity_days` должен совпадать с горизонтом
+обоих NPZ. Цены и страйки сверяются с ценовой сеткой инструмента.
+В `simulation-config.json` используются поля формата Rust v1.
+Шаг равен `1 / trading_days_per_year` года. Комиссия и ставка финансирования
+задаются долями, акция измеряется в штуках, а допущение контракта —
+нулевые дивиденды.
+
+В коде обучения сначала вызовите `load_training_release`, затем создайте
+`ReplayConfig(**release.replay_config)` и `Instrument(**release.instrument)`.
+Точный booked replay использует тот же размер тика, размер лота и точность
+денежных проводок, что и market config. После подключения модулей #9 один эпизод из
+проверенного `release` преобразуется так.
+
+```python
+from finmath.finance.black_scholes import european_call, funding_to_continuous_rate
+from finmath.training.replay import ReplayConfig, ReplayEpisode
+
+terms = ReplayConfig(**release.replay_config)
+split = release.train
+index = 0
+seed = int(split.episode_seed[index])
+spot = tuple(map(float, split.spot[index]))
+sigma = tuple(map(float, split.vol_observed[index]))
+strike = float(split.strike[index])
+rate = funding_to_continuous_rate(terms.annual_funding_rate, terms.days_per_year)
+premium = european_call(spot[0], strike, split.horizon / terms.days_per_year, sigma[0], rate).price
+episode = ReplayEpisode(spot, sigma, strike, premium)
+```
+
+Премия использует только выпускные spot и volatility, срок и ставку. На каждом
+шаге политика получает текущие spot и `vol_observed`, срок до исполнения и
+фактическую позицию из replay. Причинность самих значений `vol_observed`
+проверяется у генератора. Нормализация подбирается при обучении только по train.
+Локальный smoke с синтетическим пакетом проверяет загрузку и параметры
+replay. Доступ к private dataset и точную версию проверяем после публикации.
+
+### Публикация кода kernel
 
 Подготовленный код можно сохранить на Kaggle без выполнения:
 
