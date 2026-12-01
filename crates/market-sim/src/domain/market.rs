@@ -187,9 +187,15 @@ impl OrderLimits {
         }
 
         let (micros, fractional) = floor_target_micros(target.target_shares.get());
-        let lot_micros = i128::from(instrument.lot_size.get());
-        let lower = micros.div_euclid(lot_micros);
-        let upper = lower + i128::from(fractional || micros.rem_euclid(lot_micros) != 0);
+        let lot_micros = instrument.lot_size.get();
+        let (lower, partial_lot) = if let Ok(micros) = i64::try_from(micros) {
+            let size = i64::from(lot_micros);
+            (i128::from(micros.div_euclid(size)), micros % size != 0)
+        } else {
+            let size = i128::from(lot_micros);
+            (micros.div_euclid(size), micros % size != 0)
+        };
+        let upper = lower + i128::from(fractional || partial_lot);
         let held_lots = i128::from(held.get());
         let cap = i128::from(self.max_abs_position_lots.get());
 
@@ -221,6 +227,25 @@ impl OrderLimits {
         self.limit_order(agent, held, requested, limit)
     }
 
+    /// Size a background order from its signed fraction of the maximum order.
+    #[inline]
+    pub(crate) fn background_order(
+        self,
+        agent: AgentId,
+        held: NetLots,
+        fraction: f64,
+        limit: PriceTicks,
+    ) -> Result<Option<Order>, DomainError> {
+        let requested = (fraction * self.max_order_lots.get() as f64).round();
+        let side = if requested > 0.0 {
+            Side::Buy
+        } else {
+            Side::Sell
+        };
+        // At 2^64 the cast saturates above the largest possible position change.
+        self.clip_order(agent, held, side, requested.abs() as u64, limit)
+    }
+
     /// Clip a signed whole-lot intention to the per-order and position limits.
     pub fn limit_order(
         self,
@@ -229,21 +254,35 @@ impl OrderLimits {
         requested: i128,
         limit: PriceTicks,
     ) -> Result<Option<Order>, DomainError> {
+        let side = if requested > 0 { Side::Buy } else { Side::Sell };
+        let magnitude = requested.unsigned_abs().min(u128::from(u64::MAX)) as u64;
+        self.clip_order(agent, held, side, magnitude, limit)
+    }
+
+    // AI-assisted (OpenAI Codex). Boundary tests cover full-width orders in both directions.
+    #[inline]
+    fn clip_order(
+        self,
+        agent: AgentId,
+        held: NetLots,
+        side: Side,
+        magnitude: u64,
+        limit: PriceTicks,
+    ) -> Result<Option<Order>, DomainError> {
         let position_limit = self.max_abs_position_lots.get();
         if held.get().unsigned_abs() > position_limit {
             return Err(DomainError::InvalidValue("opening position"));
         }
 
-        let position_limit = i128::from(position_limit);
-        let held = i128::from(held.get());
-        let permitted = requested.clamp(-position_limit - held, position_limit - held);
-        let quantity = permitted
-            .unsigned_abs()
-            .min(u128::from(self.max_order_lots.get()));
-        let Ok(lots) = Lots::new(quantity as u64) else {
+        let bound = match side {
+            Side::Buy => position_limit as i64,
+            Side::Sell => -(position_limit as i64),
+        };
+        let headroom = held.get().abs_diff(bound);
+        let quantity = magnitude.min(headroom).min(self.max_order_lots.get());
+        let Ok(lots) = Lots::new(quantity) else {
             return Ok(None);
         };
-        let side = if permitted > 0 { Side::Buy } else { Side::Sell };
         Ok(Some(Order::new(agent, side, lots, limit)))
     }
 }
@@ -404,6 +443,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn full_width_orders_stop_at_the_opposite_position_limit() {
+        let cap = i64::MAX;
+        let limits =
+            OrderLimits::new(Lots::new(u64::MAX).unwrap(), Lots::new(cap as u64).unwrap()).unwrap();
+        let agent = AgentId::new(3);
+        let price = PriceTicks::new(100).unwrap();
+        let lots = Lots::new(u64::MAX - 1).unwrap();
+        for (held, requested, fraction, side) in [
+            (-cap, i128::MAX, 1.0, Side::Buy),
+            (cap, i128::MIN, -1.0, Side::Sell),
+        ] {
+            let held = NetLots::new(held);
+            let expected = Ok(Some(Order::new(agent, side, lots, price)));
+            assert_eq!(limits.limit_order(agent, held, requested, price), expected);
+            assert_eq!(
+                limits.background_order(agent, held, fraction, price),
+                expected
+            );
+        }
+        let invalid = NetLots::new(i64::MIN);
+        let error = Err(DomainError::InvalidValue("opening position"));
+        assert_eq!(limits.limit_order(agent, invalid, 0, price), error);
+        assert_eq!(limits.background_order(agent, invalid, 0.0, price), error);
     }
 
     #[test]

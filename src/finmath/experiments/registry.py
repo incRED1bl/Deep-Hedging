@@ -17,6 +17,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 from finmath.data_release import read_seeds, sha256_file
+from finmath.metrics import METRICS_SCHEMA_VERSION
 
 POLICIES = ("bs", "leland", "band", "dl")
 COST_BPS = (0, 5, 10, 20, 40)
@@ -109,7 +110,11 @@ def initialize(
             "data_hash": data_hash,
             "model_hash": model_hash,
             "seeds": [str(seed) for seed in seeds],
-            **({"simulator": simulator} if simulator is not None else {}),
+            **(
+                {"simulator": simulator, "metrics_schema_version": METRICS_SCHEMA_VERSION}
+                if simulator is not None
+                else {}
+            ),
         }
     )
     db.parent.mkdir(parents=True, exist_ok=True)

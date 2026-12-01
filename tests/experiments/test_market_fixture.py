@@ -6,6 +6,9 @@ from pathlib import Path
 import pytest
 
 from finmath.experiments.market_fixture import summarize_journal
+from finmath.experiments.registry import Run
+from finmath.metrics import RunMetricsRow
+from finmath.statistics import analyze_protocol_matrix
 
 CONFIG = {
     "seed": 1000,
@@ -98,3 +101,99 @@ def test_rejects_a_different_funding_rate(tmp_path: Path) -> None:
     write_journal(tmp_path, funding_rate=0.060000001)
     with pytest.raises(ValueError, match="annual_funding_rate differs"):
         summarize_journal(tmp_path, {**CONFIG, "annual_funding_rate": 0.0600000004})
+
+
+def test_protocol_row_uses_booked_fills_and_counts_actual_contracts(tmp_path: Path) -> None:
+    config = {**CONFIG, "population": {"noise_traders": 2, "hedgers": 2}}
+    run = Run(0, "bs", 5, config["seed"])
+    write_journal(tmp_path)
+    first = {"id": 1, "seller": 2, "size_shares": 2, "issued_at": 0, "expires_at": 2}
+    second = {"id": 2, "seller": 3, "size_shares": 3, "issued_at": 1, "expires_at": 3}
+    third = {"id": 3, "seller": 2, "size_shares": 2, "issued_at": 2, "expires_at": 4}
+
+    def fill(buyer: int, seller: int, lots: int, price_ticks: int, fee: int) -> dict:
+        return {
+            "type": "fill",
+            "lots": lots,
+            "buyer": buyer,
+            "seller": seller,
+            "notional": cash(lots * price_ticks * 10_000),
+            "fee_per_side": cash(fee),
+        }
+
+    for step in range(4):
+        path = tmp_path / f"{step:010d}.json"
+        entry = json.loads(path.read_bytes())
+        if step == 0:
+            entry["metadata"].update(population=config["population"], policy={"method": "bs"})
+            entry["postings"] = [{"type": "call_issue", "contract": first}]
+        elif step == 1:
+            entry["postings"] = [
+                fill(2, 3, 10, 10_500, 4000),
+                {"type": "call_issue", "contract": second},
+            ]
+        elif step == 2:
+            entry.update(
+                close_ticks=9_900,
+                traded_lots=2,
+                postings=[
+                    fill(2, 3, 2, 9_900, 100),
+                    {"type": "call_settlement", "contract": first},
+                    {"type": "call_issue", "contract": third},
+                ],
+            )
+        else:
+            entry.update(
+                traded_lots=4,
+                postings=[
+                    fill(2, 0, 3, 10_710, 70),
+                    fill(0, 1, 1, 10_710, 0),
+                    {"type": "call_settlement", "contract": second},
+                ],
+                terminal={
+                    "observed_hedger_pnl": [
+                        {"agent": 2, "pnl": cash(-70)},
+                        {"agent": 3, "pnl": cash(20)},
+                    ],
+                    "lifetime_hedger_pnl": [
+                        {"agent": 2, "pnl": cash(120)},
+                        {"agent": 3, "pnl": cash(50)},
+                    ],
+                },
+            )
+        path.write_text(json.dumps(entry))
+
+    metrics, _ = summarize_journal(tmp_path, config, run=run)
+    row = RunMetricsRow.from_dict(metrics)
+    assert (row.policy, row.cost_bps, metrics["seed"], row.fixture_only) == ("bs", 5, "1000", True)
+    assert row.executed_shares_per_day == pytest.approx(6 * 0.01 / 2)
+    assert row.hedger_executed_shares_per_day == pytest.approx(7 * 0.01 / 2)
+    assert row.total_commission_paid == pytest.approx(270 / 1e8)
+    assert metrics["total_fees_observed"] == pytest.approx(340 / 1e8)
+    assert row.net_pnl_observed == pytest.approx(-50 / 1e8)
+    assert row.net_pnl_per_hedger == pytest.approx(-25 / 1e8)
+    assert row.lifetime_net_pnl == pytest.approx(170 / 1e8)
+    assert row.max_drawdown == pytest.approx(1 - 9_900 / 10_500)
+    assert row.dollar_volume_per_day == pytest.approx((2 * 99 + 4 * 107.1) * 0.01 / 2)
+    assert row.zero_booked_fee_share == pytest.approx(1 / 3)
+    assert row.mean_open_calls_shares == pytest.approx((5 + 2) / 2)
+    assert (row.complete_contracts_count, row.incomplete_contracts_excluded) == (1, 2)
+    assert row.hedging_error_mean is row.hedging_error_rmse is row.hedging_error_tail_loss is None
+    assert row.limit_hit_count is row.unfilled_hedge_demand_share is None
+    assert (
+        row.negative_equity_days is row.min_hedger_equity is None and row.equity_observed_days == 0
+    )
+    with pytest.raises(ValueError, match="fixture-only"):
+        analyze_protocol_matrix([metrics], expected_seeds=list(range(1000, 1050)))
+    with pytest.raises(ValueError, match="fixture-only"):
+        analyze_protocol_matrix([row], expected_seeds=list(range(1000, 1050)))
+    with pytest.raises(ValueError, match="limit_hit_count"):
+        RunMetricsRow.from_dict({**metrics, "fixture_only": False})
+    with pytest.raises(ValueError, match="journal policy"):
+        summarize_journal(tmp_path, config, run=Run(0, "dl", 5, 1000))
+    opening = tmp_path / "0000000000.json"
+    entry = json.loads(opening.read_bytes())
+    entry["metadata"]["policy"] = {"method": "neural", "checkpoint_json": "one"}
+    opening.write_text(json.dumps(entry))
+    with pytest.raises(ValueError, match="journal checkpoint"):
+        summarize_journal(tmp_path, config, run=Run(0, "dl", 5, 1000), model=b"two")

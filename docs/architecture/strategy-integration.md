@@ -65,6 +65,27 @@ Use the burn-in cutoff file for its live call marks. When burn-in is zero, the c
 
 `cargo bench -p market-sim --bench scenario` times all four policies using the full fixture and JSON disk journals. It times opening plus all trading days, excluding journal removal and compilation.
 
+### Time a market step with 1,000 agents
+
+```sh
+cargo bench --locked -p market-sim --bench market_steps -- 100000
+```
+
+The final argument selects the workload. All cases use seed 1701 and the integrated fixture scaled to 300 fundamentalists, 250 trend traders, 250 noise traders and 200 hedgers. Initialization, compilation and disk I/O are outside the timer.
+
+| Argument | Timed work |
+| --- | --- |
+| `1` | First market step, median of 101 fresh markets |
+| `1000`, `100000` | One continuous market path with seeded decisions, staggered hedge targets, auction fills and position reconciliation |
+| `full-1000` | 1,000 steps with Black–Scholes, option rotation, commissions, 3% annual funding, terminal valuation and an in-memory journal sink |
+| `full-100000` | Same full simulation over 100,000 steps, using the fixture's zero funding rate |
+
+Each case reports elapsed time, time per step, fill count, traded lots and a checksum over prices, returns, volatility, cohort positions and ordered fills. The full cases also include daily posting counts and final cash and lot balances. Run each build on the same machine and compare checksums before comparing median elapsed times.
+
+The scenario CLI and the full benchmark cases use `Simulation::streaming`. The sink receives the opening record and each subsequent day in full. After a successful publication, the ledger keeps that day's postings in memory. A failed publication leaves the last committed day available for retry. `Simulation::new` keeps the complete in-memory posting history for callers that need it. Both modes track previously issued contract IDs.
+
+To reproduce the original implementation on `73df086`, copy the benchmark target and this harness into a checkout of that commit. Use `Simulation::new` in place of `Simulation::streaming` there. This exercises the original ledger's full-history behavior for the integrated cases.
+
 ### Verify version 2 checkpoint and order parity
 
 The checked-in fixture covers the version 2 JSON object layout, round-trip parsing of binary64 values, and compensated summation of the products before adding the bias. The Rust tests run by default in `policy_batch` and check target shares and exact signed submitted lots, including when no order is submitted.

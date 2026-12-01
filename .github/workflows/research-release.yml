@@ -1,0 +1,60 @@
+name: Research release
+
+on:
+  push:
+    tags: ["submission-v*"]
+
+permissions: {}
+
+concurrency:
+  group: research-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Package the tagged submission
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          python3 scripts/package_research_release.py --output "$RUNNER_TEMP/submission"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends poppler-utils
+          pdfinfo "$RUNNER_TEMP/submission/report.pdf"
+          pdfinfo "$RUNNER_TEMP/submission/slides.pdf"
+      - name: Publish the verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/submission"
+          state="$RUNNER_TEMP/release.json"
+          if ! gh release view "$TAG" --json isDraft,assets > "$state"; then
+            gh release create "$TAG" --draft --verify-tag --title "Research submission $TAG" \
+              --notes "Reviewed submission for $(git rev-parse HEAD). See manifest.json for experiment and artifact versions."
+            gh release view "$TAG" --json isDraft,assets > "$state"
+          fi
+          if jq -e '.isDraft' "$state" >/dev/null; then
+            for asset in "$bundle"/*; do
+              name=${asset##*/}
+              if ! jq -e --arg name "$name" '.assets[] | select(.name == $name)' "$state" >/dev/null; then
+                gh release upload "$TAG" "$asset"
+              fi
+            done
+          fi
+          gh release view "$TAG" --json assets --jq '.assets[] | [.digest, .name] | @tsv' \
+            | sort > "$RUNNER_TEMP/uploaded"
+          (cd "$bundle" && sha256sum * | awk '{print "sha256:" $1 "\t" $2}' | sort) > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/uploaded"
+          if jq -e '.isDraft' "$state" >/dev/null; then
+            gh release edit "$TAG" --draft=false
+          fi

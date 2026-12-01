@@ -12,7 +12,9 @@ use crate::domain::{
     },
 };
 
+mod issued_ids;
 mod rotation;
+use issued_ids::IssuedIds;
 pub use rotation::{CALL_TENOR, Rotation};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,7 +138,7 @@ pub struct Ledger {
     portfolios: Vec<Portfolio>,
     fee_account: AgentId,
     funding_account: AgentId,
-    issued: BTreeSet<ContractId>,
+    issued: IssuedIds,
     active: BTreeMap<ContractId, OptionContract>,
     managed: BTreeMap<AgentId, ContractId>,
     funding_state: FundingState,
@@ -184,7 +186,7 @@ impl Ledger {
             portfolios: opening.to_vec(),
             fee_account,
             funding_account,
-            issued: BTreeSet::new(),
+            issued: IssuedIds::default(),
             active: BTreeMap::new(),
             managed: BTreeMap::new(),
             funding_state: FundingState::Unfunded,
@@ -272,6 +274,13 @@ impl Ledger {
 
     pub fn postings(&self) -> &[Posting] {
         &self.postings
+    }
+
+    /// Called after a full simulation day, which always books funding for at
+    /// least the call buyer. Its postings retain the latest step for ordering.
+    pub(crate) fn discard_published_prefix(&mut self, count: usize) {
+        debug_assert!(count < self.postings.len());
+        self.postings.drain(..count);
     }
 
     pub fn book_fill(
@@ -418,19 +427,26 @@ impl Ledger {
         operation: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
         let portfolios = self.portfolios.clone();
-        let active = self.active.clone();
-        let managed = self.managed.clone();
         let funding_state = self.funding_state;
         let length = self.postings.len();
         let result = operation(self);
         if result.is_err() {
             self.portfolios = portfolios;
-            self.active = active;
-            self.managed = managed;
             self.funding_state = funding_state;
-            for posting in self.postings.drain(length..) {
-                if let PostingKind::OptionIssue { contract, .. } = posting.kind {
-                    self.issued.remove(&contract.id());
+            // Undo option changes newest first. A rotation can settle one call
+            // and issue its replacement to the same seller in this transaction.
+            for posting in self.postings.drain(length..).rev() {
+                match posting.kind {
+                    PostingKind::OptionIssue { contract, .. } => {
+                        self.active.remove(&contract.id());
+                        self.managed.remove(&contract.seller());
+                        self.issued.remove(contract.id());
+                    }
+                    PostingKind::OptionSettlement { contract, .. } => {
+                        self.active.insert(contract.id(), contract);
+                        self.managed.insert(contract.seller(), contract.id());
+                    }
+                    _ => {}
                 }
             }
         }
@@ -577,7 +593,7 @@ impl Ledger {
         }
         self.ensure_participant(contract.buyer())?;
         self.ensure_participant(contract.seller())?;
-        if self.issued.contains(&contract.id()) {
+        if self.issued.contains(contract.id()) {
             return Err(AccountingError::DuplicateContract(contract.id()));
         }
         if self.managed.contains_key(&contract.seller()) {

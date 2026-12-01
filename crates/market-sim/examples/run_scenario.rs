@@ -38,7 +38,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
 
     let mut journal = JsonDirectoryJournal::new(journal)?;
-    let mut simulation = Simulation::new(scenario, &*policy, &SeededShocks, &mut journal)?;
+    let mut simulation = Simulation::streaming(scenario, &*policy, &SeededShocks, &mut journal)?;
     simulation.run()?;
     let state = simulation.state();
     println!(
