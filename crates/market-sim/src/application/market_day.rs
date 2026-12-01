@@ -3,7 +3,7 @@ use super::scenario::Scenario;
 use crate::domain::agents::{AgentDecision, AgentPopulation};
 use crate::domain::hedging::TargetPosition;
 use crate::domain::market::auction::{AuctionError, AuctionResult, clear_auction};
-use crate::domain::market::{Fill, Order, Side};
+use crate::domain::market::{Fill, Order, OrderLimits, Side};
 use crate::domain::units::{
     AgentId, AnnualizedVolatility, DomainError, GrossReturn, MarketStep, NetLots, PriceTicks,
 };
@@ -220,7 +220,8 @@ impl MarketDay {
                 limits.background_order(id, held, fraction, limit)
             }
             AgentDecision::Hedge(target) => {
-                let requested = limits.requested_hedge_lots(self.scenario.instrument, held, target);
+                let requested =
+                    OrderLimits::requested_hedge_lots(self.scenario.instrument, held, target);
                 let order = limits.limit_order(id, held, requested, close)?;
                 if let Some(diagnostics) = diagnostics {
                     let submitted = order.map_or(0, |order| {

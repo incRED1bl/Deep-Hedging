@@ -181,12 +181,11 @@ impl OrderLimits {
         target: TargetPosition,
         limit: PriceTicks,
     ) -> Result<Option<Order>, DomainError> {
-        let requested = self.requested_hedge_lots(instrument, held, target);
+        let requested = Self::requested_hedge_lots(instrument, held, target);
         self.limit_order(agent, held, requested, limit)
     }
 
     pub(crate) fn requested_hedge_lots(
-        self,
         instrument: InstrumentSpec,
         held: NetLots,
         target: TargetPosition,
@@ -207,20 +206,21 @@ impl OrderLimits {
         };
         let upper = lower + i128::from(fractional || partial_lot);
         let held_lots = i128::from(held.get());
-        let cap = i128::from(self.max_abs_position_lots.get());
 
         // Target shares can be the floating-point image of a fractional lot boundary.
         // Recognize it when a single lot count maps to that target.
         let desired = if lower == upper {
             lower
         } else if held_lots <= lower {
-            if upper <= cap && uniquely_represents(instrument, target.target_shares, upper as i64) {
+            if i64::try_from(upper)
+                .is_ok_and(|lots| uniquely_represents(instrument, target.target_shares, lots))
+            {
                 upper
             } else {
                 lower
             }
-        } else if lower >= -cap
-            && uniquely_represents(instrument, target.target_shares, lower as i64)
+        } else if i64::try_from(lower)
+            .is_ok_and(|lots| uniquely_represents(instrument, target.target_shares, lots))
         {
             lower
         } else {
@@ -410,6 +410,31 @@ mod tests {
         assert_eq!(order(-204, short).unwrap().unwrap().lots().get(), 1);
         assert_eq!(order(205, long), Ok(None));
         assert_eq!(order(-205, short), Ok(None));
+    }
+
+    #[test]
+    fn requested_fractional_lots_are_rounded_without_the_position_limit() {
+        let spec = instrument(10_000, 1);
+        let price = PriceTicks::new(100).unwrap();
+        let held = NetLots::new(0);
+        for (target, requested, cap) in [(0.06, 6, 5), (0.09, 9, 5), (500.01, 50_001, 50_000)] {
+            let cap = Lots::new(cap).unwrap();
+            let limits = OrderLimits::new(cap, cap).unwrap();
+            for (sign, side) in [(1_i64, Side::Buy), (-1, Side::Sell)] {
+                let target = TargetPosition {
+                    target_shares: Shares::new(target * sign as f64).unwrap(),
+                };
+                assert_eq!(
+                    OrderLimits::requested_hedge_lots(spec, held, target),
+                    i128::from(requested * sign)
+                );
+                let order = limits
+                    .hedge_order(spec, AgentId::new(0), held, target, price)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!((order.side(), order.lots()), (side, cap));
+            }
+        }
     }
 
     #[test]

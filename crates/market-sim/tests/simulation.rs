@@ -444,7 +444,7 @@ fn opt_in_journal_reconciles_hedge_orders_with_the_next_auction() {
     let mut scenario = parse_scenario(SCENARIO).unwrap();
     scenario.burn_in = TradingDays::new(1);
     scenario.observed_days = TradingDays::new(3);
-    scenario.limits = OrderLimits::new(Lots::new(5).unwrap(), Lots::new(10).unwrap()).unwrap();
+    scenario.limits = OrderLimits::new(Lots::new(10).unwrap(), Lots::new(5).unwrap()).unwrap();
     scenario.population = PopulationCounts {
         fundamentalists: 0,
         trend_traders: 0,
@@ -462,7 +462,7 @@ fn opt_in_journal_reconciles_hedge_orders_with_the_next_auction() {
     let mut journal = JsonDirectoryJournal::new(&path)
         .unwrap()
         .with_hedge_orders();
-    let policy = FixedTargets(&[1.0, -0.02]);
+    let policy = FixedTargets(&[0.06, -0.02]);
     let mut simulation =
         Simulation::streaming(scenario, &policy, &SeededShocks, &mut journal).unwrap();
     let blocked = path.join("0000000001.json");
@@ -499,7 +499,7 @@ fn opt_in_journal_reconciles_hedge_orders_with_the_next_auction() {
             if step == 1 {
                 assert_eq!(
                     (requested, submitted, filled),
-                    [(100, 5, 2), (-2, -2, -2)][index]
+                    [(6, 5, 2), (-2, -2, -2)][index]
                 );
             }
             assert_eq!(row["limit_hit"], requested != submitted);
