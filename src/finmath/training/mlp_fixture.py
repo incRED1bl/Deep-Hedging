@@ -156,9 +156,15 @@ def normalized_pnl(
 
 
 def _risk(pnl: Tensor) -> Tensor:
-    return (
-        (torch.logsumexp(-RISK_AVERSION * pnl, dim=1) - math.log(pnl.shape[1])) / RISK_AVERSION
-    ).mean()
+    # A detached centering offset preserves the softmax gradient, including ties.
+    worst = pnl.amin(dim=1, keepdim=True).detach()
+    scaled_losses = -RISK_AVERSION * (pnl - worst)
+    risks = (
+        -worst.squeeze(1)
+        + (torch.logsumexp(scaled_losses, dim=1) - math.log(pnl.shape[1])) / RISK_AVERSION
+    )
+    # Divide before summing so finite group risks cannot overflow the mean.
+    return (risks / pnl.shape[0]).sum()
 
 
 def _episode(seed: int) -> ReplayEpisode:

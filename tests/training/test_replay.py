@@ -4,6 +4,7 @@ AI assistance: ChatGPT. Expected amounts come from hand calculation and #5.
 """
 
 from math import cosh, inf, log, nextafter
+from sys import float_info
 
 import pytest
 
@@ -275,6 +276,23 @@ def test_entropic_risk_weights_groups_equally_and_uses_all_episodes():
     )
     with pytest.raises(ValueError, match="five commission groups"):
         entropic_risk({0.0: [0.0]})
-    for invalid in ([], [float("inf")]):
+    for invalid in ([], [float("inf")], [float("-inf")], [float("nan")]):
         with pytest.raises(ValueError, match="finite normalized P&L"):
             entropic_risk(dict.fromkeys(COMMISSION_GRID, invalid))
+
+
+@pytest.mark.parametrize(
+    "pnl, expected",
+    [
+        ([1e307], -1e307),
+        ([-1e307], 1e307),
+        ([1e308, 1e308], -1e308),
+        ([-1e308, -1e308], 1e308),
+        ([float_info.max, float_info.max], -float_info.max),
+        ([-float_info.max, -float_info.max], float_info.max),
+        ([-float_info.max, float_info.max], float_info.max),
+        ([float_info.max, 0.0], -log(2) / RISK_AVERSION),
+    ],
+)
+def test_entropic_risk_preserves_finite_extreme_pnl(pnl, expected):
+    assert entropic_risk(dict.fromkeys(COMMISSION_GRID, pnl)) == pytest.approx(expected)

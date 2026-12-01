@@ -304,10 +304,10 @@ def entropic_risk(pnl_by_commission: Mapping[float, Sequence[float]]) -> float:
     risks = []
     for commission in COMMISSION_GRID:
         values = pnl_by_commission[commission]
-        scaled_losses = [-RISK_AVERSION * pnl for pnl in values]
-        if not scaled_losses or any(not isfinite(loss) for loss in scaled_losses):
+        if len(values) == 0 or any(not isfinite(pnl) for pnl in values):
             raise ValueError("each commission group needs finite normalized P&L")
-        maximum = max(scaled_losses)
-        mean_exp = fsum(exp(loss - maximum) for loss in scaled_losses) / len(scaled_losses)
-        risks.append((maximum + log(mean_exp)) / RISK_AVERSION)
+        # Center before scaling so finite extreme P&L cannot overflow the offset.
+        worst = min(values)
+        mean_exp = fsum(exp(-RISK_AVERSION * (pnl - worst)) for pnl in values) / len(values)
+        risks.append(-worst + log(mean_exp) / RISK_AVERSION)
     return fsum(risk / len(COMMISSION_GRID) for risk in risks)
