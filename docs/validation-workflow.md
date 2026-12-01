@@ -76,6 +76,13 @@ pyr -m finmath.market_handoff prepare --registry "$work/registry.json" \
 
 В `handoff/candidate` лежат точные веса и versioned metadata. В `handoff/market-plan.json` находятся 1000 запланированных ячеек для 50 validation seeds, четырёх политик и пяти комиссий. За выполнение матрицы, реальные исполнения и графики отвечает команда рынка. Для следующего шага сохраните выведенный `handoff_sha256`. Требования к источнику рыночных данных, команде `finalize` и существующему freeze validator описаны в [контракте передачи](market-handoff.md).
 
+Для одной ячейки из плана можно получить точный конфиг и аргументы Rust без ручного переноса полуширины или имени checkpoint. Команда сохраняет `config.json`, печатает JSON-массив аргументов для `run_scenario` и оставляет выполнение симулятору #15. Подставьте значение `handoff_sha`, полученное на предыдущем шаге.
+
+```bash
+pyr scripts/prepare_market_cell.py --handoff "$work/handoff" --handoff-sha256 "$handoff_sha" \
+  --scenario-id validation-30017-band-10bps --output-dir "$work/cell-30017-band-10bps"
+```
+
 ## Отдельно воспроизвести обучающий smoke
 
 ```bash

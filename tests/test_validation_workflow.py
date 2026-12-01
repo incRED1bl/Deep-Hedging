@@ -1,8 +1,11 @@
 """Drive the offline selection and market plan with static fixtures through their CLI parsers."""
 
 import json
+import subprocess
+import sys
 from dataclasses import asdict, replace
 from itertools import product
+from pathlib import Path
 
 import pytest
 from test_validation_jobs import make_planned_bundles
@@ -99,6 +102,37 @@ def test_planned_training_to_market_handoff(tmp_path, monkeypatch, capsys):
         for r in cells
         if r["policy"] == "band"
     )
+    script = Path(__file__).resolve().parents[1] / "scripts/prepare_market_cell.py"
+    for policy in ("dl", "band"):
+        scenario_id = f"validation-30017-{policy}-10bps"
+        cell = next(cell for cell in cells if cell["scenario_id"] == scenario_id)
+        destination = tmp_path / scenario_id
+        argv = json.loads(
+            subprocess.check_output(
+                [
+                    sys.executable,
+                    str(script),
+                    "--handoff",
+                    str(output),
+                    "--handoff-sha256",
+                    handoff["handoff_sha256"],
+                    "--scenario-id",
+                    scenario_id,
+                    "--output-dir",
+                    str(destination),
+                ]
+            )
+        )
+        assert sha256_file(Path(argv[0])) == cell["effective_config_sha256"]
+        assert not Path(argv[2]).exists()
+        if policy == "dl":
+            assert argv[1] == "neural"
+            assert argv[3] == "--checkpoint"
+            assert sha256_file(Path(argv[4])) == selected["model"]["checkpoint_sha256"]
+        else:
+            assert argv[1] == "band"
+            assert argv[3] == "--band-width"
+            assert float(argv[4]) == selected["band_width_by_fee_bps"]["10"]
     assert not (output / "interactive-validation.json").exists()
 
     with pytest.raises(SystemExit) as blocked:
