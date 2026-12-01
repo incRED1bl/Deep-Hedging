@@ -8,6 +8,10 @@ publish = false
 name = "scenario"
 harness = false
 
+[[bench]]
+name = "market_steps"
+harness = false
+
 [dependencies]
 libm = "0.2"
 serde = { version = "1", features = ["derive"] }

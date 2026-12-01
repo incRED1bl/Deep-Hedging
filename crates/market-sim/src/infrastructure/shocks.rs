@@ -4,6 +4,7 @@ use crate::application::ports::{ShockAddress, ShockSource};
 pub struct SeededShocks;
 
 impl ShockSource for SeededShocks {
+    #[inline]
     fn draw(&self, address: ShockAddress) -> u64 {
         let agent = address.agent.map_or(0, |id| u64::from(id.get()) + 1);
         let time_and_draw = (u64::from(address.step.get()) << 32) | u64::from(address.draw_index);
