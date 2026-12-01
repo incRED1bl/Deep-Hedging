@@ -5,6 +5,8 @@ AI assistance: ChatGPT; inputs and tolerances are explicit below.
 
 import json
 import math
+from decimal import localcontext
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -345,3 +347,76 @@ def test_delta_only_and_full_pricing_share_terms(spot, days, sigma, rate):
 def test_delta_only_preserves_invalid_input_rejection(args):
     with pytest.raises(ValueError):
         funded_call_delta(*args)
+
+
+@pytest.mark.parametrize("sigma", [0, 1e-20])
+def test_two_year_funded_boundary_and_adjacent_floats(sigma):
+    boundary = 92.204489934
+    assert float(Fraction("101.90071") * Fraction(5040, 5041) ** 504) == boundary
+    for spot, expected in [
+        (math.nextafter(boundary, 0), 0),
+        (boundary, 0.5),
+        (math.nextafter(boundary, math.inf), 1),
+    ]:
+        assert funded_call_delta(spot, 101.90071, 504, sigma, 0.05) == expected
+        call = funded_european_call(spot, 101.90071, 504, sigma, 0.05)
+        assert call.delta == expected
+        if sigma == 0:
+            assert call.price == max(spot - boundary, 0)
+        elif spot == boundary:
+            assert call.price == pytest.approx(
+                boundary * math.erf(sigma * math.sqrt(2) / (2 * math.sqrt(2))),
+                rel=1e-14,
+                abs=0,
+            )
+
+
+@pytest.mark.parametrize("days", [1, 20, 107, 108, 252, 504, 1024, 4096, 8192])
+@pytest.mark.parametrize("rate_units", [-126_000_000_000, -50_000_000, -1, 0, 1, 50_000_000])
+def test_funded_boundaries_against_unbounded_rational_oracle(days, rate_units):
+    # Independent exact powers cross the old 4096-bit cutoff in both directions.
+    strike = 101.90071
+    exact = Fraction(str(strike)) * Fraction(252_000_000_000, 252_000_000_000 + rate_units) ** days
+    try:
+        boundary = float(exact)
+    except OverflowError:
+        boundary = math.inf
+    if not math.isfinite(boundary):
+        assert funded_call_delta(1, strike, days, 0, rate_units / 1e9) == 0
+        assert funded_european_call(1, strike, days, 0, rate_units / 1e9).price == 0
+        return
+    if boundary == 0:
+        assert funded_call_delta(1, strike, days, 0, rate_units / 1e9) == 1
+        assert funded_european_call(1, strike, days, 0, rate_units / 1e9).price == 1
+        return
+    for spot, expected in [
+        (math.nextafter(boundary, 0), 0),
+        (boundary, 0.5),
+        (math.nextafter(boundary, math.inf), 1),
+    ]:
+        for sigma in (0, 1e-20):
+            args = (spot, strike, days, sigma, rate_units / 1e9)
+            assert funded_call_delta(*args) == expected
+            assert funded_european_call(*args).delta == expected
+
+
+def test_discrete_funding_is_independent_of_decimal_context():
+    with localcontext() as context:
+        context.prec = 3
+        context.Emax = 9
+        context.Emin = -9
+        assert funded_call_delta(92.204489934, 101.90071, 504, 0, 0.05) == 0.5
+
+
+def test_discrete_premium_cash_rounding_for_kaggle_replay():
+    premium = funded_european_call(1_000_000, 1_000_000, 20, 0, 0.06).price
+    assert Instrument(9, 1, 1_000_000).price_units(premium) == 4_750_020_757_668
+
+
+@pytest.mark.parametrize("rate,expected", [(-0.05, 0), (0, 0.5), (0.05, 1)])
+def test_maximum_uint32_horizon_for_both_funded_entry_points(rate, expected):
+    args = (100, 100, 2**32 - 1, 0, rate)
+    assert funded_call_delta(*args) == expected
+    value = funded_european_call(*args)
+    assert value.delta == expected
+    assert value.price == (100 if expected == 1 else 0)

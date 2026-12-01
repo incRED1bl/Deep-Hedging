@@ -5,11 +5,14 @@ AI assistance: ChatGPT; checked against analytic limits and finite differences.
 """
 
 from dataclasses import dataclass
+from decimal import MAX_EMAX, MIN_EMIN, ROUND_CEILING, ROUND_FLOOR, Context, Decimal
 from fractions import Fraction
 from math import erf, erfc, exp, isfinite, log, log1p, pi, sqrt
 from sys import float_info
 
 from .accounting import RATE_SCALE, _rate_units
+
+_Discount = tuple[Fraction, int]
 
 
 @dataclass(frozen=True)
@@ -71,19 +74,50 @@ def funded_call_delta(
 
 def _funding_inputs(
     remaining_days: int, annual_simple_rate: float, days_per_year: int
-) -> tuple[float, Fraction | None]:
+) -> tuple[float, _Discount]:
     if type(remaining_days) is not int or not 0 <= remaining_days < 2**32:
         raise ValueError("remaining days must be a uint32 integer")
     rate = funding_to_continuous_rate(annual_simple_rate, days_per_year)
     principal = RATE_SCALE * days_per_year
     ratio = Fraction(principal, principal + _rate_units(annual_simple_rate))
-    # Exact powers cover every u64 price-grid boundary; bound work on huge horizons.
-    discount = (
-        ratio**remaining_days
-        if max(ratio.numerator, ratio.denominator).bit_length() * remaining_days <= 4096
-        else None
-    )
-    return rate, discount
+    return rate, (ratio, remaining_days)
+
+
+def _rounded_funded_strike(strike: float, discount: _Discount) -> float:
+    """Round K * ratio**days once, without an unbounded exact integer power.
+
+    Small powers are cheap to compute exactly. Larger powers use directed
+    decimal arithmetic: both endpoints enclose the exact rational result.
+    Increase precision until both round to the same binary64 number. Work
+    scales with log(days), rather than constructing integers of O(days) bits.
+    """
+    ratio, days = discount
+    if max(ratio.numerator, ratio.denominator).bit_length() * days <= 4096:
+        try:
+            return float(Fraction(str(strike)) * ratio**days)
+        except OverflowError:
+            return float("inf")
+    precision = 36
+    while True:
+        down = Context(prec=precision, rounding=ROUND_FLOOR, Emax=MAX_EMAX, Emin=MIN_EMIN)
+        up = Context(prec=precision, rounding=ROUND_CEILING, Emax=MAX_EMAX, Emin=MIN_EMIN)
+        numerator, denominator = Decimal(ratio.numerator), Decimal(ratio.denominator)
+        lower = down.divide(numerator, denominator)
+        upper = up.divide(numerator, denominator)
+        low_value = high_value = Decimal(str(strike))
+        exponent = days
+        while exponent:
+            if exponent & 1:
+                low_value = down.multiply(low_value, lower)
+                high_value = up.multiply(high_value, upper)
+            exponent >>= 1
+            if exponent:
+                lower = down.multiply(lower, lower)
+                upper = up.multiply(upper, upper)
+        low_float, high_float = float(low_value), float(high_value)
+        if low_float == high_float:
+            return low_float
+        precision *= 2
 
 
 def european_call(
@@ -109,7 +143,7 @@ def _european_call(
     volatility: float,
     rate: float,
     *,
-    discount: Fraction | None = None,
+    discount: _Discount | None = None,
 ) -> CallMetrics:
     discounted_strike, gap, total_vol, forward_log = _call_inputs(
         spot, strike, years, volatility, rate, discount=discount
@@ -151,7 +185,7 @@ def _call_inputs(
     volatility: float,
     rate: float,
     *,
-    discount: Fraction | None = None,
+    discount: _Discount | None = None,
 ) -> tuple[float, float, float, float]:
     """Shared validation and numerical terms for full pricing and delta-only queries."""
     if not all(isfinite(value) for value in (spot, strike, years, volatility, rate)):
@@ -164,7 +198,7 @@ def _call_inputs(
     log_discount = -rate * years
     try:
         discounted_strike = (
-            float(Fraction(str(strike)) * discount)
+            _rounded_funded_strike(strike, discount)
             if discount is not None
             else strike * exp(log_discount)
         )
