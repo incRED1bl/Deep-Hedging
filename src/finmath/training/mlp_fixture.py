@@ -5,6 +5,7 @@
 import argparse
 import json
 import math
+import os
 import platform
 import random
 import statistics
@@ -47,12 +48,24 @@ class ReplayBatch:
     premium: Tensor
 
     @classmethod
-    def from_episodes(cls, episodes: Sequence[ReplayEpisode]) -> "ReplayBatch":
+    def from_episodes(
+        cls, episodes: Sequence[ReplayEpisode], *, device: str | torch.device = "cpu"
+    ) -> "ReplayBatch":
         return cls(
-            torch.tensor([episode.spot for episode in episodes], dtype=torch.float64),
-            torch.tensor([episode.vol_observed for episode in episodes], dtype=torch.float64),
-            torch.tensor([episode.strike for episode in episodes], dtype=torch.float64),
-            torch.tensor([episode.premium_per_share for episode in episodes], dtype=torch.float64),
+            torch.tensor(
+                [episode.spot for episode in episodes], dtype=torch.float64, device=device
+            ),
+            torch.tensor(
+                [episode.vol_observed for episode in episodes], dtype=torch.float64, device=device
+            ),
+            torch.tensor(
+                [episode.strike for episode in episodes], dtype=torch.float64, device=device
+            ),
+            torch.tensor(
+                [episode.premium_per_share for episode in episodes],
+                dtype=torch.float64,
+                device=device,
+            ),
         )
 
     def select(self, indices: Tensor) -> "ReplayBatch":
@@ -257,25 +270,25 @@ def _verify(
     }
     tensor = normalized_pnl(
         model,
-        ReplayBatch.from_episodes(episodes),
+        ReplayBatch.from_episodes(episodes, device=commissions.device),
         terms,
         commissions,
         opening_cash=-20,
         opening_position=2,
-        fill_fractions=torch.tensor(fractions),
+        fill_fractions=commissions.new_tensor(fractions),
     )
-    expected_pnl = torch.tensor(list(scalar.values()), dtype=torch.float64)
+    expected_pnl = commissions.new_tensor(list(scalar.values()))
     torch.testing.assert_close(tensor, expected_pnl, atol=1e-12, rtol=0)
     torch.testing.assert_close(
         _risk(tensor),
-        torch.tensor(entropic_risk(scalar), dtype=torch.float64),
+        commissions.new_tensor(entropic_risk(scalar)),
         atol=1e-12,
         rtol=0,
     )
     targets = checkpoint.target_fractions(rows)
     torch.testing.assert_close(
-        model(torch.tensor(rows, dtype=torch.float64)),
-        torch.tensor(targets, dtype=torch.float64),
+        model(commissions.new_tensor(rows)),
+        commissions.new_tensor(targets),
         atol=1e-12,
         rtol=0,
     )
@@ -298,21 +311,27 @@ def _write_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload, allow_nan=False, indent=2) + "\n", encoding="utf-8")
 
 
-def run_fixture(output: Path) -> None:
+def run_fixture(output: Path, *, device: str = "cpu") -> None:
+    if device not in ("cpu", "cuda"):
+        raise ValueError("fixture device must be cpu or cuda")
+    if device == "cuda":
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+        if not torch.cuda.is_available():
+            raise ValueError("CUDA fixture requested but no CUDA device is available")
     torch.manual_seed(SEED)
     torch.set_num_threads(1)
     torch.use_deterministic_algorithms(True)
-    train = ReplayBatch.from_episodes([_episode(seed) for seed in TRAIN_SEEDS])
+    train = ReplayBatch.from_episodes([_episode(seed) for seed in TRAIN_SEEDS], device=device)
     validation_episodes = [_episode(seed) for seed in VALIDATION_SEEDS]
-    validation = ReplayBatch.from_episodes(validation_episodes)
-    commissions = torch.tensor(COMMISSION_GRID, dtype=torch.float64)
-    model = FixturePolicy(train, TERMS, commissions)
+    validation = ReplayBatch.from_episodes(validation_episodes, device=device)
+    commissions = torch.tensor(COMMISSION_GRID, dtype=torch.float64, device=device)
+    model = FixturePolicy(train, TERMS, commissions).to(device)
     initial = tuple(parameter.detach().clone() for parameter in model.parameters())
     optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE)
     epoch_metrics = []
     for _ in range(EPOCHS):
         for indices in torch.randperm(len(TRAIN_SEEDS)).split(BATCH_SIZE):
-            fit_batch(model, optimizer, train.select(indices), TERMS, commissions)
+            fit_batch(model, optimizer, train.select(indices.to(device)), TERMS, commissions)
         with torch.no_grad():
             epoch_metrics.append(
                 {
@@ -359,8 +378,8 @@ def run_fixture(output: Path) -> None:
             "runtime": {
                 "python": platform.python_version(),
                 "pytorch": torch.__version__,
-                "cuda": torch.version.cuda,
-                "device": "cpu",
+                "cuda": torch.version.cuda if device == "cuda" else None,
+                "device": str(next(model.parameters()).device),
             },
             "metrics": epoch_metrics,
             "checks": checks,
