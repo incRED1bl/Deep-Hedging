@@ -719,10 +719,46 @@ def recover(
     if (pending.exists() or pending.is_symlink()) and _read(pending) != record:
         raise ValueError("staged identity differs from the unconfirmed submission")
     with TemporaryDirectory() as temporary:
-        _kaggle("pull", f"{record['kernel']}/{version}", "-p", temporary)
-        code = Path(temporary) / (record["kernel"].split("/")[-1] + ".py")
+        _kaggle("pull", f"{record['kernel']}/{version}", "-p", temporary, "--metadata")
+        root = Path(temporary)
+        code = root / (record["kernel"].split("/")[-1] + ".py")
         if code.is_symlink() or not code.is_file() or sha256_file(code) != record["script_sha256"]:
             raise ValueError("remote version source differs from the staged script")
+        metadata = _read(root / METADATA)
+    expected = _metadata(record) | {"code_file": code.name, "enable_tpu": False}
+    fields = (
+        "id",
+        "code_file",
+        "language",
+        "kernel_type",
+        "is_private",
+        "enable_internet",
+        "enable_gpu",
+        "enable_tpu",
+        "competition_sources",
+        "kernel_sources",
+        "model_sources",
+    )
+    if record["accelerator"] is not None:
+        fields += ("machine_shape",)
+    for field in fields:
+        actual, wanted = metadata.get(field), expected[field]
+        if type(actual) is not type(wanted) or actual != wanted:
+            raise ValueError(f"remote version metadata differs for {field}")
+
+    pinned_image = record["docker_image"]
+    image = metadata.get("docker_image")
+    if pinned_image is not None and isinstance(image, str):
+        digest = re.fullmatch(rf"(?:[^@]+@)?(sha256:{HASH})", image)
+        if digest and not pinned_image.endswith(f"@{digest[1]}"):
+            raise ValueError("remote version metadata differs for docker_image")
+
+    sources, release = metadata.get("dataset_sources"), record["release"]
+    if sources != expected["dataset_sources"]:
+        if release is None or sources != [release["dataset"]]:
+            raise ValueError("remote version metadata differs for dataset_sources")
+        # A slug-only response cannot attest which version the kernel mounted.
+        _verify_published_release(release)
     return _receipt(output, record, version)
 
 

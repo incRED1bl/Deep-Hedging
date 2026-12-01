@@ -525,23 +525,122 @@ def test_push_and_pull_exact_version(staged, tmp_path, monkeypatch):
     assert delays == [5, 10, 20]
 
 
-def test_recover_only_identical_remote_source(staged, tmp_path, monkeypatch):
-    directory, record = staged
-    source = (directory / k.CODE).read_bytes()
-    remote = iter((b"other script", source))
+def _mock_remote_version(monkeypatch, directory, *, changes=None, source=None):
+    staged = json.loads((directory / k.METADATA).read_bytes())
+    # Kaggle CLI 2.2.5 gives the script a slug-based filename and can omit the image digest.
+    metadata = staged | {
+        "code_file": "replay-fixture.py",
+        "title": "Replay Fixture",
+        "enable_tpu": False,
+        "id_no": 1234,
+        "keywords": [],
+        "docker_image": "",
+        "machine_shape": staged.get("machine_shape", "None"),
+    }
+    metadata.pop("docker_image_pinning_type", None)
+    if changes:
+        metadata.update(changes)
 
-    def kaggle(*args):
-        assert args[:3] == ("pull", KERNEL + "/3", "-p")
-        (Path(args[3]) / "replay-fixture.py").write_bytes(next(remote))
-        return ""
+    def kaggle(command, handle, path_flag, path, metadata_flag):
+        assert (command, handle, path_flag, metadata_flag) == (
+            "pull",
+            KERNEL + "/3",
+            "-p",
+            "--metadata",
+        )
+        root = Path(path)
+        script = source if source is not None else (directory / k.CODE).read_bytes()
+        (root / "replay-fixture.py").write_bytes(script)
+        (root / k.METADATA).write_text(json.dumps(metadata))
 
     monkeypatch.setattr(k, "_kaggle", kaggle)
+
+
+def test_recover_only_identical_remote_source(staged, tmp_path, monkeypatch):
+    directory, record = staged
+    _mock_remote_version(monkeypatch, directory, source=b"other script")
     receipt = tmp_path / "submission.json"
     k._write(k._pending(receipt), record)
     with pytest.raises(ValueError, match="remote version source differs"):
         k.recover(directory, receipt, version=3)
     assert not receipt.exists()
+
+    _mock_remote_version(monkeypatch, directory)
     assert k.recover(directory, receipt, version=3) == record | {"kernel_version": 3}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("id", "other/replay-fixture"),
+        ("is_private", False),
+        ("is_private", 1),
+        ("enable_internet", True),
+        ("enable_tpu", True),
+        ("enable_gpu", False),
+        ("machine_shape", "NvidiaL4"),
+        ("competition_sources", ["example/competition"]),
+        ("dataset_sources", ["example/other-dataset"]),
+        ("docker_image", f"gcr.io/kaggle-gpu-images/python@sha256:{'a' * 64}"),
+    ],
+)
+def test_recover_rejects_mismatched_gpu_fixture_metadata(
+    committed_sources, tmp_path, monkeypatch, field, value
+):
+    _, commit = committed_sources
+    directory = tmp_path / "stage"
+    record = k.stage(
+        directory,
+        commit=commit,
+        kernel=KERNEL,
+        title=TITLE,
+        accelerator="NvidiaTeslaT4",
+        docker_image=IMAGE,
+        run_timeout_seconds=900,
+    )
+    receipt = tmp_path / "receipt.json"
+    _mock_remote_version(monkeypatch, directory, changes={field: value})
+    with pytest.raises(ValueError, match=f"remote version metadata differs for {field}"):
+        k.recover(directory, receipt, version=3)
+    assert not receipt.exists()
+
+    _mock_remote_version(monkeypatch, directory)
+    assert k.recover(directory, receipt, version=3) == record | {"kernel_version": 3}
+
+
+@pytest.mark.parametrize(
+    ("source", "bad_manifest", "error"),
+    [
+        ("example/exogenous-release/17", False, None),
+        ("example/exogenous-release", False, None),
+        ("example/exogenous-release", True, "wrong manifest SHA256"),
+        ("example/exogenous-release/18", False, "differs for dataset_sources"),
+        ("example/another-release", False, "differs for dataset_sources"),
+    ],
+)
+def test_release_recovery_requires_matching_source_and_checks_pin_for_slug_only(
+    release_job, monkeypatch, source, bad_manifest, error
+):
+    config, _ = release_job
+    job = workflow.read_job(config)
+    monkeypatch.setattr(k, "validate_release", lambda path, release: None)
+    record = job.prepare()
+    _mock_remote_version(monkeypatch, job.stage, changes={"dataset_sources": [source]})
+    checks = []
+
+    def verify(release):
+        checks.append(release)
+        if bad_manifest:
+            raise ValueError("published Kaggle dataset has a wrong manifest SHA256")
+
+    monkeypatch.setattr(k, "_verify_published_release", verify)
+    if error is None:
+        assert k.recover(job.stage, job.receipt, version=3) == record | {"kernel_version": 3}
+    else:
+        with pytest.raises(ValueError, match=error):
+            k.recover(job.stage, job.receipt, version=3)
+        assert not job.receipt.exists()
+    assert checks == ([RELEASE] if source == RELEASE["dataset"] else [])
 
 
 @pytest.mark.parametrize("tamper", ["traversal", "hash", "identity", "incomplete"])

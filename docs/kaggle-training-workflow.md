@@ -49,13 +49,15 @@ uv run --locked --group release --group kaggle python scripts/kaggle_job.py --co
 
 Скрипт перепроверяет stage и данные, сверяет опубликованный manifest по точной версии через read-only API и выполняет одну отправку. В metadata передаётся `owner/slug/version`. В установленном CLI 2.2.5 парсер принимает такую форму и передаёт её в запрос сохранения kernel. Сервисное поведение всё равно проверяется внутри job через независимый SHA256 смонтированного manifest. Kernel с выключенным интернетом проверяет входы, версии библиотек и CUDA до создания optimizer. При несовпадении версии, хеша или отсутствии GPU работа завершается с ошибкой. [Код Kaggle CLI 2.2.5](https://github.com/Kaggle/kaggle-cli/blob/v2.2.5/src/kaggle/api/kaggle_api_extended.py)
 
-Успешная отправка сохраняет в receipt **фактический** номер версии kernel. При сообщении `submission unconfirmed` сохраните stage и проверьте историю версий kernel в Kaggle. Возьмите номер созданной версии и восстановите receipt. Команда сверит удалённый скрипт со снимком этого запуска.
+Успешная отправка сохраняет в receipt **фактический** номер версии kernel. При сообщении `submission unconfirmed` сохраните stage и проверьте историю версий kernel в Kaggle. Возьмите номер созданной версии и восстановите receipt. Команда сверит скрипт конкретной версии и проверит параметры, которые возвращает Kaggle, включая приватность, отключённый интернет, ускоритель и источники данных.
 
 ```bash
 uv run --locked --group release --group kaggle python scripts/kaggle_job.py --config "$config" recover --version "$version"
 ```
 
 Повторный `submit` после тайм-аута может создать второй job. Для восстановления используется `recover`.
+
+Kaggle может вернуть источник данных как `owner/slug`. Тогда `recover` отдельно скачивает manifest закреплённой версии и проверяет его SHA256. Проверка смонтированных данных выполняется внутри job. Receipt хранит запрошенный digest образа. Фактический digest можно сверить, когда API его возвращает.
 
 ## Статус, логи и скачивание
 
@@ -72,7 +74,7 @@ uv run --locked --group release python scripts/kaggle_job.py --config "$config" 
 
 ## Проверить исполнение на GPU с синтетическими данными
 
-Вызовите `finmath.kaggle_kernel.stage` с адресом отдельного kernel, полным SHA, `accelerator="NvidiaTeslaT4"` и `run_timeout_seconds=900`. Fixture использует встроенные данные и по умолчанию запускается на CPU. Для GPU можно добавить digest образа в `docker_image`. Отправьте подготовленный каталог через `push`, сохраните receipt и передайте его в `status`, `logs` и `pull`. При неоднозначном ответе отправки `recover` проверяет исходник конкретной версии. В результате `run.json` указывает `purpose="synthetic_fixture"` и фактическое устройство.
+Вызовите `finmath.kaggle_kernel.stage` с адресом отдельного kernel, полным SHA, `accelerator="NvidiaTeslaT4"` и `run_timeout_seconds=900`. Fixture использует встроенные данные и по умолчанию запускается на CPU. Для GPU можно добавить digest образа в `docker_image`. Отправьте подготовленный каталог через `push`, сохраните receipt и передайте его в `status`, `logs` и `pull`. При неоднозначном ответе отправки `recover` проверяет исходник и доступные метаданные конкретной версии. В результате `run.json` указывает `purpose="synthetic_fixture"` и фактическое устройство.
 
 ## Подготовить входы freeze после отбора #16
 
