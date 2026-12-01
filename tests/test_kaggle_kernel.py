@@ -209,6 +209,87 @@ for name, module in sys.modules.items():
     )
 
 
+def test_runtime_probe_runs_research_gate_from_committed_zip(committed_sources, tmp_path):
+    import platform
+    import sysconfig
+
+    torch = pytest.importorskip("torch")
+    numpy = pytest.importorskip("numpy")
+    _, commit = committed_sources
+    stage = tmp_path / "probe"
+    runtime = {
+        "python": platform.python_version(),
+        "torch": str(torch.__version__),
+        "numpy": str(numpy.__version__),
+        "cuda": "13.0",
+    }
+    receipt = k.stage(
+        stage,
+        commit=commit,
+        kernel=KERNEL,
+        title=TITLE,
+        runtime=runtime,
+        accelerator="NvidiaTeslaT4",
+        docker_image=IMAGE,
+        run_timeout_seconds=600,
+    )
+    isolated = tmp_path / "empty-cwd"
+    isolated.mkdir()
+    output = tmp_path / "working"
+    # Inject only CUDA availability on a CPU worker. Ignore checkout paths and editable installs.
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            """
+import runpy
+import sys
+from pathlib import Path
+from zipimport import zipimporter
+
+script, output, packages = sys.argv[1:]
+sys.path.append(packages)
+import torch
+
+torch.cuda.is_available = lambda: True
+torch.cuda.get_device_name = lambda _: "simulated GPU"
+torch.version.cuda = "13.0"
+def no_optimizer(*args, **kwargs):
+    raise AssertionError("runtime-only probe constructed an optimizer")
+torch.optim.Adam = no_optimizer
+
+sys.argv = [script, "--output", output]
+runpy.run_path(script, run_name="__main__")
+assert "finmath.training.kaggle_train" in sys.modules
+for name, module in sys.modules.items():
+    if name == "finmath" or name.startswith("finmath."):
+        loader = module.__spec__.loader
+        assert isinstance(loader, zipimporter) and Path(loader.archive).name == "source.zip", name
+""",
+            str(stage / k.CODE),
+            str(output),
+            sysconfig.get_path("purelib"),
+        ],
+        cwd=isolated,
+        check=True,
+        timeout=60,
+    )
+    with ZipFile(output / k.RESULT) as result:
+        assert set(result.namelist()) == {k.PROVENANCE, "run.json"}
+        assert json.loads(result.read(k.PROVENANCE))["identity"] == k._identity(receipt)
+        observed = json.loads(result.read("run.json"))
+    assert observed["purpose"] == "runtime_probe"
+    assert observed["runtime"]["expected"] == {
+        "python": runtime["python"],
+        "pytorch": runtime["torch"],
+        "cuda": runtime["cuda"],
+        "numpy": runtime["numpy"],
+    }
+    assert observed["runtime"]["device_name"] == "simulated GPU"
+
+
 @pytest.mark.parametrize("image", [None, IMAGE], ids=["default-image", "pinned-image"])
 def test_gpu_fixture_submits_with_remote_limit_and_dispatches_cuda(
     committed_sources, tmp_path, monkeypatch, image
@@ -626,7 +707,9 @@ def test_release_recovery_requires_matching_source_and_checks_pin_for_slug_only(
     job = workflow.read_job(config)
     monkeypatch.setattr(k, "validate_release", lambda path, release: None)
     record = job.prepare()
-    _mock_remote_version(monkeypatch, job.stage, changes={"dataset_sources": [source]})
+    _mock_remote_version(
+        monkeypatch, job.stage, changes={"dataset_sources": [source], "docker_image": IMAGE}
+    )
     checks = []
 
     def verify(release):
@@ -642,6 +725,26 @@ def test_release_recovery_requires_matching_source_and_checks_pin_for_slug_only(
             k.recover(job.stage, job.receipt, version=3)
         assert not job.receipt.exists()
     assert checks == ([RELEASE] if source == RELEASE["dataset"] else [])
+
+
+@pytest.mark.parametrize(
+    ("image", "error"),
+    [
+        (None, "lacks a recognizable docker_image digest"),
+        ("gcr.io/kaggle-gpu-images/python:latest", "lacks a recognizable docker_image digest"),
+        ("sha256:" + "a" * 64, "differs for docker_image"),
+    ],
+)
+def test_release_recovery_requires_observed_image(release_job, monkeypatch, image, error):
+    config, _ = release_job
+    job = workflow.read_job(config)
+    monkeypatch.setattr(k, "validate_release", lambda path, release: None)
+    job.prepare()
+    _mock_remote_version(monkeypatch, job.stage, changes={"docker_image": image})
+
+    with pytest.raises(ValueError, match=error):
+        k.recover(job.stage, job.receipt, version=3)
+    assert not job.receipt.exists()
 
 
 @pytest.mark.parametrize("tamper", ["traversal", "hash", "identity", "incomplete"])

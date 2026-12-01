@@ -189,8 +189,10 @@ def risk_by_commission(pnl: Tensor) -> Tensor:
 
 
 def mean_commission_risk(risks: Tensor) -> Tensor:
-    # Divide before summing so finite group risks cannot overflow the mean.
-    return (risks / risks.numel()).sum()
+    # Keep every term in [-1, 1] so reduction order cannot overflow the mean.
+    # Detach the scale to preserve a uniform gradient, including ties.
+    scale = risks.detach().abs().amax().clamp_min(1.0)
+    return (risks / scale).mean() * scale
 
 
 def _risk(pnl: Tensor) -> Tensor:

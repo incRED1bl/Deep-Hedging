@@ -19,7 +19,7 @@ from finmath.training.replay import (
 torch = pytest.importorskip("torch")
 np = pytest.importorskip("numpy")
 
-from finmath.training.kaggle_train import _batch, _runtime  # noqa: E402
+from finmath.training.kaggle_train import _batch, _runtime, run_training  # noqa: E402
 from finmath.training.mlp_fixture import (  # noqa: E402
     FixturePolicy,
     normalized_pnl,
@@ -27,7 +27,7 @@ from finmath.training.mlp_fixture import (  # noqa: E402
 )
 
 RUNTIME_PINS = {
-    "expected_python": "3.12.12",
+    "expected_python": "3.13.16",
     "expected_torch": "2.11.0+cu130",
     "expected_numpy": "2.1.3",
     "expected_cuda": "13.0",
@@ -49,12 +49,12 @@ def compatible_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(torch, "__version__", "2.11.0+cu130")
     monkeypatch.setattr(torch.version, "cuda", "13.0")
     monkeypatch.setattr(np, "__version__", "2.1.3")
-    monkeypatch.setattr("platform.python_version", lambda: "3.12.12")
+    monkeypatch.setattr("platform.python_version", lambda: "3.13.16")
 
 
 def test_cuda_runtime_records_pinned_versions(compatible_gpu: None) -> None:
     device, runtime = _runtime("cuda", **RUNTIME_PINS)
-    versions = {"python": "3.12.12", "pytorch": "2.11.0+cu130", "numpy": "2.1.3", "cuda": "13.0"}
+    versions = {"python": "3.13.16", "pytorch": "2.11.0+cu130", "numpy": "2.1.3", "cuda": "13.0"}
     assert device.type == "cuda"
     assert runtime == versions | {
         "device": "cuda",
@@ -77,6 +77,28 @@ def test_cuda_runtime_rejects_mismatched_versions(
 ) -> None:
     with pytest.raises(ValueError, match=rf"runtime {name} mismatch"):
         _runtime("cuda", **(RUNTIME_PINS | {field: value}))
+
+
+def test_runtime_mismatch_precedes_release_and_optimizer(
+    compatible_gpu: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def unexpected_call(*args: object, **kwargs: object) -> None:
+        pytest.fail("runtime mismatch must stop before release preflight and optimizer")
+
+    monkeypatch.setattr("finmath.training.kaggle_train.preflight_training_release", unexpected_call)
+    monkeypatch.setattr(torch.optim, "Adam", unexpected_call)
+    output = tmp_path / "output"
+    with pytest.raises(ValueError, match="runtime numpy mismatch"):
+        run_training(
+            tmp_path / "release",
+            tmp_path / "pin.json",
+            output,
+            source_commit="a" * 40,
+            kernel="test/runtime-mismatch",
+            device="cuda",
+            **(RUNTIME_PINS | {"expected_numpy": "2.5.5"}),
+        )
+    assert not output.exists()
 
 
 @pytest.mark.parametrize(

@@ -240,7 +240,12 @@ def _render_code(identity: dict) -> str:
             field = "risk" if key == "loss" else key
             if type(selection.get(field)) is not type(expected) or selection[field] != expected:
                 raise ValueError(f"{protocol_path}: {field} differs from the training recipe")
-    source = _source_zip(commit, release=release)
+    runtime_only = not release and identity["runtime"] is not None
+    source = _source_zip(commit, release=release or runtime_only)
+    # Older commits must fail at dispatch instead of starting their ungated training fixture.
+    entrypoint = (
+        "run_staged(IDENTITY, runtime_only=True)" if runtime_only else "run_staged(IDENTITY)"
+    )
     canonical = json.loads(_json(identity))
     return (
         "import base64\nimport sys\nfrom pathlib import Path\n"
@@ -252,7 +257,7 @@ def _render_code(identity: dict) -> str:
         "    archive.write_bytes(base64.b64decode(SOURCE))\n"
         "    sys.path.insert(0, str(archive))\n"
         "    from finmath.kaggle_kernel import run_staged\n"
-        "    run_staged(IDENTITY)\n"
+        f"    {entrypoint}\n"
     )
 
 
@@ -339,6 +344,8 @@ def _result_paths(identity: dict, names: set[str]) -> set[str]:
     if len(tracking) != int(identity["tracking"]):
         raise ValueError("unexpected number of W&B run files")
     if identity["release"] is None:
+        if identity["runtime"] is not None:
+            return {"run.json"}
         return {"checkpoint.json", "run.json"} | tracking
     epochs = [f"epoch-{epoch:03d}" for epoch in CHECKPOINT_EPOCHS if epoch <= identity["epochs"]]
     return (
@@ -386,16 +393,26 @@ def _pack_result(root: Path, output: Path, identity: dict) -> None:
         archive_path.rename(output)
 
 
-def run_staged(identity: dict) -> None:
+def run_staged(identity: dict, *, runtime_only: bool = False) -> None:
     """Run the self-contained Python script uploaded by the Kaggle CLI."""
     parser = argparse.ArgumentParser(description="Run staged Kaggle training")
     parser.add_argument("--output", type=Path, default=Path("/kaggle/working"))
     options = parser.parse_args()
+    if runtime_only != (identity["release"] is None and identity["runtime"] is not None):
+        raise ValueError("runtime probe must use the runtime-only entrypoint")
     _new(options.output / RESULT)
     with TemporaryDirectory() as temporary:
         scratch = Path(temporary)
         results = scratch / "results"
-        if identity["release"] is None:
+        if runtime_only:
+            from finmath.training.kaggle_train import _runtime
+
+            _, observed = _runtime(
+                "cuda", **{f"expected_{key}": value for key, value in identity["runtime"].items()}
+            )
+            results.mkdir()
+            _write(results / "run.json", {"purpose": "runtime_probe", "runtime": observed})
+        elif identity["release"] is None:
             from finmath.training.mlp_fixture import run_fixture
 
             run_fixture(results, device="cuda" if identity["accelerator"] else "cpu")
@@ -447,13 +464,10 @@ def _validate_settings(record: dict) -> None:
     mount, runtime = record["mount"], record["runtime"]
     accelerator, image = record["accelerator"], record["docker_image"]
     if release is None:
-        if (
-            any(value is not None for value in (*settings.values(), mount, runtime))
-            or record["tracking"]
-        ):
+        if any(value is not None for value in (*settings.values(), mount)) or record["tracking"]:
             raise ValueError("invalid fixture run settings")
         if accelerator is None:
-            if image is not None:
+            if image is not None or runtime is not None:
                 raise ValueError("fixture image pin requires a GPU accelerator")
             return
         if accelerator != FIXTURE_GPU_ACCELERATOR:
@@ -462,30 +476,34 @@ def _validate_settings(record: dict) -> None:
             raise ValueError(f"GPU fixture timeout must be at most {FIXTURE_GPU_TIMEOUT_LIMIT}s")
         if image is not None and not _matches(image, IMAGE):
             raise ValueError("fixture image pin requires an exact Kaggle Docker image digest")
-        return
-    if not isinstance(release, dict) or _release_pin(release) != release:
-        raise ValueError("invalid staged release pin")
-    if accelerator not in GPU_ACCELERATORS:
-        raise ValueError(
-            f"accelerator must be a supported Kaggle GPU: {', '.join(GPU_ACCELERATORS)}"
-        )
-    if not _matches(image, IMAGE):
-        raise ValueError("release requires an exact Kaggle Docker image digest")
+        if runtime is None:
+            return
+        if image is None:
+            raise ValueError("invalid fixture run settings: runtime probe requires an image digest")
+    else:
+        if not isinstance(release, dict) or _release_pin(release) != release:
+            raise ValueError("invalid staged release pin")
+        if accelerator not in GPU_ACCELERATORS:
+            raise ValueError(
+                f"accelerator must be a supported Kaggle GPU: {', '.join(GPU_ACCELERATORS)}"
+            )
+        if not _matches(image, IMAGE):
+            raise ValueError("release requires an exact Kaggle Docker image digest")
+        if (
+            not isinstance(mount, str)
+            or not Path(mount).is_relative_to("/kaggle/input")
+            or Path(mount) == Path("/kaggle/input")
+            or ".." in Path(mount).parts
+        ):
+            raise ValueError("mount must be an explicit directory under /kaggle/input")
+        from finmath.training.preflight import validate_training_config
+
+        validate_training_config(**settings)
+
+    from finmath.training.preflight import validate_runtime_pins
+
     if not isinstance(runtime, dict) or set(runtime) != set(RUNTIME_FIELDS):
         raise ValueError("expected exact Python, PyTorch, NumPy and CUDA runtime versions")
-    if (
-        not isinstance(mount, str)
-        or not Path(mount).is_relative_to("/kaggle/input")
-        or Path(mount) == Path("/kaggle/input")
-        or ".." in Path(mount).parts
-    ):
-        raise ValueError("mount must be an explicit directory under /kaggle/input")
-
-    from finmath.training.preflight import (
-        validate_runtime_pins,
-        validate_training_config,
-    )
-
     validate_runtime_pins(
         python=runtime["python"],
         pytorch=runtime["torch"],
@@ -493,7 +511,6 @@ def _validate_settings(record: dict) -> None:
         cuda=runtime["cuda"],
         require_cuda=True,
     )
-    validate_training_config(**settings)
 
 
 def _identity(record: dict) -> dict:
@@ -718,14 +735,20 @@ def recover(
     pending = _pending(output)
     if (pending.exists() or pending.is_symlink()) and _read(pending) != record:
         raise ValueError("staged identity differs from the unconfirmed submission")
-    with TemporaryDirectory() as temporary:
-        _kaggle("pull", f"{record['kernel']}/{version}", "-p", temporary, "--metadata")
-        root = Path(temporary)
-        code = root / (record["kernel"].split("/")[-1] + ".py")
-        if code.is_symlink() or not code.is_file() or sha256_file(code) != record["script_sha256"]:
-            raise ValueError("remote version source differs from the staged script")
-        metadata = _read(root / METADATA)
-    expected = _metadata(record) | {"code_file": code.name, "enable_tpu": False}
+    receipt = record | {"kernel_version": version}
+    metadata, code_name = _remote_version(receipt)
+    _check_remote_metadata(receipt, metadata, code_name, verify_published_release=True)
+    return _receipt(output, record, version)
+
+
+def _check_remote_metadata(
+    receipt: dict,
+    metadata: dict,
+    code_name: str,
+    *,
+    verify_published_release: bool = False,
+) -> None:
+    expected = _metadata(receipt) | {"code_file": code_name, "enable_tpu": False}
     fields = (
         "id",
         "code_file",
@@ -739,32 +762,73 @@ def recover(
         "kernel_sources",
         "model_sources",
     )
-    if record["accelerator"] is not None:
+    if receipt["accelerator"] is not None:
         fields += ("machine_shape",)
     for field in fields:
         actual, wanted = metadata.get(field), expected[field]
         if type(actual) is not type(wanted) or actual != wanted:
             raise ValueError(f"remote version metadata differs for {field}")
 
-    pinned_image = record["docker_image"]
-    image = metadata.get("docker_image")
-    if pinned_image is not None and isinstance(image, str):
-        digest = re.fullmatch(rf"(?:[^@]+@)?(sha256:{HASH})", image)
-        if digest and not pinned_image.endswith(f"@{digest[1]}"):
-            raise ValueError("remote version metadata differs for docker_image")
+    _check_observed_image(receipt, metadata.get("docker_image"))
 
-    sources, release = metadata.get("dataset_sources"), record["release"]
+    sources, release = metadata.get("dataset_sources"), receipt["release"]
     if sources != expected["dataset_sources"]:
         if release is None or sources != [release["dataset"]]:
             raise ValueError("remote version metadata differs for dataset_sources")
         # A slug-only response cannot attest which version the kernel mounted.
-        _verify_published_release(release)
-    return _receipt(output, record, version)
+        if verify_published_release:
+            _verify_published_release(release)
 
 
 def _versioned_kernel(receipt: dict) -> str:
     version_number = _positive(receipt.get("kernel_version"), "kernel version")
     return f"{receipt['kernel']}/{version_number}"
+
+
+SERVER_IMAGE = "server-image.json"
+
+
+def _remote_version(receipt: dict) -> tuple[dict, str]:
+    handle = _versioned_kernel(receipt)
+    with TemporaryDirectory() as temporary:
+        _kaggle("pull", handle, "-p", temporary, "--metadata")
+        root = Path(temporary)
+        code = root / (receipt["kernel"].split("/")[-1] + ".py")
+        if code.is_symlink() or not code.is_file() or sha256_file(code) != receipt["script_sha256"]:
+            raise ValueError("remote version source differs from the staged script")
+        return _read(root / METADATA), code.name
+
+
+def _check_observed_image(receipt: dict, image: object) -> None:
+    requested = receipt["docker_image"]
+    if requested is None:
+        return
+    if _matches(image, IMAGE):
+        observed = image.rsplit("@", 1)[1]
+    elif _matches(image, rf"sha256:{HASH}"):
+        observed = image
+    else:
+        observed = None
+    if observed is None:
+        if receipt["runtime"] is not None:
+            raise ValueError("remote version metadata lacks a recognizable docker_image digest")
+    elif requested.rsplit("@", 1)[1] != observed:
+        raise ValueError(
+            f"remote version metadata differs for docker_image: requested {requested}, "
+            f"observed {image}"
+        )
+
+
+def verify_server_image(directory: Path, receipt: dict, provenance: bytes) -> dict:
+    evidence = _read(directory / SERVER_IMAGE)
+    if (
+        evidence.keys() != {"kernel", "docker_image", "provenance_sha256"}
+        or evidence["kernel"] != _versioned_kernel(receipt)
+        or evidence["provenance_sha256"] != sha256(provenance).hexdigest()
+    ):
+        raise ValueError("server image evidence differs from the submission or result provenance")
+    _check_observed_image(receipt, evidence["docker_image"])
+    return evidence
 
 
 def read_receipt(receipt_path: Path) -> dict:
@@ -897,6 +961,11 @@ def pull(receipt_path: Path, output: Path, *, wait_seconds: int = 21600) -> dict
     handle = _versioned_kernel(receipt)
     _new(output)
     _wait_for_run(handle, wait_seconds)
+    server_image = None
+    if receipt["runtime"] is not None:
+        metadata, code_name = _remote_version(receipt)
+        _check_remote_metadata(receipt, metadata, code_name)
+        server_image = metadata["docker_image"]
     with TemporaryDirectory(dir=output.parent) as temporary:
         root = Path(temporary)
         download = _download_result(handle, root)
@@ -904,10 +973,23 @@ def pull(receipt_path: Path, output: Path, *, wait_seconds: int = 21600) -> dict
         verified.mkdir()
         _unpack_result(download, verified, receipt)
         _write(verified / "submission.json", receipt)
-        if receipt["release"] is not None:
-            from finmath.training_artifacts import verify_results
+        if receipt["runtime"] is not None:
+            _write(
+                verified / SERVER_IMAGE,
+                {
+                    "kernel": handle,
+                    "docker_image": server_image,
+                    "provenance_sha256": sha256_file(verified / PROVENANCE),
+                },
+            )
+            if receipt["release"] is not None:
+                from finmath.training_artifacts import verify_results
 
-            verify_results(verified, receipt_path)
+                verify_results(verified, receipt_path)
+            else:
+                from finmath.training_artifacts import verify_runtime_probe
+
+                verify_runtime_probe(verified, receipt_path)
         _new(output)
         verified.rename(output)
     return receipt

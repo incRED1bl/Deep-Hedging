@@ -26,7 +26,9 @@ git rev-parse HEAD
 
 Лев публикует калиброванный train/validation release #21, передаёт внешний pin и даёт Тиму доступ **Can view**. Для локального каталога скачайте именно опубликованную версию. В инструкции по данным приведена команда `kaggle datasets download "$dataset/$version"`. Секреты храните в отдельной локальной авторизации Kaggle. [Передача и проверка данных](data-and-kaggle.md)
 
-Параметры образа в примере взяты из опубликованного GPU-релиза v170 и сведений о его базовом окружении. Эти значения проверяются при старте job. Доступность выбранного ускорителя и образа под аккаунтом Тима подтвердит его запуск. [Релиз Kaggle v170](https://github.com/Kaggle/docker-python/releases/tag/v170-GPU-bdf9e0538555f90453619adefb49ba40cfa136db44a9c9be7a42ea715c0aa068), [Dockerfile v170](https://github.com/Kaggle/docker-python/blob/v170-GPU-bdf9e0538555f90453619adefb49ba40cfa136db44a9c9be7a42ea715c0aa068/Dockerfile.tmpl), [Python базового образа](https://github.com/googlecolab/backend-info/blob/6f388035049b36c8555cd6467d07059189ea4e3e/os-info-gpu.txt), [версии пакетов](https://github.com/googlecolab/backend-info/blob/6f388035049b36c8555cd6467d07059189ea4e3e/pip-freeze.gpu.txt)
+В облаке шаблон запрашивает публичный GPU-образ Kaggle с digest `sha256:fc720c15545eb096a510e1f085b17fc118387a007599424d953a4f327b71cacf` и требует точного совпадения Python 3.13.16, PyTorch 2.11.0+cu130, NumPy 2.1.3 и CUDA 13.0. Версии Python, PyTorch и CUDA наблюдались в синтетическом запуске v1. NumPy 2.1.3 закреплён в `backend-container/containers/requirements3_gpu.txt` базового слоя этого digest. При запуске trainer проверяет доступность CUDA и все четыре версии перед загрузкой релиза и созданием optimizer. [Манифест образа](https://gcr.io/v2/kaggle-gpu-images/python/manifests/sha256:fc720c15545eb096a510e1f085b17fc118387a007599424d953a4f327b71cacf), [слой со списком зависимостей](https://gcr.io/v2/kaggle-gpu-images/python/blobs/sha256:a5f14c23871af1f03b42e22fd7aed07e4175a1e6b6fb786b8d628caf683002f8)
+
+Локальная версия из `.python-version` и CI остаётся на Python 3.12. Зависимости проекта допускают Python 3.12–3.13, NumPy начиная с 2.1.3 и PyTorch начиная с 2.11.0. Точные версии из шаблона применяются к облачному GPU job.
 
 ## Подготовить и проверить локально
 
@@ -57,7 +59,7 @@ uv run --locked --group release --group kaggle python scripts/kaggle_job.py --co
 
 Повторный `submit` после тайм-аута может создать второй job. Для восстановления используется `recover`.
 
-Kaggle может вернуть источник данных как `owner/slug`. Тогда `recover` отдельно скачивает manifest закреплённой версии и проверяет его SHA256. Проверка смонтированных данных выполняется внутри job. Receipt хранит запрошенный digest образа. Фактический digest можно сверить, когда API его возвращает.
+Kaggle может вернуть источник данных как `owner/slug`. Тогда `recover` отдельно скачивает manifest закреплённой версии и проверяет его SHA256. Проверка смонтированных данных выполняется внутри job. Receipt хранит запрошенный digest. Kaggle CLI 2.2.5 передаёт серверу и `docker_image`, и `docker_image_pinning_type`. Режим `original` сохраняет окружение создания notebook. Для нового kernel совпадение с произвольным историческим digest требует отдельной проверки. [Реализация CLI](https://github.com/Kaggle/kaggle-cli/blob/v2.2.5/src/kaggle/api/kaggle_api_extended.py#L7274-L7284), [описание закрепления окружения Kaggle](https://www.kaggle.com/general/114059)
 
 ## Статус, логи и скачивание
 
@@ -70,7 +72,15 @@ uv run --locked --group release python scripts/kaggle_job.py --config "$config" 
 
 Все удалённые чтения используют `owner/kernel/version` из receipt. Храните оригинальный receipt вместе с конфигом. Чтобы отдельно сохранить консольный лог Kaggle, перенаправьте вывод команды `logs` в `"$job/kernel.log"`. `download` дожидается результата и проверяет архив в промежуточном каталоге. При прерывании скачивания повторите `download` с тем же receipt. Для уже скачанного каталога используйте `verify`. [Команды kernels](https://github.com/Kaggle/kaggle-cli/blob/v2.2.5/docs/kernels.md)
 
+Для research и runtime probe команды `recover` и `download` требуют совпадения digest с metadata точной версии. Пустое значение, тег без SHA256 или другой digest останавливают проверку. При скачивании клиент сверяет удалённый скрипт, записывает серверное значение в `server-image.json` рядом с копией receipt и связывает его с версией kernel и SHA256 `provenance.json`. Повторная локальная проверка использует этот файл и версии, измеренные внутри job. Ранее скачанный исследовательский каталог без серверного свидетельства можно получить заново по исходному receipt в новый каталог.
+
 В `result` находятся manifest с размерами и SHA256 (`provenance.json`), копия receipt, `training-summary.json`, построчный журнал метрик обучения и валидации `epochs.jsonl` и при включённом tracking offline-запись W&B. Каждые пять эпох сохраняются `epoch-NNN/checkpoint.json` (веса, bias и train-нормализация в формате v2 для Python/Rust), `run.json` (параметры, seeds, dataset, commit, runtime) и `validation-pnl.json` (P&L по каждому validation seed и уровню комиссии).
+
+## Проверить окружение до получения датасета
+
+Для отдельного private/offline GPU probe используйте `finmath.kaggle_kernel.stage` с полным Git SHA, собственными `kernel` и `title`, `runtime` и `docker_image` из шаблона, `accelerator="NvidiaTeslaT4"` и `run_timeout_seconds=600`. Оставьте `pin`, `mount` и `training` пустыми. Передайте stage и путь нового receipt в `push`, затем проверяйте `status(receipt)`. Когда точная версия завершится, вызовите `pull(receipt, output)`. Для проверки на диске используйте `finmath.training_artifacts.verify_runtime_probe(output, receipt)`.
+
+Probe вызывает тот же runtime preflight, что и trainer. Его результат — `run.json` с `purpose="runtime_probe"`, именем GPU и четырьмя измеренными версиями. Для проверки весов используется отдельный синтетический fixture.
 
 ## Проверить исполнение на GPU с синтетическими данными
 

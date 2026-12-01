@@ -46,12 +46,27 @@ def _checkpoint(width, bias, normalization):
 def _manifest(directory, identity):
     files = {}
     for path in directory.rglob("*"):
-        if path.is_file() and path.name not in {"provenance.json", "submission.json"}:
+        if path.is_file() and path.name not in {
+            "provenance.json",
+            "submission.json",
+            kaggle_kernel.SERVER_IMAGE,
+        }:
             files[path.relative_to(directory).as_posix()] = {
                 "size": path.stat().st_size,
                 "sha256": _sha(path.read_bytes()),
             }
-    _write(directory / "provenance.json", {"identity": identity, "files": files})
+    provenance_sha256 = _write(
+        directory / "provenance.json", {"identity": identity, "files": files}
+    )
+    receipt = _read(directory / "submission.json")
+    _write(
+        directory / kaggle_kernel.SERVER_IMAGE,
+        {
+            "kernel": kaggle_kernel._versioned_kernel(receipt),
+            "docker_image": receipt["docker_image"],
+            "provenance_sha256": provenance_sha256,
+        },
+    )
 
 
 @pytest.fixture
@@ -482,7 +497,7 @@ def test_pull_verifies_semantics_before_publishing(result_files, tmp_path, monke
     archive_path = tmp_path / kaggle_kernel.RESULT
     with ZipFile(archive_path, "w") as archive:
         for name in _snapshot(directory):
-            if name.name != "submission.json":
+            if name.name not in {"submission.json", kaggle_kernel.SERVER_IMAGE}:
                 archive.write(directory / name, name)
     waited = []
     downloaded = []
@@ -493,15 +508,54 @@ def test_pull_verifies_semantics_before_publishing(result_files, tmp_path, monke
 
     monkeypatch.setattr(kaggle_kernel, "_wait_for_run", lambda handle, _: waited.append(handle))
     monkeypatch.setattr(kaggle_kernel, "_download_result", download)
+    monkeypatch.setattr(
+        kaggle_kernel,
+        "_remote_version",
+        lambda receipt: (
+            kaggle_kernel._metadata(receipt) | {"enable_tpu": False},
+            kaggle_kernel.CODE,
+        ),
+    )
     output = tmp_path / "downloaded"
     if valid:
         kaggle_kernel.pull(receipt, output)
         for name, payload in _snapshot(directory).items():
-            if name.name != "submission.json":
+            if name.name not in {"submission.json", kaggle_kernel.SERVER_IMAGE}:
                 assert (output / name).read_bytes() == payload
         assert _read(output / "submission.json") == _read(receipt)
+        assert _read(output / kaggle_kernel.SERVER_IMAGE) == _read(
+            directory / kaggle_kernel.SERVER_IMAGE
+        )
     else:
         with pytest.raises(ValueError, match="all validation episodes"):
             kaggle_kernel.pull(receipt, output)
         assert not output.exists()
     assert waited == downloaded == ["example-owner/example-job/7"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "error"),
+    [
+        (None, "server-image.json"),
+        ({"docker_image": None}, "lacks a recognizable docker_image digest"),
+        ({"docker_image": "sha256:" + "1" * 64}, "differs for docker_image"),
+        ({"provenance_sha256": "1" * 64}, "differs from the submission or result provenance"),
+        (
+            {"kernel": "example-owner/example-job/8"},
+            "differs from the submission or result provenance",
+        ),
+    ],
+)
+def test_offline_research_verification_requires_independent_image_evidence(
+    result_files, changes, error
+):
+    directory, receipt, _, _ = result_files
+    evidence = directory / kaggle_kernel.SERVER_IMAGE
+    receipt_before = receipt.read_bytes()
+    if changes is None:
+        evidence.unlink()
+    else:
+        _write(evidence, _read(evidence) | changes)
+    with pytest.raises(ValueError, match=error):
+        verify_results(directory, receipt)
+    assert receipt.read_bytes() == receipt_before
