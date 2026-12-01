@@ -30,6 +30,7 @@ COMMON = (
     "__init__.py",
     "data_release.py",
     "finance/__init__.py",
+    "finance/_extended_black_scholes.py",
     "finance/accounting.py",
     "finance/black_scholes.py",
     "kaggle_kernel.py",
