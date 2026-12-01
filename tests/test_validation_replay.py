@@ -198,6 +198,7 @@ def static_replay_and_registry(tmp_path):
         ("different_seed_order", "validation episodes differ"),
         ("different_terms", "replay_terms differs"),
         ("different_code", "source files differ"),
+        ("different_extended_pricer", "source files differ"),
         ("duplicate_candidate", "duplicate classical replay candidate"),
         ("duplicate_episode", "duplicate classical replay episode"),
         ("unexpected_episode", "unexpected episode"),
@@ -223,6 +224,12 @@ def test_selection_rejects_mismatched_or_ambiguous_evidence(
         source["replay_terms"]["max_order_shares"] = 1.0
     elif change == "different_code":
         source["replay_code_sha256"]["training/replay.py"] = "0" * 64
+    elif change == "different_extended_pricer":
+        name = "finance/_extended_black_scholes.py"
+        path = ROOT / "src" / "finmath" / name
+        hashes = source["replay_code_sha256"]
+        assert hashes[name] == sha256_file(path)
+        hashes[name] = sha256(path.read_bytes() + b"\n# changed\n").hexdigest()
     elif change == "duplicate_candidate":
         replay["candidates"].append(first)
     elif change == "duplicate_episode":

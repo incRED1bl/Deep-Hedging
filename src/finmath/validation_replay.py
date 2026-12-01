@@ -53,6 +53,7 @@ SEED_FILES = {"train": "train-seeds.json", "validation": "validation-seeds.json"
 REPLAY_SOURCES = (
     "data_release.py",
     "finance/__init__.py",
+    "finance/_extended_black_scholes.py",
     "finance/accounting.py",
     "finance/black_scholes.py",
     "strategies/classical/__init__.py",
