@@ -1,0 +1,198 @@
+"""Verify the production training contract without importing Torch."""
+
+# AI assistance: OpenAI Codex. Checked on staged protocol-sized synthetic inputs.
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TypedDict
+
+from finmath.data_release import ReplayPaths, parse_finite_json
+from finmath.finance import funded_european_call
+from finmath.training_input import TrainingRelease, load_training_release
+
+from .replay import COMMISSION_GRID, RISK_AVERSION, ReplayConfig
+
+SEED = 40_000
+BATCH_SIZE = 256
+WIDTHS = (32, 64)
+LEARNING_RATES = (0.0003, 0.001)
+CHECKPOINT_EPOCHS = tuple(range(5, 101, 5))
+REPLAY_HORIZON = 20
+DAYS_PER_YEAR = 252
+TRAIN_SEEDS = frozenset(range(20_000, 30_000))
+VALIDATION_SEEDS = frozenset(range(30_000, 30_050))
+
+
+class DatasetPin(TypedDict):
+    dataset: str
+    dataset_version: int
+    release_id: str
+    manifest_sha256: str
+    generator_commit: str
+
+
+@dataclass(frozen=True)
+class VerifiedTrainingRelease:
+    data: TrainingRelease
+    pin: DatasetPin
+    terms: ReplayConfig
+    train_premiums: tuple[float, ...]
+    validation_premiums: tuple[float, ...]
+
+
+def validate_training_config(
+    *,
+    seed: int,
+    width: int,
+    learning_rate: float,
+    epochs: int,
+    batch_size: int,
+    risk_aversion: float,
+    commissions: Sequence[float],
+) -> None:
+    """Check one candidate against protocol §7.2."""
+    if type(seed) is not int or seed != SEED:
+        raise ValueError(f"training seed must be {SEED}")
+    if type(width) is not int or width not in WIDTHS:
+        raise ValueError(f"width must be one of {WIDTHS}")
+    if type(learning_rate) not in (int, float) or learning_rate not in LEARNING_RATES:
+        raise ValueError(f"learning rate must be one of {LEARNING_RATES}")
+    if type(epochs) is not int or epochs not in CHECKPOINT_EPOCHS:
+        raise ValueError("epochs must be a multiple of 5 in [5, 100]")
+    if type(batch_size) is not int or batch_size != BATCH_SIZE:
+        raise ValueError(f"batch_size must be {BATCH_SIZE} episodes per commission")
+    if type(risk_aversion) not in (int, float) or risk_aversion != RISK_AVERSION:
+        raise ValueError(f"risk_aversion must be {RISK_AVERSION:g}")
+    if (
+        not isinstance(commissions, (tuple, list))
+        or any(type(fee) not in (int, float) for fee in commissions)
+        or tuple(commissions) != COMMISSION_GRID
+    ):
+        raise ValueError(f"commissions must be the protocol grid {COMMISSION_GRID}")
+
+
+def validate_dataset_pin(value: object) -> DatasetPin:
+    """Read the Kaggle dataset identity independently of machine-local pin fields."""
+    if not isinstance(value, dict):
+        raise ValueError("dataset pin must be a JSON object")
+    dataset = value.get("dataset")
+    version = value.get("dataset_version")
+    release_id = value.get("release_id")
+    manifest = value.get("manifest_sha256")
+    commit = value.get("generator_commit")
+    if not isinstance(dataset, str) or not re.fullmatch(r"[a-z0-9_-]+/[a-z0-9_-]+", dataset):
+        raise ValueError("dataset pin requires a Kaggle owner/slug")
+    if type(version) is not int or version < 1:
+        raise ValueError("dataset pin requires a positive integer dataset_version")
+    if not isinstance(release_id, str) or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9._-]*", release_id
+    ):
+        raise ValueError("dataset pin requires a valid release_id")
+    if not isinstance(manifest, str) or not re.fullmatch(r"[a-f0-9]{64}", manifest):
+        raise ValueError("dataset pin requires a lowercase manifest SHA256")
+    if not isinstance(commit, str) or not re.fullmatch(r"[a-f0-9]{40}", commit):
+        raise ValueError("dataset pin requires a full generator commit SHA")
+    return {
+        "dataset": dataset,
+        "dataset_version": version,
+        "release_id": release_id,
+        "manifest_sha256": manifest,
+        "generator_commit": commit,
+    }
+
+
+def _issue_premiums(paths: ReplayPaths, terms: ReplayConfig) -> tuple[float, ...]:
+    return tuple(
+        funded_european_call(
+            float(spot),
+            float(strike),
+            paths.horizon,
+            float(vol),
+            terms.annual_funding_rate,
+            terms.days_per_year,
+        ).price
+        for spot, strike, vol in zip(
+            paths.spot[:, 0], paths.strike, paths.vol_observed[:, 0], strict=True
+        )
+    )
+
+
+def _validate_replay_features(split: str, paths: ReplayPaths, terms: ReplayConfig) -> None:
+    import numpy as np
+
+    # These are the derived quantities the policy and normalized P&L use.
+    with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+        moneyness = np.log(paths.spot[:, :-1] / paths.strike[:, None])
+        issue_notional = paths.spot[:, 0] * terms.size_shares
+    if not (
+        np.isfinite(moneyness).all()
+        and np.isfinite(issue_notional).all()
+        and (issue_notional > 0).all()
+    ):
+        raise ValueError(f"{split}: replay moneyness or issuance notional exceeds float64 range")
+
+
+def preflight_training_release(
+    release: Path,
+    pin: Path,
+    *,
+    expected_dataset: str | None = None,
+    expected_version: int | None = None,
+) -> VerifiedTrainingRelease:
+    """Verify the #21 release and issue premiums before constructing model state."""
+    if pin.resolve().is_relative_to(release.resolve()):
+        raise ValueError("dataset pin must be separate from the release directory")
+    pin_bytes = pin.read_bytes()
+    dataset_pin = validate_dataset_pin(parse_finite_json(pin_bytes, source=pin.name))
+    if expected_dataset is not None and dataset_pin["dataset"] != expected_dataset:
+        raise ValueError("dataset pin owner/slug differs from the configured dataset")
+    if expected_version is not None and dataset_pin["dataset_version"] != expected_version:
+        raise ValueError("dataset pin version differs from the configured dataset version")
+
+    try:
+        data = load_training_release(release, pin)
+    except (AttributeError, KeyError, TypeError) as error:
+        raise ValueError(f"invalid training release structure: {error}") from error
+    if pin.read_bytes() != pin_bytes:
+        raise ValueError("dataset pin changed during verification")
+    terms = ReplayConfig(**data.replay_config)
+    if data.train.horizon != REPLAY_HORIZON or terms.days_per_year != DAYS_PER_YEAR:
+        raise ValueError(
+            f"protocol requires a {REPLAY_HORIZON}-day episode and {DAYS_PER_YEAR} days/year"
+        )
+    if set(map(int, data.train.episode_seed)) != TRAIN_SEEDS:
+        raise ValueError("train must contain all 10000 seeds in [20000, 29999]")
+    if set(map(int, data.validation.episode_seed)) != VALIDATION_SEEDS:
+        raise ValueError("validation must contain all 50 seeds in [30000, 30049]")
+    for split, paths in (("train", data.train), ("validation", data.validation)):
+        _validate_replay_features(split, paths, terms)
+    return VerifiedTrainingRelease(
+        data,
+        dataset_pin,
+        terms,
+        _issue_premiums(data.train, terms),
+        _issue_premiums(data.validation, terms),
+    )
+
+
+def validate_runtime_pins(
+    *,
+    python: str | None,
+    pytorch: str | None,
+    numpy: str | None,
+    cuda: str | None,
+    require_cuda: bool,
+) -> None:
+    """Check the format of exact runtime pins during preparation and startup."""
+    for name, value, pattern in (
+        ("Python", python, r"3\.12\.[0-9]+"),
+        ("PyTorch", pytorch, r"[0-9]+\.[0-9]+\.[0-9]+(?:\+[a-zA-Z0-9._-]+)?"),
+        ("NumPy", numpy, r"[0-9]+\.[0-9]+\.[0-9]+"),
+        ("CUDA", cuda, r"[0-9]+\.[0-9]+"),
+    ):
+        if (value is not None or require_cuda) and (
+            not isinstance(value, str) or not re.fullmatch(pattern, value)
+        ):
+            raise ValueError(f"{name} requires an exact runtime version pin")

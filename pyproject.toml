@@ -29,7 +29,7 @@ kaggle = [
 ]
 
 # Opt in with `uv sync --group training` for neural hedging.
-training = ["torch>=2.15.0"]
+training = [{ include-group = "release" }, "torch>=2.15.0"]
 
 [tool.uv]
 required-version = "==0.13.9"
@@ -47,4 +47,5 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--strict-config --strict-markers -ra"
+markers = ["training: executes optimization and requires an explicit opt-in"]
+addopts = "--strict-config --strict-markers -ra -m 'not training'"

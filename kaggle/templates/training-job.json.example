@@ -1,0 +1,48 @@
+{
+  "source_commit": "REPLACE_WITH_FULL_TRAINING_CODE_COMMIT",
+  "kernel": {
+    "owner": "REPLACE_WITH_YOUR_KAGGLE_USERNAME",
+    "slug": "finmath-train",
+    "title": "Finmath train",
+    "accelerator": "NvidiaTeslaT4",
+    "docker_image": "gcr.io/kaggle-private-byod/python@sha256:bdf9e0538555f90453619adefb49ba40cfa136db44a9c9be7a42ea715c0aa068",
+    "run_timeout_seconds": 21600
+  },
+  "dataset": {
+    "dataset": "REPLACE_WITH_DATASET_OWNER/REPLACE_WITH_DATASET_SLUG",
+    "dataset_version": null,
+    "release_id": "REPLACE_WITH_RELEASE_ID",
+    "manifest_sha256": "REPLACE_WITH_SHA256_OF_MANIFEST_JSON",
+    "generator_commit": "REPLACE_WITH_FULL_GENERATOR_COMMIT",
+    "local_path": "REPLACE_WITH_PATH_TO_DOWNLOADED_RELEASE",
+    "mount": "/kaggle/input/REPLACE_WITH_DATASET_MOUNT"
+  },
+  "training": {
+    "seed": 40000,
+    "width": 32,
+    "hidden_layers": 2,
+    "activation": "tanh",
+    "loss": "entropic",
+    "cost_aggregation": "mean-of-five-per-cost-entropic-risks",
+    "checkpoint_interval_epochs": 5,
+    "learning_rate": 0.001,
+    "epochs": 100,
+    "batch_size": 256,
+    "risk_aversion": 50,
+    "commissions": [0.0, 0.0005, 0.001, 0.002, 0.004]
+  },
+  "runtime": {
+    "python": "3.12.13",
+    "torch": "2.10.0+cu128",
+    "cuda": "12.8",
+    "numpy": "2.0.2"
+  },
+  "tracking": false,
+  "paths": {
+    "stage": "stage",
+    "receipt": "submission.json",
+    "results": "result",
+    "freeze": "freeze"
+  },
+  "wait_seconds": 21600
+}
