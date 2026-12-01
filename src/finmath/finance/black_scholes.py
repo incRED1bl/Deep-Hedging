@@ -10,6 +10,7 @@ from fractions import Fraction
 from math import erf, erfc, exp, isfinite, log, log1p, pi, sqrt
 from sys import float_info
 
+from ._extended_black_scholes import extended_call
 from .accounting import RATE_SCALE, _rate_units
 
 _Discount = tuple[Fraction, int]
@@ -68,10 +69,23 @@ def funded_call_delta(
 ) -> float:
     """Finite hedge delta without evaluating an unused price, gamma or vega."""
     rate, discount = _funding_inputs(remaining_days, annual_simple_rate, days_per_year)
-    _, gap, total_vol, forward_log = _call_inputs(
+    discounted_strike, gap, total_vol, forward_log = _call_inputs(
         spot, strike, remaining_days / days_per_year, volatility, rate, discount=discount
     )
-    return _step_delta(gap) if total_vol == 0 else _cdf(forward_log / total_vol + total_vol / 2)
+    if remaining_days == 0 or volatility == 0:
+        return _step_delta(gap)
+    # Delta has no price-scale multipliers or subtraction of normal-tail legs.
+    if float_info.min <= total_vol <= 100:
+        return _cdf(forward_log / total_vol + total_vol / 2)
+    return extended_call(
+        spot,
+        strike,
+        remaining_days / days_per_year,
+        volatility,
+        rate,
+        funded_strike=discounted_strike,
+        delta_only=True,
+    )[1]
 
 
 def _funding_inputs(
@@ -152,12 +166,22 @@ def _european_call(
     )
     if years == 0:
         return CallMetrics(max(gap, 0.0), _step_delta(gap), None if gap == 0 else 0.0, 0.0)
-    if total_vol == 0:
-        vega = spot * sqrt(years / (2 * pi)) if gap == 0 else 0.0
+    if volatility == 0:
+        vega = spot * (sqrt(years) / sqrt(2 * pi)) if gap == 0 else 0.0
         if not isfinite(vega):
             raise ValueError("price or Greek exceeds float range")
         return CallMetrics(max(gap, 0.0), _step_delta(gap), None if gap == 0 else 0.0, vega)
-    log_discount = -rate * years
+    if _needs_extended(spot, strike, years, total_vol, forward_log):
+        return CallMetrics(
+            *extended_call(
+                spot,
+                strike,
+                years,
+                volatility,
+                rate,
+                funded_strike=discounted_strike if discount is not None else None,
+            )
+        )
     d1 = forward_log / total_vol + total_vol / 2
     d2 = d1 - total_vol
     delta = _cdf(d1)
@@ -169,17 +193,36 @@ def _european_call(
     elif gap > 0.0:
         price = intrinsic + discounted_strike * _cdf(-d2) - spot * _cdf(-d1)
     else:
-        discounted_probability = (
-            exp(log(strike) + log_discount + _log_cdf(d2))
-            if d2 < -10 or not isfinite(discounted_strike)
-            else discounted_strike * _cdf(d2)
-        )
-        price = spot * delta - discounted_probability
+        price = spot * delta - discounted_strike * _cdf(d2)
     gamma = density / spot / total_vol
     vega = spot * density * sqrt(years)
     if not all(isfinite(value) for value in (price, gamma, vega)):
         raise ValueError("price or Greek exceeds float range")
     return CallMetrics(min(spot, max(intrinsic, price)), delta, gamma, vega)
+
+
+def _needs_extended(
+    spot: float, strike: float, years: float, total_vol: float, forward_log: float
+) -> bool:
+    """Keep common market scales in binary64; isolate cancellation and range limits."""
+    if not (1e-100 <= spot <= 1e100 and 1e-100 <= strike <= 1e100):
+        return True
+    if not (1e-100 <= years <= 1e100 and 1e-4 <= total_vol <= 100):
+        return True
+    return abs(forward_log / total_vol) + total_vol / 2 > 8
+
+
+def _discounted_strike(strike: float, log_discount: float) -> float:
+    if -700 <= log_discount <= 700:
+        return strike * exp(log_discount)
+    log_value = log(strike) + log_discount
+    if log_value > 710:
+        return float("inf")
+    if log_value < -746:
+        return 0.0
+    # Discount factors can underflow even when the absolute strike is ordinary.
+    context = Context(prec=80)
+    return float(context.multiply(Decimal(strike), context.exp(Decimal(log_discount))))
 
 
 def _call_inputs(
@@ -200,20 +243,14 @@ def _call_inputs(
         return strike, spot - strike, 0.0, 0.0
 
     log_discount = -rate * years
-    try:
-        discounted_strike = (
-            _rounded_funded_strike(strike, discount)
-            if discount is not None
-            else strike * exp(log_discount)
-        )
-    except OverflowError:
-        log_strike = log(strike) + log_discount
-        discounted_strike = exp(log_strike) if log_strike <= log(float_info.max) else float("inf")
+    discounted_strike = (
+        _rounded_funded_strike(strike, discount)
+        if discount is not None
+        else _discounted_strike(strike, log_discount)
+    )
     total_vol = volatility * sqrt(years)
-    if not isfinite(total_vol):
-        raise ValueError("total volatility exceeds float range")
     gap = spot - discounted_strike
-    if total_vol == 0:
+    if volatility == 0:
         return discounted_strike, gap, total_vol, 0.0
 
     forward_log = (
@@ -249,23 +286,6 @@ def _forward_log_moneyness(
 
 def _cdf(value: float) -> float:
     return 0.5 * erfc(-value / sqrt(2))
-
-
-def _log_cdf(value: float) -> float:
-    if value >= -10:
-        return log(_cdf(value))
-    # Mills expansion by integration by parts; stop before terms grow.
-    inverse_square = 1 / (value * value)
-    series = term = 1.0
-    for n in range(1, 100):
-        following = -term * (2 * n - 1) * inverse_square
-        if abs(following) >= abs(term):
-            break
-        updated = series + following
-        if updated == series:
-            break
-        series, term = updated, following
-    return -0.5 * value * value - log(-value) - 0.5 * log(2 * pi) + log(series)
 
 
 def _step_delta(gap: float) -> float:

@@ -70,6 +70,10 @@ uv run --locked --group release python scripts/kaggle_job.py --config "$config" 
 
 В `result` находятся manifest с размерами и SHA256 (`provenance.json`), копия receipt, `training-summary.json`, построчный журнал метрик обучения и валидации `epochs.jsonl` и при включённом tracking offline-запись W&B. Каждые пять эпох сохраняются `epoch-NNN/checkpoint.json` (веса, bias и train-нормализация в формате v2 для Python/Rust), `run.json` (параметры, seeds, dataset, commit, runtime) и `validation-pnl.json` (P&L по каждому validation seed и уровню комиссии).
 
+## Проверить исполнение на GPU с синтетическими данными
+
+Вызовите `finmath.kaggle_kernel.stage` с адресом отдельного kernel, полным SHA, `accelerator="NvidiaTeslaT4"` и `run_timeout_seconds=900`. Fixture использует встроенные данные и по умолчанию запускается на CPU. Для GPU можно добавить digest образа в `docker_image`. Отправьте подготовленный каталог через `push`, сохраните receipt и передайте его в `status`, `logs` и `pull`. При неоднозначном ответе отправки `recover` проверяет исходник конкретной версии. В результате `run.json` указывает `purpose="synthetic_fixture"` и фактическое устройство.
+
 ## Подготовить входы freeze после отбора #16
 
 Для #16 используют validation P&L всех предусмотренных кандидатов и результаты классических стратегий. Получите проверенный отчёт выбора и его SHA256. Используйте конфиг именно того запуска, которому принадлежит выбранный checkpoint.

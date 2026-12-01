@@ -106,6 +106,15 @@ def staged(tmp_path, committed_sources):
     return path, identity
 
 
+def _script_assignments(directory):
+    script = ast.parse((directory / k.CODE).read_bytes())
+    return {
+        statement.targets[0].id: ast.literal_eval(statement.value)
+        for statement in script.body
+        if isinstance(statement, ast.Assign)
+    }
+
+
 def test_stage_from_commit_and_no_other_input(staged):
     path, record = staged
     assert {entry.name for entry in path.iterdir()} == {k.CODE, k.METADATA, k.STAGE}
@@ -114,16 +123,160 @@ def test_stage_from_commit_and_no_other_input(staged):
     assert metadata["enable_internet"] is False
     assert metadata["enable_gpu"] is False
     assert metadata["dataset_sources"] == []
-    script = ast.parse((path / k.CODE).read_bytes())
-    assignments = {
-        statement.targets[0].id: ast.literal_eval(statement.value)
-        for statement in script.body
-        if isinstance(statement, ast.Assign)
-    }
+    assignments = _script_assignments(path)
     assert assignments["IDENTITY"]["run_id"] == record["run_id"]
     with ZipFile(io.BytesIO(base64.b64decode(assignments["SOURCE"]))) as archive:
         assert set(archive.namelist()) == {f"finmath/{name}" for name in k.COMMON}
         assert b"uncommitted mutation" not in archive.read("finmath/training/mlp_fixture.py")
+
+
+@pytest.mark.parametrize("release", [False, True], ids=["fixture", "release"])
+def test_snapshot_imports_from_committed_archive(committed_sources, tmp_path, release):
+    repository, commit = committed_sources
+    options = dict(
+        pin=RELEASE,
+        mount=Path(MOUNT),
+        training=TRAINING,
+        runtime=RUNTIME,
+        accelerator="NvidiaL4",
+        docker_image=IMAGE,
+    )
+    directory = tmp_path / "stage"
+    k.stage(directory, commit=commit, kernel=KERNEL, title=TITLE, **(options if release else {}))
+    assignments = _script_assignments(directory)
+    assert assignments["IDENTITY"]["source_commit"] == commit
+    archive_path = tmp_path / "source.zip"
+    archive_path.write_bytes(base64.b64decode(assignments["SOURCE"]))
+    with ZipFile(archive_path) as archive:
+        for name in archive.namelist():
+            committed = subprocess.check_output(
+                ["git", "--no-replace-objects", "show", f"{commit}:src/{name}"],
+                cwd=repository,
+            )
+            assert archive.read(name) == committed
+
+    isolated = tmp_path / "isolated"
+    isolated.mkdir()
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            """
+import sys
+from importlib import import_module
+from importlib.util import find_spec
+from math import erf, isclose, sqrt
+from zipimport import zipimporter
+
+archive, mode = sys.argv[1:]
+sys.path.insert(0, archive)
+modules = [
+    "finmath.kaggle_kernel",
+    "finmath.mlp_checkpoint",
+    "finmath.training.replay",
+]
+entrypoints = ["finmath.training.mlp_fixture"]
+if mode == "release":
+    modules += ["finmath.training.preflight", "finmath.training.tracking"]
+    entrypoints += ["finmath.training.kaggle_train"]
+for name in modules:
+    import_module(name)
+# The standard CI environment does not install Torch.
+for name in entrypoints:
+    spec = find_spec(name)
+    assert spec is not None, name
+    assert isinstance(spec.loader, zipimporter) and spec.loader.archive == archive, name
+
+from finmath.finance import european_call
+
+# A tiny spot sends the public pricing method through its extended implementation.
+call = european_call(1e-200, 1e-200, 1.0, 0.2)
+assert isclose(call.price, 1e-200 * erf(0.2 / (2 * sqrt(2))), rel_tol=1e-12)
+assert call.gamma > 0
+for name, module in sys.modules.items():
+    if name == "finmath" or name.startswith("finmath."):
+        loader = module.__spec__.loader
+        assert isinstance(loader, zipimporter) and loader.archive == archive, name
+""",
+            str(archive_path),
+            "release" if release else "fixture",
+        ],
+        cwd=isolated,
+        check=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.parametrize("image", [None, IMAGE], ids=["default-image", "pinned-image"])
+def test_gpu_fixture_submits_with_remote_limit_and_dispatches_cuda(
+    committed_sources, tmp_path, monkeypatch, image
+):
+    _, commit = committed_sources
+    directory = tmp_path / "stage"
+    record = k.stage(
+        directory,
+        commit=commit,
+        kernel=KERNEL,
+        title=TITLE,
+        accelerator="NvidiaTeslaT4",
+        docker_image=image,
+        run_timeout_seconds=900,
+    )
+    metadata = json.loads((directory / k.METADATA).read_bytes())
+    assert metadata["is_private"] is True
+    assert metadata["enable_internet"] is False
+    assert metadata["enable_gpu"] is True
+    assert metadata["machine_shape"] == "NvidiaTeslaT4"
+    assert metadata["dataset_sources"] == []
+    assert metadata.get("docker_image") == image
+    assert metadata.get("docker_image_pinning_type") == ("original" if image else None)
+
+    def push_cli(command, path_flag, path, *settings):
+        assert (command, path_flag) == ("push", "-p")
+        assert settings == ("--timeout", "900", "--accelerator", "NvidiaTeslaT4")
+        assert k._read_stage(Path(path)) == record
+        return PUSH_SUCCESS
+
+    monkeypatch.setattr(k, "_kaggle", push_cli)
+    monkeypatch.setattr(k, "_require_cli", lambda: None)
+    receipt = k.push(directory, tmp_path / "receipt.json")
+    assert receipt == record | {"kernel_version": 3}
+
+    def run_fixture(output, *, device):
+        assert device == "cuda"
+        output.mkdir()
+        (output / "checkpoint.json").write_bytes(b"{}")
+        (output / "run.json").write_bytes(b'{"purpose":"synthetic_fixture"}')
+
+    monkeypatch.setitem(
+        sys.modules, "finmath.training.mlp_fixture", SimpleNamespace(run_fixture=run_fixture)
+    )
+    output = tmp_path / "working"
+    monkeypatch.setattr(sys, "argv", [str(directory / k.CODE), "--output", str(output)])
+    k.run_staged(k._identity(record))
+    with ZipFile(output / k.RESULT) as archive:
+        assert json.loads(archive.read(k.PROVENANCE))["identity"] == k._identity(record)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error"),
+    [
+        ({"run_timeout_seconds": 901}, "timeout must be at most 900s"),
+        ({"accelerator": "NvidiaL4"}, "requires NvidiaTeslaT4"),
+        ({"docker_image": "some-image:latest"}, "requires an exact Kaggle Docker image digest"),
+        ({"accelerator": None, "docker_image": IMAGE}, "image pin requires a GPU accelerator"),
+        ({"runtime": RUNTIME}, "invalid fixture run settings"),
+    ],
+)
+def test_gpu_fixture_rejects_invalid_settings(committed_sources, tmp_path, overrides, error):
+    _, commit = committed_sources
+    options = dict(accelerator="NvidiaTeslaT4", run_timeout_seconds=900) | overrides
+    directory = tmp_path / "stage"
+    with pytest.raises(ValueError, match=error):
+        k.stage(directory, commit=commit, kernel=KERNEL, title=TITLE, **options)
+    assert not directory.exists()
 
 
 @pytest.fixture

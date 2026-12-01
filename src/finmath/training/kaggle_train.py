@@ -21,9 +21,9 @@ from finmath.mlp_checkpoint import MlpCheckpoint
 from .mlp_fixture import (
     FixturePolicy,
     ReplayBatch,
-    _risk,
     _write_json,
     fit_batch,
+    mean_commission_risk,
     normalized_pnl,
     risk_by_commission,
     run_fixture,
@@ -244,13 +244,17 @@ def run_training(
                     terms,
                     commission_tensor,
                 )
-            train_risk = float(_risk(_evaluate(model, train, terms, commission_tensor)))
+            train_risk = float(
+                mean_commission_risk(
+                    risk_by_commission(_evaluate(model, train, terms, commission_tensor))
+                )
+            )
             validation_pnl = _evaluate(model, validation, terms, commission_tensor)
             validation_by_fee = risk_by_commission(validation_pnl)
             if not math.isfinite(train_risk) or not validation_by_fee.isfinite().all():
                 raise ValueError("non-finite evaluation risk")
             validation_risk = dict(zip(FEES_BPS, validation_by_fee.cpu().tolist(), strict=True))
-            mean_validation_risk = math.fsum(r / len(FEES_BPS) for r in validation_risk.values())
+            mean_validation_risk = float(mean_commission_risk(validation_by_fee))
             print(
                 f"Epoch {epoch}/{epochs} | train risk {train_risk:.8g} | "
                 f"validation risk {mean_validation_risk:.8g}",
