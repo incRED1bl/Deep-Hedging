@@ -181,9 +181,19 @@ impl OrderLimits {
         target: TargetPosition,
         limit: PriceTicks,
     ) -> Result<Option<Order>, DomainError> {
+        let requested = self.requested_hedge_lots(instrument, held, target);
+        self.limit_order(agent, held, requested, limit)
+    }
+
+    pub(crate) fn requested_hedge_lots(
+        self,
+        instrument: InstrumentSpec,
+        held: NetLots,
+        target: TargetPosition,
+    ) -> i128 {
         let opening_shares = instrument.shares(held);
         if target.target_shares == opening_shares {
-            return self.limit_order(agent, held, 0, limit);
+            return 0;
         }
 
         let (micros, fractional) = floor_target_micros(target.target_shares.get());
@@ -219,12 +229,11 @@ impl OrderLimits {
         // The target's direction relative to the published opening observation
         // also applies where nearby floating-point values alias integer lots.
         let requested = desired - held_lots;
-        let requested = if target.target_shares > opening_shares {
+        if target.target_shares > opening_shares {
             requested.max(0)
         } else {
             requested.min(0)
-        };
-        self.limit_order(agent, held, requested, limit)
+        }
     }
 
     /// Size a background order from its signed fraction of the maximum order.

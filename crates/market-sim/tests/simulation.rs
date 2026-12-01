@@ -13,7 +13,7 @@ use market_sim::domain::hedging::{HedgingPolicy, Observation, PolicyError, Targe
 use market_sim::domain::market::{Fill, OrderLimits, TickValuePerShare};
 use market_sim::domain::units::{
     AgentId, AnnualizedVolatility, CashUnits, DomainError, FundingRate, LotSize, Lots, MarketStep,
-    Money, NetLots, OneWayCommissionRate, PriceTicks, TradingDays,
+    Money, NetLots, OneWayCommissionRate, PriceTicks, Shares, TradingDays,
 };
 use market_sim::infrastructure::config::parse_scenario;
 use market_sim::infrastructure::journal::JsonDirectoryJournal;
@@ -405,6 +405,7 @@ fn fresh_directory_journal_persists_ledger_postings_and_terminal_mark() {
         serde_json::from_reader(fs::File::open(path.join("0000000020.json")).unwrap()).unwrap();
     assert_eq!(record["step"], 20);
     assert_eq!(record["included_in_metrics"], true);
+    assert!(record.get("hedge_orders").is_none());
     assert_eq!(
         record["terminal"]["observed_hedger_pnl"]
             .as_array()
@@ -420,6 +421,137 @@ fn fresh_directory_journal_persists_ledger_postings_and_terminal_mark() {
             .any(|posting| posting["type"] == "call_settlement")
     );
     fs::remove_dir_all(path).unwrap();
+}
+
+struct FixedTargets<'a>(&'a [f64]);
+
+impl HedgingPolicy for FixedTargets<'_> {
+    fn targets(
+        &self,
+        _observations: &[Observation],
+        targets: &mut [TargetPosition],
+    ) -> Result<(), PolicyError> {
+        assert_eq!(targets.len(), self.0.len());
+        for (target, &shares) in targets.iter_mut().zip(self.0) {
+            target.target_shares = Shares::new(shares).unwrap();
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn opt_in_journal_reconciles_hedge_orders_with_the_next_auction() {
+    let mut scenario = parse_scenario(SCENARIO).unwrap();
+    scenario.burn_in = TradingDays::new(1);
+    scenario.observed_days = TradingDays::new(3);
+    scenario.limits = OrderLimits::new(Lots::new(5).unwrap(), Lots::new(10).unwrap()).unwrap();
+    scenario.population = PopulationCounts {
+        fundamentalists: 0,
+        trend_traders: 0,
+        noise_traders: 0,
+        hedgers: 2,
+    };
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "market-hedge-orders-{}-{nonce}",
+        std::process::id()
+    ));
+    let mut journal = JsonDirectoryJournal::new(&path)
+        .unwrap()
+        .with_hedge_orders();
+    let policy = FixedTargets(&[1.0, -0.02]);
+    let mut simulation =
+        Simulation::streaming(scenario, &policy, &SeededShocks, &mut journal).unwrap();
+    let blocked = path.join("0000000001.json");
+    fs::write(&blocked, b"blocked").unwrap();
+    assert!(matches!(
+        simulation.advance(),
+        Err(SimulationError::Journal(_))
+    ));
+    assert_eq!(simulation.state().step.get(), 0);
+    assert_eq!(fs::read(&blocked).unwrap(), b"blocked");
+    fs::remove_file(blocked).unwrap();
+    simulation.run().unwrap();
+
+    let read = |step: u32| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(path.join(format!("{step:010}.json"))).unwrap()).unwrap()
+    };
+    assert!(read(0).get("hedge_orders").is_none());
+    let mut holdings = [0; 2];
+    let mut saw_limit = false;
+    let mut saw_fill = false;
+    let mut saw_unfilled = false;
+    for step in 1..=4 {
+        let day = read(step);
+        let rows = day["hedge_orders"].as_array().unwrap();
+        assert_eq!(rows.len(), holdings.len());
+        for (index, (row, held)) in rows.iter().zip(&mut holdings).enumerate() {
+            let agent = index as u64;
+            assert_eq!(row["agent"], agent);
+            assert_eq!(row["opening_lots"], *held);
+            let lots = |key| row[key].as_str().unwrap().parse::<i64>().unwrap();
+            let requested = lots("requested_lots");
+            let submitted = lots("submitted_lots");
+            let filled = lots("filled_lots");
+            if step == 1 {
+                assert_eq!(
+                    (requested, submitted, filled),
+                    [(100, 5, 2), (-2, -2, -2)][index]
+                );
+            }
+            assert_eq!(row["limit_hit"], requested != submitted);
+            saw_limit |= requested != submitted;
+            let net_fills: i64 = day["postings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|posting| posting["type"] == "fill")
+                .map(|fill| {
+                    let lots = fill["lots"].as_i64().unwrap();
+                    lots * (i64::from(fill["buyer"] == agent) - i64::from(fill["seller"] == agent))
+                })
+                .sum();
+            assert_eq!(filled, net_fills);
+            saw_fill |= filled != 0;
+            saw_unfilled |= filled.abs() < submitted.abs();
+            *held += filled;
+            assert_eq!(row["closing_lots"], *held);
+        }
+    }
+    assert!(saw_limit && saw_fill && saw_unfilled);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn failed_auction_leaves_simulation_at_its_opening_record() {
+    let mut scenario = parse_scenario(SCENARIO).unwrap();
+    scenario.population = PopulationCounts {
+        fundamentalists: 0,
+        trend_traders: 0,
+        noise_traders: 0,
+        hedgers: 3,
+    };
+    let cap = Lots::new(i64::MAX as u64).unwrap();
+    scenario.limits = OrderLimits::new(cap, cap).unwrap();
+    let mut journal = CapturedJournal::default();
+    let policy = FixedTargets(&[f64::MAX; 3]);
+    let mut simulation = Simulation::new(scenario, &policy, &SeededShocks, &mut journal).unwrap();
+    let opening = simulation.ledger().postings().to_vec();
+    let error = simulation.advance().unwrap_err();
+    assert!(matches!(
+        error,
+        SimulationError::Market(
+            market_sim::application::market_day::MarketDayError::Auction(
+                market_sim::domain::market::auction::AuctionError::QuantityOverflow
+            )
+        )
+    ));
+    assert_eq!(simulation.ledger().postings(), opening);
+    assert_eq!(simulation.state().step.get(), 0);
+    assert_eq!(journal.0.len(), 1);
 }
 
 #[test]

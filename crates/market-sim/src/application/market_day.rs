@@ -120,6 +120,17 @@ impl MarketDay {
         opening_positions: &[NetLots],
         hedge_targets: &[TargetPosition],
     ) -> Result<PreparedDay, MarketDayError> {
+        self.prepare_with_hedge_orders(shocks, opening_positions, hedge_targets, false)
+    }
+
+    // AI assistance: OpenAI Codex (order diagnostics and fill reconciliation).
+    pub(crate) fn prepare_with_hedge_orders(
+        &self,
+        shocks: &(impl ShockSource + ?Sized),
+        opening_positions: &[NetLots],
+        hedge_targets: &[TargetPosition],
+        record_hedge_orders: bool,
+    ) -> Result<PreparedDay, MarketDayError> {
         self.check_position_count(opening_positions)?;
         let hedger_count = self.population.hedgers().len();
         if hedge_targets.len() != hedger_count {
@@ -145,6 +156,7 @@ impl MarketDay {
 
         let mut targets = hedge_targets.iter().copied();
         let mut orders = Vec::with_capacity(self.population.len());
+        let mut hedge_orders = Vec::new();
         for (agent, &held) in next
             .population
             .agents_mut()
@@ -158,7 +170,8 @@ impl MarketDay {
                 || self.shock(shocks, Some(id), ShockKind::AgentSignal),
                 || targets.next().expect("one target per hedger"),
             );
-            if let Some(order) = self.order(id, held, decision)? {
+            let diagnostics = record_hedge_orders.then_some(&mut hedge_orders);
+            if let Some(order) = self.order(id, held, decision, diagnostics)? {
                 orders.push(order);
             }
         }
@@ -183,6 +196,7 @@ impl MarketDay {
             next,
             auction,
             expected_closing_positions,
+            hedge_orders,
         })
     }
 
@@ -192,6 +206,7 @@ impl MarketDay {
         id: AgentId,
         held: NetLots,
         decision: AgentDecision,
+        diagnostics: Option<&mut Vec<HedgeOrderRecord>>,
     ) -> Result<Option<Order>, DomainError> {
         let limits = self.scenario.limits;
         let close = self.state.close;
@@ -205,8 +220,24 @@ impl MarketDay {
                 limits.background_order(id, held, fraction, limit)
             }
             AgentDecision::Hedge(target) => {
-                let order =
-                    limits.hedge_order(self.scenario.instrument, id, held, target, close)?;
+                let requested = limits.requested_hedge_lots(self.scenario.instrument, held, target);
+                let order = limits.limit_order(id, held, requested, close)?;
+                if let Some(diagnostics) = diagnostics {
+                    let submitted = order.map_or(0, |order| {
+                        let lots = i128::from(order.lots().get());
+                        match order.side() {
+                            Side::Buy => lots,
+                            Side::Sell => -lots,
+                        }
+                    });
+                    diagnostics.push(HedgeOrderRecord {
+                        agent: id,
+                        opening_lots: held,
+                        closing_lots: held,
+                        requested_lots: requested,
+                        submitted_lots: submitted,
+                    });
+                }
                 Ok(order.map(|order| {
                     let log_move = match order.side() {
                         Side::Buy => HEDGE_LIMIT_MOVE,
@@ -252,11 +283,21 @@ impl MarketDay {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HedgeOrderRecord {
+    pub agent: AgentId,
+    pub opening_lots: NetLots,
+    pub closing_lots: NetLots,
+    pub requested_lots: i128,
+    pub submitted_lots: i128,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedDay {
     next: MarketDay,
     auction: AuctionResult,
     expected_closing_positions: Vec<NetLots>,
+    pub(crate) hedge_orders: Vec<HedgeOrderRecord>,
 }
 
 impl PreparedDay {
@@ -331,4 +372,28 @@ fn positions_after_execution(opening_positions: &[NetLots], fills: &[Fill]) -> V
 fn relative_limit(close: PriceTicks, log_move: f64) -> PriceTicks {
     let price = (close.get() as f64 * log_move.exp()).round();
     PriceTicks::new((price as u64).max(1)).expect("rounded limit has a one-tick floor")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infrastructure::config::parse_scenario;
+    use crate::infrastructure::shocks::SeededShocks;
+
+    #[test]
+    fn no_orders_are_prepared_past_the_last_representable_step() {
+        let scenario =
+            parse_scenario(include_str!("../../tests/fixtures/simulation-config.json")).unwrap();
+        let mut market = MarketDay::new(&scenario).unwrap();
+        market.state.step = MarketStep::new(u32::MAX);
+        let opening = vec![NetLots::new(0); market.population.len()];
+        let flat = TargetPosition {
+            target_shares: scenario.instrument.shares(NetLots::new(0)),
+        };
+        let targets = vec![flat; market.population.hedgers().len()];
+        assert_eq!(
+            market.prepare_with_hedge_orders(&SeededShocks, &opening, &targets, true),
+            Err(MarketDayError::Domain(DomainError::Overflow)),
+        );
+    }
 }
