@@ -208,6 +208,76 @@ for name, module in sys.modules.items():
     )
 
 
+@pytest.mark.parametrize("image", [None, IMAGE], ids=["default-image", "pinned-image"])
+def test_gpu_fixture_submits_with_remote_limit_and_dispatches_cuda(
+    committed_sources, tmp_path, monkeypatch, image
+):
+    _, commit = committed_sources
+    directory = tmp_path / "stage"
+    record = k.stage(
+        directory,
+        commit=commit,
+        kernel=KERNEL,
+        title=TITLE,
+        accelerator="NvidiaTeslaT4",
+        docker_image=image,
+        run_timeout_seconds=900,
+    )
+    metadata = json.loads((directory / k.METADATA).read_bytes())
+    assert metadata["is_private"] is True
+    assert metadata["enable_internet"] is False
+    assert metadata["enable_gpu"] is True
+    assert metadata["machine_shape"] == "NvidiaTeslaT4"
+    assert metadata["dataset_sources"] == []
+    assert metadata.get("docker_image") == image
+    assert metadata.get("docker_image_pinning_type") == ("original" if image else None)
+
+    def push_cli(command, path_flag, path, *settings):
+        assert (command, path_flag) == ("push", "-p")
+        assert settings == ("--timeout", "900", "--accelerator", "NvidiaTeslaT4")
+        assert k._read_stage(Path(path)) == record
+        return PUSH_SUCCESS
+
+    monkeypatch.setattr(k, "_kaggle", push_cli)
+    monkeypatch.setattr(k, "_require_cli", lambda: None)
+    receipt = k.push(directory, tmp_path / "receipt.json")
+    assert receipt == record | {"kernel_version": 3}
+
+    def run_fixture(output, *, device):
+        assert device == "cuda"
+        output.mkdir()
+        (output / "checkpoint.json").write_bytes(b"{}")
+        (output / "run.json").write_bytes(b'{"purpose":"synthetic_fixture"}')
+
+    monkeypatch.setitem(
+        sys.modules, "finmath.training.mlp_fixture", SimpleNamespace(run_fixture=run_fixture)
+    )
+    output = tmp_path / "working"
+    monkeypatch.setattr(sys, "argv", [str(directory / k.CODE), "--output", str(output)])
+    k.run_staged(k._identity(record))
+    with ZipFile(output / k.RESULT) as archive:
+        assert json.loads(archive.read(k.PROVENANCE))["identity"] == k._identity(record)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error"),
+    [
+        ({"run_timeout_seconds": 901}, "timeout must be at most 900s"),
+        ({"accelerator": "NvidiaL4"}, "requires NvidiaTeslaT4"),
+        ({"docker_image": "some-image:latest"}, "requires an exact Kaggle Docker image digest"),
+        ({"accelerator": None, "docker_image": IMAGE}, "image pin requires a GPU accelerator"),
+        ({"runtime": RUNTIME}, "invalid fixture run settings"),
+    ],
+)
+def test_gpu_fixture_rejects_invalid_settings(committed_sources, tmp_path, overrides, error):
+    _, commit = committed_sources
+    options = dict(accelerator="NvidiaTeslaT4", run_timeout_seconds=900) | overrides
+    directory = tmp_path / "stage"
+    with pytest.raises(ValueError, match=error):
+        k.stage(directory, commit=commit, kernel=KERNEL, title=TITLE, **options)
+    assert not directory.exists()
+
+
 @pytest.fixture
 def release_job(tmp_path, committed_sources):
     _, commit = committed_sources

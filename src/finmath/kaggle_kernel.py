@@ -58,6 +58,8 @@ RESULT_LIMIT = 1 << 30
 CHECKPOINT_EPOCHS = tuple(range(5, 101, 5))
 KAGGLE_CLI = "2.2.5"
 # Kaggle CLI v2.2.5 documents these GPU machine shapes.
+FIXTURE_GPU_ACCELERATOR = "NvidiaTeslaT4"
+FIXTURE_GPU_TIMEOUT_LIMIT = 900
 GPU_ACCELERATORS = (
     "NvidiaTeslaT4",
     "NvidiaTeslaA100",
@@ -195,6 +197,7 @@ def _metadata(identity: dict) -> dict:
             "kernel slug must match the lowercased, hyphenated title (5–50 characters)"
         )
     release = identity["release"]
+    accelerator = identity["accelerator"]
     metadata = {
         "id": identity["kernel"],
         "title": title,
@@ -202,16 +205,17 @@ def _metadata(identity: dict) -> dict:
         "language": "python",
         "kernel_type": "script",
         "is_private": True,
-        "enable_gpu": release is not None,
+        "enable_gpu": accelerator is not None,
         "enable_internet": False,
         "dataset_sources": [_versioned_dataset(release)] if release else [],
         "competition_sources": [],
         "kernel_sources": [],
         "model_sources": [],
     }
-    if release is not None:
+    if accelerator is not None:
+        metadata["machine_shape"] = accelerator
+    if identity["docker_image"] is not None:
         metadata.update(
-            machine_shape=identity["accelerator"],
             docker_image_pinning_type="original",
             docker_image=identity["docker_image"],
         )
@@ -394,7 +398,7 @@ def run_staged(identity: dict) -> None:
         if identity["release"] is None:
             from finmath.training.mlp_fixture import run_fixture
 
-            run_fixture(results)
+            run_fixture(results, device="cuda" if identity["accelerator"] else "cpu")
         else:
             from finmath.training.kaggle_train import run_training
 
@@ -441,24 +445,31 @@ def _validate_settings(record: dict) -> None:
     release = record["release"]
     settings = _training_settings(record)
     mount, runtime = record["mount"], record["runtime"]
+    accelerator, image = record["accelerator"], record["docker_image"]
     if release is None:
-        values = (
-            *settings.values(),
-            mount,
-            runtime,
-            record["accelerator"],
-            record["docker_image"],
-        )
-        if any(value is not None for value in values) or record["tracking"]:
+        if (
+            any(value is not None for value in (*settings.values(), mount, runtime))
+            or record["tracking"]
+        ):
             raise ValueError("invalid fixture run settings")
+        if accelerator is None:
+            if image is not None:
+                raise ValueError("fixture image pin requires a GPU accelerator")
+            return
+        if accelerator != FIXTURE_GPU_ACCELERATOR:
+            raise ValueError(f"GPU fixture requires {FIXTURE_GPU_ACCELERATOR}")
+        if record["run_timeout_seconds"] > FIXTURE_GPU_TIMEOUT_LIMIT:
+            raise ValueError(f"GPU fixture timeout must be at most {FIXTURE_GPU_TIMEOUT_LIMIT}s")
+        if image is not None and not _matches(image, IMAGE):
+            raise ValueError("fixture image pin requires an exact Kaggle Docker image digest")
         return
     if not isinstance(release, dict) or _release_pin(release) != release:
         raise ValueError("invalid staged release pin")
-    if record["accelerator"] not in GPU_ACCELERATORS:
+    if accelerator not in GPU_ACCELERATORS:
         raise ValueError(
             f"accelerator must be a supported Kaggle GPU: {', '.join(GPU_ACCELERATORS)}"
         )
-    if not _matches(record["docker_image"], IMAGE):
+    if not _matches(image, IMAGE):
         raise ValueError("release requires an exact Kaggle Docker image digest")
     if not isinstance(runtime, dict) or set(runtime) != set(RUNTIME_FIELDS):
         raise ValueError("expected exact Python, PyTorch, NumPy and CUDA runtime versions")
@@ -669,7 +680,7 @@ def push(
             "--timeout",
             str(record["run_timeout_seconds"]),
         ]
-        if record["release"] is not None:
+        if record["accelerator"] is not None:
             arguments += ["--accelerator", record["accelerator"]]
         try:
             response = _kaggle(*arguments)
