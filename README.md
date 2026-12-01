@@ -82,7 +82,7 @@ The simulator expects a fresh journal directory for each run.
 | `neural` | Uses a neural network to map option terms, volatility, holdings and commission to a target. The runner takes a JSON checkpoint as its last argument. |
 
 All four policies use the same auction and accounting rules. The example uses prototype neural weights to demonstrate inference. The checkpoint sets target positions for all 40 hedgers.
-[Policy definitions and journal format](docs/architecture/strategy-integration.md)
+[Policy definitions and journal format](docs/architecture/strategy-integration.md) · [Financial reference: Black–Scholes, Greeks and P&L](docs/finance-reference.md)
 
 ## Research design
 

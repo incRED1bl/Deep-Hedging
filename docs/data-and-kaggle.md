@@ -261,7 +261,7 @@ payload-файлов, размеры, разбиение и порядок seeds
 проверенного `release` преобразуется так.
 
 ```python
-from finmath.finance.black_scholes import european_call, funding_to_continuous_rate
+from finmath.finance import funded_european_call
 from finmath.training.replay import ReplayConfig, ReplayEpisode
 
 terms = ReplayConfig(**release.replay_config)
@@ -271,8 +271,14 @@ seed = int(split.episode_seed[index])
 spot = tuple(map(float, split.spot[index]))
 sigma = tuple(map(float, split.vol_observed[index]))
 strike = float(split.strike[index])
-rate = funding_to_continuous_rate(terms.annual_funding_rate, terms.days_per_year)
-premium = european_call(spot[0], strike, split.horizon / terms.days_per_year, sigma[0], rate).price
+premium = funded_european_call(
+    spot[0],
+    strike,
+    split.horizon,
+    sigma[0],
+    terms.annual_funding_rate,
+    terms.days_per_year,
+).price
 episode = ReplayEpisode(spot, sigma, strike, premium)
 ```
 
