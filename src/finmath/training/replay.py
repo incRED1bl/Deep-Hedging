@@ -134,7 +134,7 @@ def _replay_inputs(
     return fractions
 
 
-def _target_shares(
+def _fraction_target_shares(
     policy: Callable[[tuple[float, ...]], float],
     episode: ReplayEpisode,
     config: ReplayConfig,
@@ -155,7 +155,13 @@ def _target_shares(
     )
     if not isfinite(fraction):
         raise ValueError("policy target must be finite")
-    return min(config.max_position_shares, config.size_shares * min(1.0, max(0.0, fraction)))
+    return config.size_shares * min(1.0, max(0.0, fraction))
+
+
+def _bounded_target(target: float, config: ReplayConfig) -> float:
+    if not isfinite(target):
+        raise ValueError("policy target must be finite")
+    return min(config.max_position_shares, float(config.size_shares), max(0.0, target))
 
 
 def replay_episode(
@@ -168,6 +174,26 @@ def replay_episode(
     fill_fractions: Sequence[float] | None = None,
 ) -> ReplayResult:
     """Continuous-lot scalar rollout for training and development fixtures."""
+    return replay_target_episode(
+        episode,
+        config,
+        lambda day, position: _fraction_target_shares(policy, episode, config, day, position),
+        opening_cash=opening_cash,
+        opening_position=opening_position,
+        fill_fractions=fill_fractions,
+    )
+
+
+def replay_target_episode(
+    episode: ReplayEpisode,
+    config: ReplayConfig,
+    policy: Callable[[int, float], float],
+    *,
+    opening_cash: float = 0.0,
+    opening_position: float = 0.0,
+    fill_fractions: Sequence[float] | None = None,
+) -> ReplayResult:
+    """Run continuous-lot replay for a policy targeting shares from day and actual holdings."""
     fractions = _replay_inputs(episode, config, opening_cash, opening_position, fill_fractions)
     opening_equity = opening_cash + opening_position * episode.spot[0]
     cash = opening_cash + episode.premium_per_share * config.size_shares
@@ -175,7 +201,7 @@ def replay_episode(
     steps = []
     payoff = max(0.0, episode.spot[-1] - episode.strike) * config.size_shares
     for day, fill_fraction in enumerate(fractions):
-        target = _target_shares(policy, episode, config, day, position)
+        target = _bounded_target(policy(day, position), config)
         filled = _admitted_order(target, position, config.max_order_shares) * fill_fraction
         notional = filled * episode.spot[day + 1]
         fee = abs(notional) * config.commission
@@ -237,7 +263,9 @@ def replay_booked_episode(
     )
     for day, fill_fraction in enumerate(fractions):
         position = _shares(account.net_lots, lot_micros)
-        target = _target_shares(policy, episode, config, day, position)
+        target = _bounded_target(
+            _fraction_target_shares(policy, episode, config, day, position), config
+        )
         target_lots = _directional_target_lots(target, account.net_lots, lot_micros)
         target_lots = min(max_position_lots, target_lots)
         order = _admitted_order(target_lots, account.net_lots, max_order_lots)
@@ -288,7 +316,10 @@ def _grid_units(value: float, unit: float) -> int:
         error = abs(value - reconstructed)
         tolerance = min(
             0.25 * unit,
-            max(1e-7 * unit, 4.0 * sys.float_info.epsilon * max(abs(value), abs(reconstructed))),
+            max(
+                1e-7 * unit,
+                4.0 * sys.float_info.epsilon * max(abs(value), abs(reconstructed)),
+            ),
         )
         if error <= tolerance and (best is None or error < best[0]):
             best = (error, candidate)
