@@ -1,0 +1,80 @@
+# Передача выбранной модели в интерактивный рынок
+
+`prepare` повторяет replay-отбор по проверенному реестру и классическому replay, сверяет переданный отчёт целиком и передаёт исходный receipt и результаты выбранного запуска в `prepare-freeze` из #61. Он записывает выбранный checkpoint и **план** 50 validation seeds × 4 политики × 5 комиссий. Ни одна из 1 000 ячеек этой командой не запускается.
+
+```bash
+uv run --locked --group release python -m finmath.market_handoff prepare \
+  --registry "$REGISTRY" \
+  --classical "$CLASSICAL" --classical-sha256 "$CLASSICAL_SHA256" \
+  --selection "$SELECTION" --selection-sha256 "$SELECTION_SHA256" \
+  --release "$RELEASE" \
+  --market-config "$MARKET_CONFIG" --market-config-sha256 "$MARKET_CONFIG_SHA256" \
+  --market-commit "$MARKET_COMMIT" \
+  --output "$HANDOFF"
+```
+
+Контрольные суммы selection, classical replay и рыночного конфига передаются из проверенного источника. `MARKET_COMMIT` — независимо выбранный полный Git SHA кода исследования. Его фиксируют отдельно от коммита, использованного при обучении. Финансовые параметры конфига сверяются с `simulation-config.json` в закреплённом #21 release. Популяция, длительность, календарь и срок call соответствуют протоколу. Индивидуальные seed и комиссия берутся из ячейки.
+
+В `candidate/` лежат точные байты выбранного checkpoint, selection, принятый P&L, подтверждённый receipt и provenance из #61. `handoff.json` фиксирует хеши подготовленной модели, базового рыночного конфига и `market-plan.json`. Вывод команды содержит `handoff_sha256` и `market_plan_sha256`. Передавайте их получателям независимо от соответствующих файлов.
+
+### Ячейка плана
+
+Ключ состоит из `seed` как точной десятичной строки, `policy` из `bs/leland/band/dl` и целой `cost_bps` из `0/5/10/20/40`. Идентификатор имеет вид `validation-30000-band-10bps`. Зарегистрированных validation seeds ровно 50, от 30000 до 30049.
+
+`requested` содержит CLI-метод (`dl` передаётся как `neural`), долю односторонней комиссии `one_way_commission=cost_bps/10000`, `band_half_width` для band и `checkpoint_sha256` для DL. Полуширина выражена в долях экспозиции call. Два последних поля равны `null` в ячейках, где они неприменимы. Все DL-ячейки используют один и тот же checkpoint.
+
+`effective_config_sha256` соответствует исходному базовому конфигу с заменой `seed` на целое значение ячейки и `one_way_commission` на её ставку. Сериализация — `json.dumps(config, sort_keys=True, indent=2, allow_nan=False) + "\n"`, UTF-8. Остальные параметры берутся из зафиксированного конфига.
+
+Узкие точки входа примера Rust принимают значения явно.
+
+```bash
+run_scenario "$EFFECTIVE_CONFIG" band "$JOURNAL" --band-width 0.025
+run_scenario "$EFFECTIVE_CONFIG" neural "$JOURNAL" --checkpoint "$HANDOFF/candidate/checkpoint.json"
+```
+
+Укажите полуширину из конкретной ячейки. В opening journal проверяются `metadata.policy.half_width` и точный `metadata.policy.checkpoint_json`. `--checkpoint` принимает переносимый checkpoint v2. Для старого режима fixture остаётся явный позиционный путь к синтетической модели.
+
+### Входы интерактивной проверки
+
+Лев и Даня передают исходный экспорт исследовательского runner #15 и значение его SHA256 из их проверенного канала. Отдельно проверяющий интерактивную validation передаёт файл отчёта, действия, графики и значение SHA256 отчёта. Отчёт и исходный экспорт привязаны к одному плану и исполняемому файлу, а хеши опубликованы независимо от файлов. Эти pins обнаруживают замену полученных байтов. Подлинность запуска и опубликованных commitments подтверждают владельцы runner. Проверка читает экспортированные записи и commitments полных журналов, не перечитывая полные журналы каждой ячейки.
+
+#### Исходный экспорт `market-source.json`
+
+Профиль версии `schema_version=1` имеет поля `purpose=interactive_market_runner_source`, `split=validation`, `fixture_only=false`, `final_test_included=false`, `source_commit`, `executable_sha256`, `plan_sha256` и `runs`. Экспорт содержит ровно 1 000 строк с уникальными идентификаторами.
+
+| Поле строки | Источник и единицы |
+| --- | --- |
+| `scenario_id` | Идентификатор ячейки плана. |
+| `effective_config_json` | Точный текст применённого конфига, в котором SHA256 совпадает с ячейкой. |
+| `opening` | Исходный объект записи шага 0. Сверяются `step`, `close_ticks`, `metadata.seed`, комиссия, instrument/cash/lot, календарь, длительность, агенты, лимиты, call, `metadata.policy.method` и фактически использованные ширина или текст checkpoint. Модель сравнивается по SHA256 исходного текста. |
+| `journal_sha256` | Опубликованный SHA256 полного исходного журнала данной ячейки. |
+| `observations` | Исходные записи решений и соответствующих stock fill postings. Формат ниже. |
+| `ledger_totals` | Фактические суммы за 2 000 observed переходов. Два значения equity относятся к закрытиям 500 и 2500. |
+
+Каждый `ledger_totals` содержит целые `hedger_requested_lots` и `hedger_unfilled_lots` по всем хеджерам. Requested здесь означает поданную после применения лимитов сторону заявки. Сумма фактических лотов равна их разности. `hedger_commission_cash_units`, `hedger_equity_burn_in_cash_units` и `hedger_equity_terminal_cash_units` выражены в целых cash units квотируемой валюты. Сохраняются `positive_cost_fills` и `zero_booked_fee_fills` по bilateral stock fill, где комиссия каждой стороны считается из фактического booked notional. В ячейке с нулевой ставкой счётчики этих fills равны нулю. `full_fill_orders`, `partial_fill_orders`, `unfilled_orders` считают непустые поданные заявки по степени исполнения. Представьте по одному исходному наблюдению для каждого обнаруженного случая. Если заявок нет, представьте исходное наблюдение без заявки.
+
+Запись `observations` ключуется `(observation_step, hedger_id)` внутри ячейки. Наблюдается close t, а соответствующие fills относятся к аукциону t+1. `opening_lots`, `requested_lots` до лимитов, `submitted_lots` после лимитов и `closing_lots` — целые с направлением. Положительные изменения означают покупку, отрицательные продажу. Отдельно записываются булево `limit_hit`, целое `stock_cash_delta_units` по исполненным stock fills и список фактических `fills` этого хеджера. В fill используются `type=fill`, `buyer`, `seller`, положительные `lots`, `price_ticks`, `fee_account`, `notional` и `fee_per_side` в форме `{currency, units}`. Сверяются округление, знаки, частичное/полное исполнение, комиссионные проводки и изменение позиции. Список fills остаётся пустым, когда исполнений не было.
+
+Для DL берите наблюдения с активным short call. Сохраняйте `observation` с `close_ticks`, `strike_ticks`, целым `expires_at` и `annualized_volatility` в долях, исходные `features` в порядке модели, `target_fraction` и переданный executor абсолютный `target_shares`. Поддерживается несколько записей одной ячейки. Отчёт сверяет признаки с данными close t и действительной начальной позицией, затем воспроизводит действие checkpoint и целое число запрошенных лотов. Для остальных политик достаточно записей решений, лимитов, fills и позиций.
+
+#### Отчёт и пакет действий
+
+Каталог отчёта содержит `interactive-validation.json`, `actions.json` и все заявленные SVG/PNG. `interactive-validation.json` использует [профиль #17](freeze-fixture.md) и дополнительно объявляет `purpose=interactive_market_validation`, `fixture_only=false`, `final_test_included=false`, `plan_sha256`, те же `provenance` и `executable_sha256`, `source_sha256` исходного экспорта и `artifact_sha256` для действий и всех графиков.
+
+- В `runs` ровно 1 000 завершённых строк с `scenario_id`, `status=completed`, `effective_config_sha256`, `journal_sha256`, `source_record_sha256`, `applied` в форме `requested` и `metrics` по существующей [схеме RunMetricsRow v2](metrics-and-statistics.md). Хеш `source_record_sha256` вычисляется той же канонической сериализацией, что и хеш конфига, над исходной строкой `market-source.json`.
+- `scenario_ids` в отчёте — 250 идентификаторов DL-ячеек. В каждой записи `actions.json` добавляются `observation_step` и `hedger_id` к `scenario_id`, `fee_bps`, `features` и `target_fraction` из #17. Покрываются все заявленные DL-наблюдения без дублей.
+- `figure_windows` задаёт для каждого имени графика `scenario_id`, `hedger_id`, `first_step`, `last_step` и список `measurements` с `positions` и/или `trades`. Весь набор должен показывать позиции и сделки. Изображения проходят сверку хешей, формата и границ declared window.
+- `limitations` раскрывает ограничения переноса. Критерий отбора checkpoint не пересчитывается по интерактивным результатам. Проверка P&L, исполнения и лимитов не предъявляет порога к эффекту на волатильность или победе над BS.
+
+### Приёмка и freeze
+
+```bash
+uv run --locked --group release python -m finmath.market_handoff finalize \
+  --handoff "$HANDOFF" --handoff-sha256 "$HANDOFF_SHA256" \
+  --release "$RELEASE" \
+  --evidence "$EVIDENCE_DIR" --evidence-sha256 "$EVIDENCE_SHA256" \
+  --market-source "$MARKET_SOURCE_FILE" --market-source-sha256 "$MARKET_SOURCE_SHA256" \
+  --output "$FREEZE"
+```
+
+Отсутствующие входы команда перечисляет по именам. Для проверки наличия можно опустить контрольные суммы ещё не полученных evidence и market source. После проверки команда атомарно публикует комплект, который повторно читает обычный `finmath.freeze_fixture --release`. Исследовательский runner, экспорт исходных записей, фактические результаты 1 000 ячеек и визуальная проверка команды нужны перед исследовательской заморозкой. Синтетический загрузчик `--fixture` остаётся доступен для проверки inference.

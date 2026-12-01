@@ -13,6 +13,7 @@ from zipfile import ZipFile
 import pytest
 
 from finmath.freeze_fixture import load_fixture, load_frozen
+from finmath.market_handoff import _bytes, _make_plan, _plan_provenance
 
 
 def _write_json(path, data):
@@ -243,7 +244,7 @@ def research_bundle(bundle, tmp_path_factory, request):
     validation_seeds = list(reversed(range(30000, 30050)))
     config_fixture = (
         Path(__file__).resolve().parents[1]
-        / "crates/market-sim/tests/fixtures/simulation-config.json"
+        / "crates/market-sim/tests/fixtures/integrated-scenario.json"
     )
     payloads = {
         "calibration.json": b"{}",
@@ -291,7 +292,6 @@ def research_bundle(bundle, tmp_path_factory, request):
         kaggle={"kernel": "example-user/example-kernel", "kernel_version": 2},
         calibration_sha256=hashlib.sha256(payloads["calibration.json"]).hexdigest(),
     )
-    checkpoint_hash = manifest["files"]["checkpoint.json"]
     for name, updates in (
         (
             "run.json",
@@ -357,9 +357,6 @@ def research_bundle(bundle, tmp_path_factory, request):
                 ]
                 for fee, selected in payload["band_width_by_fee_bps"].items()
             }
-        if name == "actions.json":
-            for record in payload["records"]:
-                record["scenario_id"] = "synthetic-market-window"
         manifest["files"][name] = _write_json(path, payload)
 
     figure = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
@@ -375,20 +372,267 @@ def research_bundle(bundle, tmp_path_factory, request):
             "generator_commit": "b" * 40,
         },
     )
-    manifest["files"]["interactive-validation.json"] = _write_json(
+    _mock_interactive_transfer(directory, manifest, payloads)
+    return directory, manifest, release
+
+
+def _mock_interactive_transfer(directory, manifest, release_files):
+    # Structured test vectors for the acceptance reader. No market execution occurs here.
+    config_path = Path(__file__).resolve().parents[1] / "crates/market-sim/tests/fixtures"
+    config_path = config_path / "integrated-scenario.json"
+    config_data = config_path.read_bytes()
+    (directory / "market-config.json").write_bytes(config_data)
+    files = manifest["files"]
+    files["market-config.json"] = hashlib.sha256(config_data).hexdigest()
+    config = json.loads(config_data)
+    provenance = _plan_provenance(
+        market_commit=manifest["source_commit"],
+        market_config_sha256=files["market-config.json"],
+        release_provenance={
+            field: hashlib.sha256(release_files.get(name, b"")).hexdigest()
+            for field, name in (
+                ("calibration_sha256", "calibration.json"),
+                ("simulation_config_sha256", "simulation-config.json"),
+                ("validation_paths_sha256", "validation-paths.npz"),
+            )
+        },
+        dataset_pin=json.loads((directory / "dataset-pin.json").read_bytes()),
+        run=json.loads((directory / "run.json").read_bytes()),
+        checkpoint_sha256=files["checkpoint.json"],
+        selection_sha256=files["selection.json"],
+        normalization_sha256=manifest["normalization_sha256"],
+    )
+    plan = _make_plan(config, json.loads((directory / "selection.json").read_bytes()), provenance)
+    files["market-plan.json"] = _write_json(directory / "market-plan.json", plan)
+    action_path = directory / "actions.json"
+    actions = json.loads(action_path.read_bytes())
+    original = {action["fee_bps"]: action for action in actions["records"]}
+    records = []
+    runs = []
+    source_rows = []
+    checkpoint_text = (directory / "checkpoint.json").read_text()
+    for cell in plan["cells"]:
+        identifier = cell["scenario_id"]
+        fee = cell["cost_bps"]
+        opening = 30
+        demand = 1
+        sample = {"observation_step": 500, "hedger_id": 160}
+        if cell["policy"] == "dl":
+            action = original[fee]
+            action_features = action["features"][:]
+            action_features[0] = 0.0
+            reference = 1 / (1 + math.exp(0.2 - math.tanh(math.tanh(-0.075 + fee / 40))))
+            records.append(
+                {
+                    **action,
+                    **sample,
+                    "scenario_id": identifier,
+                    "features": action_features,
+                    "target_fraction": reference,
+                }
+            )
+            sample.update(
+                observation={
+                    "close_ticks": 10_000,
+                    "strike_ticks": 10_000,
+                    "expires_at": 510,
+                    "annualized_volatility": 0.2,
+                },
+                target_shares=reference,
+                target_fraction=reference,
+                features=action_features,
+            )
+            demand = math.trunc(reference * 100 - opening)
+        filled = int(cell["policy"] != "leland")
+        notional = 100_000_000 * filled
+        booked_fee = fee * 10_000 * filled
+        sample.update(
+            opening_lots=opening,
+            requested_lots=demand,
+            submitted_lots=demand,
+            closing_lots=opening + filled,
+            limit_hit=False,
+            stock_cash_delta_units=-notional - booked_fee,
+            fills=[
+                {
+                    "type": "fill",
+                    "buyer": 160,
+                    "seller": 0,
+                    "lots": 1,
+                    "price_ticks": 10_000,
+                    "fee_account": 200,
+                    "notional": {"currency": "USD", "units": notional},
+                    "fee_per_side": {"currency": "USD", "units": booked_fee},
+                }
+            ]
+            if filled
+            else [],
+        )
+        policy = {
+            "method": cell["requested"]["method"],
+            "trading_days_per_year": 252,
+            "annual_funding_rate": 0.0,
+        }
+        if cell["policy"] == "band":
+            policy["half_width"] = cell["requested"]["band_half_width"]
+        if cell["policy"] == "dl":
+            policy["checkpoint_json"] = checkpoint_text
+        effective = config | {"seed": int(cell["seed"]), "one_way_commission": fee / 10_000}
+        source_row = {
+            "scenario_id": identifier,
+            "opening": {
+                "schema_version": 1,
+                "step": 0,
+                "close_ticks": config["instrument"]["initial_close_ticks"],
+                "metadata": {
+                    **{
+                        key: effective[key]
+                        for key in (
+                            "seed",
+                            "one_way_commission",
+                            "population",
+                            "limits",
+                            "call",
+                            "trading_days_per_year",
+                            "burn_in_days",
+                            "observed_days",
+                            "annual_funding_rate",
+                        )
+                    },
+                    "lot_size_micros": 10_000,
+                    "cash_decimal_places": 8,
+                    "tick_value_per_share": {"units": 1_000_000, "currency": "USD"},
+                    "fee_account": 200,
+                    "policy": policy,
+                },
+            },
+            "effective_config_json": _bytes(effective).decode(),
+            "observations": [sample],
+            "journal_sha256": "d" * 64,
+            "ledger_totals": {
+                "hedger_requested_lots": demand,
+                "hedger_unfilled_lots": demand - filled,
+                "hedger_commission_cash_units": booked_fee,
+                "hedger_equity_burn_in_cash_units": 0,
+                "hedger_equity_terminal_cash_units": 500_000_000,
+                "positive_cost_fills": int(fee > 0) * filled,
+                "zero_booked_fee_fills": 0,
+                "full_fill_orders": int(filled == demand),
+                "partial_fill_orders": int(0 < filled < demand),
+                "unfilled_orders": int(filled == 0),
+            },
+        }
+        source_rows.append(source_row)
+        metrics = {
+            "schema_version": 2,
+            "seed": cell["seed"],
+            "policy": cell["policy"],
+            "cost_bps": fee,
+            "burn_in_days": 500,
+            "observed_days": 2000,
+            "days_per_year": 252,
+            "hedger_count": 40,
+            "annualized_realized_volatility": 0.2,
+            "executed_shares_per_day": 0.01 * filled / 2000,
+            "hedger_executed_shares_per_day": 0.01 * filled / 2000,
+            "dollar_volume_per_day": filled / 2000,
+            "total_commission_paid": booked_fee / 100_000_000,
+            "net_pnl_observed": 5.0,
+            "net_pnl_per_hedger": 0.125,
+            "lifetime_net_pnl": 5.5,
+            "complete_contracts_count": 10,
+            "incomplete_contracts_excluded": 2,
+            "hedging_error_mean": 0.05,
+            "hedging_error_rmse": 0.1,
+            "hedging_error_tail_loss": 0.12,
+            "max_drawdown": 0.25,
+            "no_trade_day_share": (2000 - filled) / 2000,
+            "unfilled_hedge_demand_share": (demand - filled) / demand,
+            "limit_hit_count": 0,
+            "negative_equity_days": 0,
+            "min_hedger_equity": 0.5,
+            "equity_observed_days": 2000,
+            "mean_open_calls_shares": 38,
+            "zero_booked_fee_share": 0 if fee and filled else None,
+        }
+        runs.append(
+            {
+                "scenario_id": identifier,
+                "status": "completed",
+                "effective_config_sha256": cell["effective_config_sha256"],
+                "journal_sha256": "d" * 64,
+                "applied": cell["requested"],
+                "metrics": metrics,
+                "source_record_sha256": hashlib.sha256(_bytes(source_row)).hexdigest(),
+            }
+        )
+    actions["records"] = records
+    files["actions.json"] = _write_json(action_path, actions)
+    figure = "positions-and-trades.svg"
+    source_path = directory / "market-source.json"
+    files[source_path.name] = _write_json(
+        source_path,
+        {
+            "schema_version": 1,
+            "purpose": "interactive_market_runner_source",
+            "split": "validation",
+            "fixture_only": False,
+            "final_test_included": False,
+            "source_commit": manifest["source_commit"],
+            "executable_sha256": "e" * 64,
+            "plan_sha256": files["market-plan.json"],
+            "runs": source_rows,
+        },
+    )
+    files["interactive-validation.json"] = _write_json(
         directory / "interactive-validation.json",
         {
             "schema_version": 1,
+            "purpose": "interactive_market_validation",
             "split": "validation",
             "status": "passed",
+            "final_test_included": False,
+            "fixture_only": False,
             "source_commit": manifest["source_commit"],
-            "checkpoint_sha256": checkpoint_hash,
-            "scenario_ids": ["synthetic-market-window"],
-            "figures": ["positions-and-trades.svg"],
+            "executable_sha256": "e" * 64,
+            "checkpoint_sha256": files["checkpoint.json"],
+            "plan_sha256": files["market-plan.json"],
+            "provenance": provenance,
+            "source_sha256": files["market-source.json"],
+            "scenario_ids": [record["scenario_id"] for record in records],
+            "figures": [figure],
+            "figure_windows": {
+                figure: {
+                    "scenario_id": records[0]["scenario_id"],
+                    "first_step": 500,
+                    "last_step": 501,
+                    "hedger_id": 160,
+                    "measurements": ["positions", "trades"],
+                },
+            },
+            "artifact_sha256": {name: files[name] for name in ("actions.json", figure)},
+            "runs": runs,
             "limitations": "Mock evidence to exercise the parser.",
         },
     )
-    return directory, manifest, release
+
+
+def _rebind_mock_selection(directory, manifest):
+    files = manifest["files"]
+    plan_path = directory / "market-plan.json"
+    plan = json.loads(plan_path.read_bytes())
+    plan["provenance"]["selection_sha256"] = files["selection.json"]
+    files[plan_path.name] = _write_json(plan_path, plan)
+    evidence_path = directory / "interactive-validation.json"
+    evidence = json.loads(evidence_path.read_bytes())
+    evidence["plan_sha256"] = files[plan_path.name]
+    source_path = directory / "market-source.json"
+    source = json.loads(source_path.read_bytes())
+    source["plan_sha256"] = files[plan_path.name]
+    files[source_path.name] = _write_json(source_path, source)
+    evidence["source_sha256"] = files[source_path.name]
+    evidence["provenance"] = plan["provenance"]
+    files[evidence_path.name] = _write_json(evidence_path, evidence)
 
 
 def _load_research(research_bundle):
@@ -495,6 +739,7 @@ def test_research_accepts_mlp_risk_matching_mean_of_varying_fee_risks(research_b
         if (row["width"], row["learning_rate"], row["epoch"]) == (32, 0.0003, 15):
             row.update(risk=reported_mean, risk_by_fee_bps=risk_by_fee)
     manifest["files"][path.name] = _write_json(path, selection)
+    _rebind_mock_selection(directory, manifest)
     _load_research(research_bundle)
 
 
@@ -573,6 +818,7 @@ def test_research_breaks_ties_against_global_minimum_independent_of_row_order(
                 row.update(status="eligible", risk=risk, risk_by_fee_bps={fee: risk})
         rows.reverse()
     manifest["files"][path.name] = _write_json(path, selection)
+    _rebind_mock_selection(directory, manifest)
     _load_research(research_bundle)
 
 
@@ -612,4 +858,111 @@ def test_research_requires_the_pinned_calibration(research_bundle):
     _, manifest, _ = research_bundle
     manifest["calibration_sha256"] = "0" * 64
     with pytest.raises(ValueError, match="calibration.json: SHA256"):
+        _load_research(research_bundle)
+
+
+@pytest.mark.parametrize(
+    ("modify", "reason"),
+    [
+        (lambda e: e.pop("purpose"), "must come from the pinned research market"),
+        (lambda e: e.update(fixture_only=True), "must come from the pinned research market"),
+        (lambda e: e.update(final_test_included=True), "must come from the pinned research market"),
+        (lambda e: e["runs"].pop(), "missing 1 completed market cells"),
+        (lambda e: e["runs"].append(e["runs"][0]), "duplicate or unexpected market cell"),
+        (
+            lambda e: e["runs"][0]["metrics"].update(seed="1000"),
+            "inconsistent research market metrics",
+        ),
+        (
+            lambda e: e["runs"][0]["metrics"].update(equity_observed_days=0),
+            "incomplete or inconsistent",
+        ),
+        (lambda e: e["runs"][0]["applied"].update(band_half_width=0.05), "applied inputs"),
+        (lambda e: e["artifact_sha256"].update({"actions.json": "0" * 64}), "artifact SHA256"),
+        (
+            lambda e: next(iter(e["figure_windows"].values())).update(last_step=2501),
+            "invalid validation window",
+        ),
+    ],
+)
+def test_full_market_transfer_rejects_mismatches(research_bundle, modify, reason):
+    directory, manifest, _ = research_bundle
+    path = directory / "interactive-validation.json"
+    evidence = json.loads(path.read_bytes())
+    modify(evidence)
+    manifest["files"][path.name] = _write_json(path, evidence)
+    with pytest.raises(ValueError, match=reason):
+        _load_research(research_bundle)
+
+
+def test_market_transfer_checks_each_action_matches_the_cell_fee(research_bundle):
+    directory, manifest, _ = research_bundle
+    filename = "actions.json"
+    actions = json.loads((directory / filename).read_bytes())
+    data = actions["records"]
+    # Swap the run keys across fees while preserving both five-fee and scenario coverage.
+    data[0]["scenario_id"], data[1]["scenario_id"] = data[1]["scenario_id"], data[0]["scenario_id"]
+    manifest["files"][filename] = _write_json(directory / filename, actions)
+    evidence_path = directory / "interactive-validation.json"
+    evidence = json.loads(evidence_path.read_bytes())
+    evidence["artifact_sha256"][filename] = manifest["files"][filename]
+    manifest["files"][evidence_path.name] = _write_json(evidence_path, evidence)
+    with pytest.raises(ValueError, match="mismatched DL action scenario, observation or fee"):
+        _load_research(research_bundle)
+
+
+@pytest.mark.parametrize(
+    ("modify", "reason"),
+    [
+        (
+            lambda row: row["opening"]["metadata"]["policy"].update(method="band"),
+            "original market opening differ",
+        ),
+        (lambda row: row["observations"][0].update(closing_lots=30), "booked execution sample"),
+        (
+            lambda row: row["observations"][0]["fills"][0]["fee_per_side"].update(units=1),
+            "booked notional or commission",
+        ),
+        (
+            lambda row: row["ledger_totals"].update(hedger_equity_terminal_cash_units=1),
+            "incomplete or inconsistent",
+        ),
+    ],
+)
+def test_market_transfer_verifies_original_runner_records(research_bundle, modify, reason):
+    directory, manifest, _ = research_bundle
+    source_path = directory / "market-source.json"
+    source = json.loads(source_path.read_bytes())
+    modify(source["runs"][0])
+    manifest["files"][source_path.name] = _write_json(source_path, source)
+    evidence_path = directory / "interactive-validation.json"
+    evidence = json.loads(evidence_path.read_bytes())
+    evidence["source_sha256"] = manifest["files"][source_path.name]
+    evidence["runs"][0]["source_record_sha256"] = hashlib.sha256(
+        _bytes(source["runs"][0])
+    ).hexdigest()
+    manifest["files"][evidence_path.name] = _write_json(evidence_path, evidence)
+    with pytest.raises(ValueError, match=reason):
+        _load_research(research_bundle)
+
+
+def test_research_rejects_relabelled_fixture_without_original_runner_source(research_bundle):
+    directory, manifest, _ = research_bundle
+    source = directory / "market-source.json"
+    manifest["files"].pop(source.name)
+    source.unlink()
+    with pytest.raises(ValueError, match="missing research_freeze artifacts: market-source.json"):
+        _load_research(research_bundle)
+
+
+def test_research_rejects_text_with_a_figure_extension(research_bundle):
+    directory, manifest, _ = research_bundle
+    figure = directory / "positions-and-trades.svg"
+    figure.write_text("arbitrary text", encoding="utf-8")
+    manifest["files"][figure.name] = hashlib.sha256(figure.read_bytes()).hexdigest()
+    evidence_path = directory / "interactive-validation.json"
+    evidence = json.loads(evidence_path.read_bytes())
+    evidence["artifact_sha256"][figure.name] = manifest["files"][figure.name]
+    manifest["files"][evidence_path.name] = _write_json(evidence_path, evidence)
+    with pytest.raises(ValueError, match="figure is empty or has an invalid validation window"):
         _load_research(research_bundle)

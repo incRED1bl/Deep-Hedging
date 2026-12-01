@@ -51,7 +51,7 @@ cargo run --release -p market-sim --example run_scenario -- \
   "$fixture_dir/prototype-model.json"
 ```
 
-The journal path must be a new directory. Use `leland` or `band` as alternatives to `bs`. The full fixture has 200 agents, 500 burn-in days, 2,000 observed days, a 20-day call tenor, and one-hundredth-share lots.
+The journal path must be a new directory. Use `leland` as an alternative to `bs`. For `band`, append `--band-width HALF_WIDTH` after the journal path. For a selected v2 export, pass `--checkpoint CHECKPOINT.json` after the neural journal path. The full fixture has 200 agents, 500 burn-in days, 2,000 observed days, a 20-day call tenor, and one-hundredth-share lots.
 
 The integrated USD fixture stores cash in units of $0.00000001. A $0.01 price tick is 1,000,000 cash units per share. At $100.23, a one-lot fill has a $1.0023 notional and costs each side $0.00100230 at 10 basis points. This scale represents every fee exactly on the fixture's price and lot grid at 0, 5, 10, 20 and 40 basis points.
 
