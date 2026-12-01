@@ -3,6 +3,7 @@
 import ast
 import base64
 import builtins
+import hashlib
 import io
 import json
 import shutil
@@ -432,6 +433,8 @@ def test_invalid_archive_is_not_published(staged, tmp_path, monkeypatch, tamper)
 @pytest.mark.training
 def test_staged_fixture_runs_when_torch_is_available(staged, tmp_path):
     pytest.importorskip("torch")
+    from finmath.training.fixture_audit import audit_fixture
+
     directory, record = staged
     output = tmp_path / "working"
     # Ignore local PYTHONPATH to exercise imports from the staged script alone.
@@ -444,4 +447,11 @@ def test_staged_fixture_runs_when_torch_is_available(staged, tmp_path):
         assert set(archive.namelist()) == {k.PROVENANCE, "checkpoint.json", "run.json"}
         provenance = json.loads(archive.read(k.PROVENANCE))
         assert provenance["identity"]["run_id"] == record["run_id"]
-        assert json.loads(archive.read("run.json"))["purpose"] == "synthetic_fixture"
+        for name in ("run.json", "checkpoint.json"):
+            payload = archive.read(name)
+            assert hashlib.sha256(payload).hexdigest() == provenance["files"][name]["sha256"]
+            (output / name).write_bytes(payload)
+    report = audit_fixture(output)
+    assert (report["split"], report["status"]) == ("fixture", "blocked")
+    assert sum(row["status"] == "eligible" for row in report["model_candidates"]) == 1
+    assert "unreported candidates" in report["blockers"]

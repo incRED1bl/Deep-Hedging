@@ -41,8 +41,10 @@ class OfflineTracker:
         metrics: dict[str, int | float | str] = {
             "epoch": epoch,
             "train/loss": train_loss,
-            "validation/mean_risk": math.fsum(validation_risk_by_fee_bps.values())
-            / len(validation_risk_by_fee_bps),
+            "validation/mean_risk": math.fsum(
+                risk / len(validation_risk_by_fee_bps)
+                for risk in validation_risk_by_fee_bps.values()
+            ),
         }
         for fee, risk in sorted(validation_risk_by_fee_bps.items()):
             metrics[f"validation/risk_{fee}bps"] = risk
