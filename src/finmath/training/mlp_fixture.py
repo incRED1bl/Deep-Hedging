@@ -166,11 +166,22 @@ def normalized_pnl(
 
 
 def risk_by_commission(pnl: Tensor) -> Tensor:
-    return (torch.logsumexp(-RISK_AVERSION * pnl, dim=1) - math.log(pnl.shape[1])) / RISK_AVERSION
+    # A detached centering offset preserves the softmax gradient, including ties.
+    worst = pnl.amin(dim=1, keepdim=True).detach()
+    scaled_losses = -RISK_AVERSION * (pnl - worst)
+    return (
+        -worst.squeeze(1)
+        + (torch.logsumexp(scaled_losses, dim=1) - math.log(pnl.shape[1])) / RISK_AVERSION
+    )
+
+
+def mean_commission_risk(risks: Tensor) -> Tensor:
+    # Divide before summing so finite group risks cannot overflow the mean.
+    return (risks / risks.numel()).sum()
 
 
 def _risk(pnl: Tensor) -> Tensor:
-    return risk_by_commission(pnl).mean()
+    return mean_commission_risk(risk_by_commission(pnl))
 
 
 def fit_batch(
