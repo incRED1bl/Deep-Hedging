@@ -1,16 +1,15 @@
-## Задача
+## Related issue
 
-Closes #
+<!-- Use “Refs #N” for partial work. Use “Closes #N” when merging completes the issue. -->
 
-## Что изменилось и зачем
+## Change and rationale
 
+## Verification
 
-## Проверка
+<!-- List the commands run and the scenarios checked. For research outputs, include the commit, config and seeds. -->
 
-Указать команды и проверенные сценарии; для результатов — commit, config и seeds.
-
-- [ ] DoD связанной задачи выполнен.
-- [ ] `uv run ruff format --check .`, `uv run ruff check .`, `uv run pytest` проходят.
-- [ ] Изменения интерфейсов, протокола и формата данных описаны, если есть.
-- [ ] В PR нет credentials, датасетов и весов; источники кода указаны.
-- [ ] Запрошен reviewer из issue.
+- [ ] The scope and acceptance criteria match the linked issue.
+- [ ] Applicable Python, Rust and research smoke checks pass. See the [contribution guide](https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/blob/main/CONTRIBUTING.md#continuous-integration).
+- [ ] The documentation reflects changes to interfaces, protocols and data formats.
+- [ ] Credentials, external datasets and trained weights stay outside Git. Borrowed code has a source.
+- [ ] The reviewer listed in the issue has been requested.

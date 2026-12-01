@@ -107,6 +107,7 @@ pub struct Simulation<'a> {
     policy: &'a dyn HedgingPolicy,
     shocks: &'a dyn ShockSource,
     journal: &'a mut dyn JournalSink,
+    stream_postings: bool,
     positions: Vec<NetLots>,
     opening: Vec<Portfolio>,
     observations: Vec<Observation>,
@@ -182,6 +183,7 @@ impl<'a> Simulation<'a> {
             policy,
             shocks,
             journal,
+            stream_postings: false,
             positions: vec![NetLots::new(0); count],
             opening,
             observations: Vec::with_capacity(hedgers.len()),
@@ -189,6 +191,19 @@ impl<'a> Simulation<'a> {
             pnl_baseline: vec![Money::new(currency, CashUnits::new(0)); hedgers.len()],
             hedgers,
         })
+    }
+
+    /// Send the full journal to the sink and retain only the latest published
+    /// day's postings in `ledger()`. Balances and option accounting are cumulative.
+    pub fn streaming(
+        scenario: Scenario,
+        policy: &'a dyn HedgingPolicy,
+        shocks: &'a dyn ShockSource,
+        journal: &'a mut dyn JournalSink,
+    ) -> Result<Self, SimulationError> {
+        let mut simulation = Self::new(scenario, policy, shocks, journal)?;
+        simulation.stream_postings = true;
+        Ok(simulation)
     }
 
     pub fn state(&self) -> MarketState {
@@ -246,10 +261,10 @@ impl<'a> Simulation<'a> {
         let next = prepared.state();
         let scenario = self.scenario;
         let last = next.step.get() == self.last_step;
+        let posting_start = self.ledger.postings().len();
         let (new_market, baseline) =
             self.ledger
                 .transact(|ledger| -> Result<_, SimulationError> {
-                    let posting_start = ledger.postings().len();
                     for &fill in prepared.fills() {
                         ledger.book_fill(next.step, fill, scenario.commission)?;
                     }
@@ -303,6 +318,9 @@ impl<'a> Simulation<'a> {
                         .map_err(SimulationError::Journal)?;
                     Ok((market, baseline))
                 })?;
+        if self.stream_postings {
+            self.ledger.discard_published_prefix(posting_start);
+        }
         if let Some(baseline) = baseline {
             self.pnl_baseline = baseline;
         }

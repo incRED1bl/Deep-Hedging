@@ -370,7 +370,7 @@ fn a_call_settles_once_and_cannot_be_reissued() {
 fn transaction_error_restores_positions_and_option_registry() {
     let mut ledger = ledger();
     let opening = ledger.portfolios().to_vec();
-    let call = make_call(0, money(1));
+    let call = make_call(u64::MAX, money(1));
     let book_day = |ledger: &mut Ledger, outcome: Result<(), AccountingError>| {
         ledger.transact(|ledger| {
             ledger.issue_call(call)?;
@@ -391,6 +391,31 @@ fn transaction_error_restores_positions_and_option_registry() {
     assert_eq!(ledger.portfolio(BUYER), Some(&portfolio(3, 81)));
     assert_eq!(ledger.portfolio(SELLER), Some(&portfolio(-3, -85)));
     assert_eq!(ledger.active_call(SELLER), None);
+}
+
+#[test]
+fn failed_rotation_restores_the_previous_call_for_the_same_seller() {
+    let mut ledger = ledger();
+    let original = make_call(5, money(1));
+    ledger.issue_call(original).unwrap();
+    let rotation =
+        Rotation::new(vec![(BUYER, SELLER)], original.size(), TradingDays::new(1)).unwrap();
+    let rotate = |ledger: &mut Ledger| {
+        ledger.settle_expiring(TOMORROW, price(12))?;
+        rotation.issue_due(ledger, TOMORROW, price(12), original.premium_per_share())
+    };
+
+    let failure: Result<(), _> = Err(AccountingError::InvalidPosting);
+    assert_eq!(
+        ledger.transact(|ledger| {
+            rotate(ledger)?;
+            failure
+        }),
+        failure
+    );
+    assert_eq!(ledger.active_call(SELLER), Some(&original));
+    assert_eq!(ledger.active_calls().count(), 1);
+    assert_eq!(rotate(&mut ledger), Ok(1));
 }
 
 #[test]
