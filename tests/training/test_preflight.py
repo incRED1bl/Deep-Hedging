@@ -2,6 +2,7 @@
 
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from finmath.training.preflight import (
     validate_training_config,
 )
 from finmath.training.replay import COMMISSION_GRID, RISK_AVERSION
+from finmath.training_input import load_training_release
 
 np = pytest.importorskip("numpy")
 
@@ -31,7 +33,17 @@ CANDIDATE = {
 
 
 @pytest.fixture
-def pinned_release(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Path, Path]:
+def fixture_only() -> bool:
+    return False
+
+
+@pytest.fixture
+def pinned_release(
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    fixture_only: bool,
+    write_synthetic_calibration: Callable[[Path], None],
+) -> tuple[Path, Path]:
     train_count, validation_count, horizon, days = getattr(request, "param", (10_000, 50, 20, 252))
     source = tmp_path / "source"
     source.mkdir()
@@ -43,8 +55,12 @@ def pinned_release(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Path
     config["call"]["maturity_days"] = horizon
     config["trading_days_per_year"] = days
     config["annual_funding_rate"] = 0.06
-    (source / "simulation-config.json").write_text(json.dumps(config))
-    (source / "calibration.json").write_text('{"status":"uncalibrated_fixture"}')
+    scenario = source / "simulation-config.json"
+    scenario.write_text(json.dumps(config))
+    if fixture_only:
+        (source / "calibration.json").write_text('{"status":"uncalibrated_fixture"}')
+    else:
+        write_synthetic_calibration(scenario)
     (source / "DATA_CARD.md").write_text("# Synthetic checks\n")
     for split, first, count in (
         ("train", 20_000, train_count),
@@ -72,7 +88,7 @@ def pinned_release(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Path
         dataset="owner/fixture",
         title="Synthetic release verification fixture",
         mode="exogenous_pretrain",
-        fixture=True,
+        fixture=fixture_only,
         created_at="2026-11-27T21:00:00Z",
         commit="a" * 40,
         lockfile=lockfile,
@@ -99,6 +115,19 @@ def test_preflight_validates_full_release_and_discrete_premiums_without_torch(
     }
     instrument = Instrument(9, 1, 1_000_000)
     assert instrument.price_units(result.train_premiums[0]) == 4_750_020_757_668
+
+
+@pytest.mark.parametrize("fixture_only", [True])
+def test_research_preflight_rejects_complete_fixture_release(
+    pinned_release: tuple[Path, Path],
+) -> None:
+    mount, pin = pinned_release
+    assert json.loads((mount / "manifest.json").read_bytes())["fixture_only"] is True
+    fixture_data = load_training_release(mount, pin)
+    assert len(fixture_data.train.episode_seed) == 10_000
+    assert len(fixture_data.validation.episode_seed) == 50
+    with pytest.raises(ValueError, match="fixture_only"):
+        preflight_training_release(mount, pin)
 
 
 @pytest.mark.parametrize(

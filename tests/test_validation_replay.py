@@ -282,11 +282,10 @@ def test_missing_replay_is_unreported_and_failure_keeps_episode_evidence(
         )
 
 
-def _synthetic_release(tmp_path, *, terms=TERMS):
+def _synthetic_release(tmp_path, write_synthetic_calibration, *, terms=TERMS):
     np = pytest.importorskip("numpy")
     source = tmp_path / "release-inputs"
     source.mkdir()
-    (source / "calibration.json").write_text('{"status":"uncalibrated_fixture"}', encoding="utf-8")
     (source / "DATA_CARD.md").write_text("# Synthetic fixture\n", encoding="utf-8")
     config_path = ROOT / "crates/market-sim/tests/fixtures/simulation-config.json"
     config = json.loads(config_path.read_bytes())
@@ -294,7 +293,9 @@ def _synthetic_release(tmp_path, *, terms=TERMS):
     config["annual_funding_rate"] = terms.annual_funding_rate
     config["instrument"]["lot_size_micros"] = 100_000
     config["limits"] = {"max_order_lots": 3, "max_abs_position_lots": 5}
-    (source / "simulation-config.json").write_text(json.dumps(config), encoding="utf-8")
+    scenario = source / "simulation-config.json"
+    scenario.write_text(json.dumps(config), encoding="utf-8")
+    write_synthetic_calibration(scenario)
     for name, seeds in (("train", TRAIN_SEEDS), ("validation", VALIDATION_SEEDS)):
         ordered = tuple(sorted(seeds, reverse=name == "validation"))
         (source / f"{name}-seeds.json").write_text(json.dumps(list(map(str, ordered))))
@@ -312,7 +313,6 @@ def _synthetic_release(tmp_path, *, terms=TERMS):
         dataset="example-owner/example-release",
         title="Synthetic fixture",
         mode="exogenous_pretrain",
-        fixture=True,
         created_at="2026-11-27T21:00:00Z",
         commit="a" * 40,
         lockfile=ROOT / "uv.lock",
@@ -325,9 +325,9 @@ def _synthetic_release(tmp_path, *, terms=TERMS):
 
 
 def test_static_four_bundle_selection_uses_protocol_ties_and_prepares_exact_checkpoint(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, write_synthetic_calibration
 ):
-    release, pin, instrument = _synthetic_release(tmp_path)
+    release, pin, instrument = _synthetic_release(tmp_path, write_synthetic_calibration)
 
     def verify_premium_and_load_static_pnl(episodes, terms):
         assert len(episodes) == 50

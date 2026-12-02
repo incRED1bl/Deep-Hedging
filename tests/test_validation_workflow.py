@@ -17,9 +17,13 @@ from finmath.experiments.registry import POLICIES
 from finmath.validation_selection import FEES_BPS
 
 
-def test_planned_training_to_market_handoff(tmp_path, monkeypatch, capsys):
+def test_planned_training_to_market_handoff(
+    tmp_path, monkeypatch, capsys, write_synthetic_calibration
+):
     terms = replace(TERMS, annual_funding_rate=0)
-    release, pin, instrument = _synthetic_release(tmp_path, terms=terms)
+    release, pin, instrument = _synthetic_release(
+        tmp_path, write_synthetic_calibration, terms=terms
+    )
     # The producer's artifacts are static. Only the small policy-specific tests calculate paths.
     monkeypatch.setattr(validation_replay, "_classical_rows", _static_classical_rows)
     classical = tmp_path / "classical.json"

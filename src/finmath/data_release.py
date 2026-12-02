@@ -93,7 +93,7 @@ def verify_release(directory: Path, pin_path: Path) -> None:
 
 
 def _verify_release(
-    directory: Path, pin_path: Path, *, load_replay: bool = False
+    directory: Path, pin_path: Path, *, load_replay: bool = False, allow_fixture: bool = True
 ) -> dict[str, ReplayPaths]:
     pin = json.loads(pin_path.read_text(encoding="utf-8"))
     entries = {path.name: path for path in directory.iterdir()}
@@ -116,6 +116,9 @@ def _verify_release(
     for field in ("release_id", "generator_commit"):
         if manifest[field] != pin[field]:
             raise ValueError(f"{field} differs from the external pin")
+
+    if not allow_fixture and manifest.get("fixture_only", False) is not False:
+        raise ValueError("fixture_only release cannot be used for research training")
 
     mode = manifest["generation_mode"]
     if load_replay and mode != "exogenous_pretrain":
