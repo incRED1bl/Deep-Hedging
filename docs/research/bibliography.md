@@ -3,11 +3,13 @@
 Сборка общего списка: Федя (`@Perf0rator4`).
 Вклады команды: протокол и гипотезы #1 (`PR #32`), классические стратегии #10 (`PR #40`),
 эмпирические и ABM-источники калибровки от Льва (`PR #35`), DL-источники от Тима (`PR #44`).
+Daniil Parfenov (`@bani2016up`) contributed the market-design sources [B17] and [B18] in [PR #66](https://github.com/incRED1bl/Deep-Hedging/pull/66).
 Перекрёстная проверка по issue #3: Тим (`@incRED1bl`) ↔ Федя (`@Perf0rator4`),
 Даня (`@bani2016up`) ↔ Лев (`@Levonidor`).
 
-**Состав:** 16 первичных источников, из них 15 имеют DOI или arXiv (требование DoD:
-минимум 8 источников и минимум 5 статей/working papers с DOI или arXiv).
+**Coverage.** Of the 18 source cards, 17 link a DOI or arXiv identifier.
+For 16 cards, the identifier belongs to the cited edition. The remaining DOI identifies the 2022 journal version of the 2019 working paper in [B5].
+The project requires at least eight sources, including five articles or working papers with a DOI or arXiv identifier.
 Для каждого источника указаны задача, метод, результат, применение в проекте,
 уровень фактической проверки (полный текст vs abstract/summary) и ограничения переноса.
 Непроверенные DOI и похожие arXiv ID не включались.
@@ -20,17 +22,21 @@
 | Классические стратегии и финансовый эталон | [B6], [B7], [B8], [B9], [B2] | Формулы BS, односторонняя поправка Leland, проекция no-action band (#5, #10) |
 | Механизм обратной связи и мотивация гипотез | [B4], [B5], [B1], [B2], [B3], [B15], [B16] | Направления `H1` (short-gamma feedback), `H2` (сокращение ребалансировок), `H3` (чувствительность к комиссии) до запуска экспериментов (#1) |
 | Эмпирические данные и калибровка ABM | [B10], [B11], [B12] | Стилизованные факты S&P 500/FRED, ACF доходности и модуля доходности, эндогенная кластеризация волатильности (#4, #11) |
+| Market design and background traders | [B17], [B18] | Motivate uniform-price clearing and the check for volatility clustering from background traders when comparing hedge policies (#11, #20). |
 | Статистический анализ и множественные проверки | [B13], [B14], [B10] | Поправка Holm для семейства `H1/H2/H3`, осторожность при тяжёлых хвостах и seed-level выводы (#1, #13, #19) |
 
-### Покрытие inline-цитированием в черновиках отчёта (`main`)
+### Inline citations in report drafts and architecture documents
 
-| Черновик раздела | Процитированные источники |
+| Document | Sources cited |
 | --- | --- |
 | `docs/report/models-and-statistics.md` | [B1], [B2], [B4]–[B10], [B13], [B14] |
 | `docs/report/deep-hedging.md` | [B1]–[B4] |
 | `docs/report/data-and-calibration.md` | [B11], [B12] |
+| [Batch auction](../architecture/batch-auction.md) (architecture) | [B17] |
+| [Market dynamics](../architecture/market-dynamics.md) (architecture) | [B18] |
 
-Источники `[B1]`–`[B14]` уже процитированы в черновиках разделов отчёта; `[B15]` и `[B16]` сведены в единую библиографию из `docs/research/dl-literature.md` и подлежат inline-цитированию при финальной сборке отчёта (#20).
+The report drafts cite [B1]–[B14]. The architecture documents cite [B17]–[B18].
+The final report (#20) still needs inline citations for [B15]–[B16] from the DL literature notes and [B17]–[B18] from the architecture documents. [DL literature notes](dl-literature.md)
 
 ## 2. Карточки источников
 
@@ -126,7 +132,7 @@
 - **Библиография:** Hayne E. Leland (1985).
   *Option Pricing and Replication with Transactions Costs*.
   The Journal of Finance, 40(5), 1283–1301.
-  [DOI:10.1111/1540-6261.1985.tb02383.x](https://doi.org/10.1111/1540-6261.1985.tb02383.x).
+  [DOI:10.1111/j.1540-6261.1985.tb02383.x](https://doi.org/10.1111/j.1540-6261.1985.tb02383.x).
 - **Задача и метод:** дискретная репликация европейского опциона с пропорциональными
   транзакционными издержками через поправку волатильности, зависящую от комиссии и шага
   пересмотра `dt`.
@@ -213,7 +219,7 @@
 - **Библиография:** Sture Holm (1979).
   *A Simple Sequentially Rejective Multiple Test Procedure*.
   Scandinavian Journal of Statistics, 6(2), 65–70.
-  [DOI:10.2307/4615733](https://www.jstor.org/stable/4615733)
+  [JSTOR 4615733](https://www.jstor.org/stable/4615733)
   ([полный скан](https://www.ime.usp.br/~abe/lista/pdf4R8xPVzCnX.pdf)).
 - **Задача и метод:** пошаговая процедура корректировки p-values, контролирующая
   familywise error rate (FWER) без предположения независимости тестовых статистик.
@@ -244,6 +250,7 @@
 - **Библиография:** Jay Cao, Jacky Chen, John Hull, Zissis Poulos (2021).
   *Deep Hedging of Derivatives Using Reinforcement Learning*.
   Journal of Financial Data Science, 3(1), 10–27.
+  [DOI:10.3905/jfds.2020.1.052](https://doi.org/10.3905/jfds.2020.1.052),
   [arXiv:2103.16409v1](https://arxiv.org/abs/2103.16409v1)
   ([полный текст PDF](https://arxiv.org/pdf/2103.16409v1),
   [Exhibit 3](https://arxiv.org/pdf/2103.16409v1#page=15),
@@ -294,12 +301,26 @@
   результат ограничивает интерпретацию `H1`–`H3` обученной и замороженной политикой с
   фиксированной архитектурой и набором признаков.
 
+### [B17] Budish, Cramton, Shim (2015) — Frequent Batch Auctions
+
+*The High-Frequency Trading Arms Race: Frequent Batch Auctions as a Market Design Response*. [DOI 10.1093/qje/qjv027](https://doi.org/10.1093/qje/qjv027).
+The authors compare continuous trading with frequent uniform-price auctions. Orders in the same batch compete on price, reducing the advantage of reacting first.
+The simulator uses a common clearing price. Its daily interval and expiry of unfilled orders differ from the paper's design.
+[Source card with paper sections and clearing rules](market-design/batch-auctions.md)
+
+### [B18] Chiarella, Iori, Perelló (2009) — Heterogeneous Trading Rules
+
+*The impact of heterogeneous trading rules on the limit order book and order flows*. [DOI 10.1016/j.jedc.2008.08.001](https://doi.org/10.1016/j.jedc.2008.08.001).
+With the fundamental component fixed, stronger trend signals produced heavier return tails in the authors' simulated market.
+Their results motivate checking volatility clustering from background traders. The simulator assigns separate cohorts to signals that the paper combines within each trader.
+[Source card with equations, figures and cohort rules](market-design/background-traders.md)
+
 ## 3. Учёт внешнего и AI-assisted кода и материалов
 
 Согласно требованиям задания и `CONTRIBUTING.md`, все заимствованные алгоритмы и
 AI-assisted фрагменты отмечаются непосредственно в месте использования (в заголовках
 модулей, комментариях к функциям и концевых заметках документов) с указанием
-первоисточника и выполненных проверок. Аудит по текущему состоянию `main`:
+первоисточника и выполненных проверок.
 - **Каркас репозитория:** `pyproject.toml`, `src/finmath/__init__.py` — отмечено
   использование ChatGPT с ручной проверкой сборки и CI.
 - **Python-модули (`src/finmath/`):**
@@ -323,13 +344,15 @@ AI-assisted фрагменты отмечаются непосредственн
   - `docs/protocol.md`, `docs/research/dl-literature.md`, `docs/report/*`
     (`models-and-statistics.md`, `deep-hedging.md`) — содержат явное раскрытие
     использования AI-ассистентов и перечень ручных сверок формул, единиц и ссылок.
+  - Daniil used OpenAI Codex to draft both market-design cards. Each card records the paper sections and simulator rules checked during preparation.
+    [Batch auctions](market-design/batch-auctions.md) · [Background traders](market-design/background-traders.md)
 
 ## 4. Чеклист перекрёстной проверки до закрытия #3
 
-- [x] Собрано >= 8 источников (16 шт.), из них >= 5 с DOI или arXiv (15 шт.).
+- [x] The bibliography meets the source minimum. It contains 18 works and 17 cards with DOI or arXiv links, including 16 for the cited edition.
 - [x] По каждому источнику записаны задача, метод, результат, применение и границы переноса.
 - [x] Направления `H1/H2/H3` опираются на ссылки до начала исследовательских запусков.
 - [x] Перекрёстная проверка источников Тим (`@incRED1bl`) ↔ Федя (`@Perf0rator4`): PR #42 одобрен `@incRED1bl` (`443b7a7`), PR #44 одобрен `@Perf0rator4` и `@bani2016up` (`311e6af`).
 - [x] Проверка источников Льва (`@Levonidor`, `[B11]`, `[B12]`) Даней (`@bani2016up`): PR #35 одобрен `@bani2016up` (`46a960e`).
-- [ ] Проверка источников Дани (`@bani2016up`) Львом (`@Levonidor`): открыто (отдельного PR с источниками от `@bani2016up` в #3 пока нет).
-- [ ] Проверка цитирования всех 16 источников в итоговом собранном отчёте (#20): `[B1]`–`[B14]` уже процитированы в черновиках разделов; `[B15]`–`[B16]` сведены в библиографию и подлежат цитированию в тексте #20.
+- [ ] Lev (`@Levonidor`) to review Daniil's [B17] and [B18]. His independent review is pending on [PR #66](https://github.com/incRED1bl/Deep-Hedging/pull/66).
+- [ ] Verify inline citations for all 18 sources in the assembled report. Add [B15]–[B18] and check that [B1]–[B14] carry over from the drafts. [Issue #20](https://github.com/incRED1bl/Deep-Hedging/issues/20)
