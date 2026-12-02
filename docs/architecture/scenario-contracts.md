@@ -6,6 +6,11 @@ The [architecture blueprint](blueprint.md) describes module ownership. This docu
 
 The [version 1 JSON fixture](../../crates/market-sim/tests/fixtures/simulation-config.json) is accepted by `market_sim::infrastructure::config::parse_scenario`. The reader rejects unknown fields and schema versions. Each run has one instrument and one quote currency.
 
+Both scenario fixtures declare `observed_volatility_model` as `rolling_sample_sd_log_returns_20_v1`.
+The engine accepts older scenario files without the field and applies this model.
+The opening journal records the effective identifier for every run. Replay generation checks the exporter’s identifier, records it in the data card and preserves the supplied scenario bytes.
+The [market dynamics](market-dynamics.md#completed-day) specify the window and warm-up.
+
 | Input or value | Unit and fixture |
 | --- | --- |
 | Close, strike and limit | Positive integer price ticks. One tick per share is one USD cent in the fixture. |
