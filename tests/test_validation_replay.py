@@ -282,7 +282,7 @@ def test_missing_replay_is_unreported_and_failure_keeps_episode_evidence(
         )
 
 
-def _synthetic_release(tmp_path, *, terms):
+def _synthetic_release(tmp_path, *, terms=TERMS):
     np = pytest.importorskip("numpy")
     source = tmp_path / "release-inputs"
     source.mkdir()
