@@ -9,7 +9,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
-from finmath.metrics import METRICS_SCHEMA_VERSION, RunMetricsRow, realized_volatility
+from finmath.metrics import (
+    METRICS_SCHEMA_VERSION,
+    RunMetricsRow,
+    realized_volatility,
+    validate_no_trade_close,
+)
 
 if TYPE_CHECKING:
     from finmath.experiments.registry import Run
@@ -203,6 +208,7 @@ def summarize_journal(
 
     daily = []
     closes = []
+    previous_close = instrument["initial_close_ticks"]
     for step in range(final_step + 1):
         entry = json.loads((directory / f"{step:010d}.json").read_bytes())
         if entry["schema_version"] != 1 or entry["step"] != step:
@@ -251,14 +257,16 @@ def summarize_journal(
         if diagnostics is not None:
             diagnostics.record(step, entry["postings"])
             diagnostics.record_hedge_orders(step, entry)
-        if step >= burn_in:
-            closes.append(close)
-        if not included:
-            continue
         fills = [p for p in entry["postings"] if p["type"] == "fill"]
         lots = _integer(entry["traded_lots"], "traded lots", minimum=0)
         if lots != sum(_integer(fill["lots"], "filled lots", minimum=1) for fill in fills):
             raise ValueError(f"journal {step}: traded lots differ from bilateral fills")
+        validate_no_trade_close(step, previous_close, close, lots)
+        previous_close = close
+        if step >= burn_in:
+            closes.append(close)
+        if not included:
+            continue
         fees = 2 * sum(
             _money_units(fill["fee_per_side"], quote_currency, minimum=0) for fill in fills
         )

@@ -390,6 +390,14 @@ def aggregate_contract_errors(
     )
 
 
+def validate_no_trade_close(
+    step: int, previous_close: float, close: float, executed_volume: float
+) -> None:
+    """A zero-volume auction carries its previous close forward exactly."""
+    if executed_volume == 0 and close != previous_close:
+        raise ValueError(f"no-trade step {step}: close changed from {previous_close} to {close}")
+
+
 def summarize_run(
     *,
     policy: str,
@@ -417,6 +425,13 @@ def summarize_run(
         if rec.step in by_step:
             raise ValueError(f"duplicate daily record for step {rec.step}")
         by_step[rec.step] = rec
+
+    for rec in by_step.values():
+        previous = by_step.get(rec.step - 1)
+        if previous is not None:
+            validate_no_trade_close(
+                rec.step, previous.close_price, rec.close_price, rec.bilateral_executed_shares
+            )
 
     window_end = burn_in_days + observed_days
     if burn_in_days not in by_step:
@@ -532,4 +547,5 @@ __all__ = [
     "aggregate_contract_errors",
     "realized_volatility",
     "summarize_run",
+    "validate_no_trade_close",
 ]
