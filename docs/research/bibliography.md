@@ -7,8 +7,8 @@ Daniil Parfenov (`@bani2016up`) contributed the market-design sources [B17] and 
 Перекрёстная проверка по issue #3: Тим (`@incRED1bl`) ↔ Федя (`@Perf0rator4`),
 Даня (`@bani2016up`) ↔ Лев (`@Levonidor`).
 
-**Coverage.** Of the 18 source cards, 17 link a DOI or arXiv identifier.
-For 16 cards, the identifier belongs to the cited edition. The remaining DOI identifies the 2022 journal version of the 2019 working paper in [B5].
+**Coverage.** Of the 21 source cards, 20 link a DOI or arXiv identifier.
+For 19 cards, the identifier belongs to the cited edition. The remaining DOI identifies the 2022 journal version of the 2019 working paper in [B5].
 The project requires at least eight sources, including five articles or working papers with a DOI or arXiv identifier.
 Для каждого источника указаны задача, метод, результат, применение в проекте,
 уровень фактической проверки (полный текст vs abstract/summary) и ограничения переноса.
@@ -20,23 +20,23 @@ The project requires at least eight sources, including five articles or working 
 | --- | --- | --- |
 | Постановка задачи и deep hedging | [B1], [B2], [B3], [B15], [B16] | Обучение с комиссиями и мерой риска (#9, #12); разрыв price-taking replay vs ABM (#16, #19); границы признаков и истории |
 | Классические стратегии и финансовый эталон | [B6], [B7], [B8], [B9], [B2] | Формулы BS, односторонняя поправка Leland, проекция no-action band (#5, #10) |
-| Механизм обратной связи и мотивация гипотез | [B4], [B5], [B1], [B2], [B3], [B15], [B16] | Направления `H1` (short-gamma feedback), `H2` (сокращение ребалансировок), `H3` (чувствительность к комиссии) до запуска экспериментов (#1) |
+| Механизм обратной связи и мотивация гипотез | [B4], [B5], [B19], [B1], [B2], [B3], [B15], [B16] | Направления `H1` (short-gamma feedback), `H2` (сокращение ребалансировок), `H3` (чувствительность к комиссии) до запуска экспериментов (#1) |
 | Эмпирические данные и калибровка ABM | [B10], [B11], [B12] | Стилизованные факты S&P 500/FRED, ACF доходности и модуля доходности, эндогенная кластеризация волатильности (#4, #11) |
 | Market design and background traders | [B17], [B18] | Motivate uniform-price clearing and the check for volatility clustering from background traders when comparing hedge policies (#11, #20). |
-| Статистический анализ и множественные проверки | [B13], [B14], [B10] | Поправка Holm для семейства `H1/H2/H3`, осторожность при тяжёлых хвостах и seed-level выводы (#1, #13, #19) |
+| Статистический анализ и множественные проверки | [B13], [B14], [B20], [B21], [B10] | Поправка Holm для семейства `H1/H2/H3`, диагностический percentile bootstrap и проверка асимметрии/хвостов, seed-level выводы (#1, #13, #19) |
 
 ### Inline citations in report drafts and architecture documents
 
 | Document | Sources cited |
 | --- | --- |
-| `docs/report/models-and-statistics.md` | [B1], [B2], [B4]–[B10], [B13], [B14] |
-| `docs/report/deep-hedging.md` | [B1]–[B4] |
+| `docs/report/models-and-statistics.md` | [B1], [B2], [B4]–[B10], [B13], [B14], [B17]–[B21] |
+| `docs/report/deep-hedging.md` | [B1]–[B4], [B15], [B16], [B19] |
 | `docs/report/data-and-calibration.md` | [B11], [B12] |
 | [Batch auction](../architecture/batch-auction.md) (architecture) | [B17] |
 | [Market dynamics](../architecture/market-dynamics.md) (architecture) | [B18] |
 
-The report drafts cite [B1]–[B14]. The architecture documents cite [B17]–[B18].
-The final report (#20) still needs inline citations for [B15]–[B16] from the DL literature notes and [B17]–[B18] from the architecture documents. [DL literature notes](dl-literature.md)
+All 21 sources (`[B1]`–`[B21]`) are now cited inline across `docs/report/*.md` drafts, and `[B17]`–`[B18]` are also cited in the architecture documents.
+When assembling the final report (#20), verify that all 21 inline citations carry over from the drafts. [DL literature notes](dl-literature.md)
 
 ## 2. Карточки источников
 
@@ -301,19 +301,111 @@ The final report (#20) still needs inline citations for [B15]–[B16] from the D
   результат ограничивает интерпретацию `H1`–`H3` обученной и замороженной политикой с
   фиксированной архитектурой и набором признаков.
 
-### [B17] Budish, Cramton, Shim (2015) — Frequent Batch Auctions
+### [B17] Budish, Cramton, Shim (2015) — Frequent Batch Auctions (вклад Дани, PR #66)
+- **Библиография:** Eric Budish, Peter Cramton, John Shim (2015).
+  *The High-Frequency Trading Arms Race: Frequent Batch Auctions as a Market Design Response*.
+  *The Quarterly Journal of Economics*, 130(4), 1547–1621.
+  [DOI 10.1093/qje/qjv027](https://doi.org/10.1093/qje/qjv027).
+  Подробная карточка: [market-design/batch-auctions.md](market-design/batch-auctions.md).
+- **Задача и метод:** теоретико-игровое сравнение непрерывного биржевого стакана и
+  частых пакетных аукционов с единой ценой клиринга (uniform-price batch auctions),
+  в которых заявки собираются за дискретный интервал и конкурируют по цене.
+- **Ключевой результат:** одновременный клиринг заявок в рамках одного батча устраняет
+  преимущество скорости при реакции на общедоступную новость, переводя конкуренцию
+  в ценовую плоскость (разд. VI–VII, стр. 1594–1601).
+- **Применение в проекте:** мотивация единого пакетного аукциона в симуляторе, где
+  порядок обхода агентов не даёт преимущества раннего исполнения
+  ([архитектура аукциона](../architecture/batch-auction.md),
+  `crates/market-sim/src/domain/market/auction.rs`).
+- **Уровень проверки:** проверено Даней (`PR #66`, разделы VI–VII, VII.A–B и правила
+  клиринга) и независимо одобрено Львом (`@Levonidor`, 2026-12-02) и Тимом (`@incRED1bl`).
+- **Границы переноса:** в статье исследуются субсекундные интервалы и перенос
+  неисполненных заявок между батчами; в нашем симуляторе шаг равен одному торговому
+  дню, неисполненный остаток сгорает, а правило равного распределения лотов выбрано
+  как отдельное допущение модели.
 
-*The High-Frequency Trading Arms Race: Frequent Batch Auctions as a Market Design Response*. [DOI 10.1093/qje/qjv027](https://doi.org/10.1093/qje/qjv027).
-The authors compare continuous trading with frequent uniform-price auctions. Orders in the same batch compete on price, reducing the advantage of reacting first.
-The simulator uses a common clearing price. Its daily interval and expiry of unfilled orders differ from the paper's design.
-[Source card with paper sections and clearing rules](market-design/batch-auctions.md)
+### [B18] Chiarella, Iori, Perelló (2009) — Heterogeneous Trading Rules (вклад Дани, PR #66)
+- **Библиография:** Carl Chiarella, Giulia Iori, Josep Perelló (2009).
+  *The impact of heterogeneous trading rules on the limit order book and order flows*.
+  *Journal of Economic Dynamics and Control*, 33(3), 525–537.
+  [DOI 10.1016/j.jedc.2008.08.001](https://doi.org/10.1016/j.jedc.2008.08.001).
+  Подробная карточка: [market-design/background-traders.md](market-design/background-traders.md).
+- **Задача и метод:** имитационное моделирование книги лимитных заявок (LOB), в
+  которой агенты формируют прогноз доходности как взвешенную сумму фундаментальной,
+  трендовой (чартистской) и шумовой компонент (разд. II, ур. (1)–(2)).
+- **Ключевой результат:** при фиксированной фундаментальной компоненте усиление
+  трендового сигнала порождает более тяжёлые хвосты распределения доходностей и
+  устойчивую автокорреляцию модуля доходностей на большем числе лагов (разд. III.A, рис. 3–5).
+- **Применение в проекте:** мотивация разделения фоновых трейдеров на фундаменталистов,
+  трендовых и шумовых агентов и проверки эндогенной кластеризации волатильности до
+  интерпретации различий между политиками хеджирования
+  ([динамика рынка](../architecture/market-dynamics.md),
+  `crates/market-sim/src/domain/agents.rs`).
+- **Уровень проверки:** проверено Даней (`PR #66`, ур. (1)–(2), рис. 3–5 авторской
+  рукописи и правила сигналов симулятора) и независимо одобрено Львом (`@Levonidor`,
+  2026-12-02) и Тимом (`@incRED1bl`).
+- **Границы переноса:** в работе каждый трейдер смешивает сигналы и выбирает объём из
+  функции полезности, тогда как наш ABM разделяет сигналы по фиксированным когортам
+  с жёсткими лимитами заявок; численные параметры статьи не переносятся в калибровку.
 
-### [B18] Chiarella, Iori, Perelló (2009) — Heterogeneous Trading Rules
+### [B19] Platen, Schweizer (1998) — Feedback Effects from Hedging Derivatives
+- **Библиография:** Eckhard Platen, Martin Schweizer (1998).
+  *On Feedback Effects from Hedging Derivatives*.
+  *Mathematical Finance*, 8(1), 67–84.
+  [DOI 10.1111/1467-9965.00045](https://doi.org/10.1111/1467-9965.00045).
+- **Задача и метод:** микроэкономическая равновесная диффузионная модель цены актива,
+  явно включающая «технический спрос» от динамических стратегий хеджирования опционов;
+  численное моделирование СДУ.
+- **Ключевой результат:** обратная связь от динамического хеджирования порождает
+  эндогенную стохастическую волатильность, зависящую от состояния рынка, и способна
+  воспроизводить улыбку и скошенность (smile & skewness) подразумеваемой волатильности.
+- **Применение в проекте:** дополняет `[B4]` (Frey & Stremme, 1997) в теоретической
+  мотивации гипотез `H1` и `H3` (изменение эндогенной волатильности при замене BS delta
+  на DL-политику с комиссиями, #1, #19).
+- **Уровень проверки:** проверены библиографические данные, DOI и abstract/summary
+  (непрерывная СДУ-модель; полный текст статьи не цитируется по номерам уравнений).
+- **Границы переноса:** непрерывное время и равновесная СДУ без дискретного пакетного
+  аукциона, лимитов заявок и комиссий; качественно мотивирует механизм, не
+  предсказывает знак эффекта в нашем ABM.
 
-*The impact of heterogeneous trading rules on the limit order book and order flows*. [DOI 10.1016/j.jedc.2008.08.001](https://doi.org/10.1016/j.jedc.2008.08.001).
-With the fundamental component fixed, stronger trend signals produced heavier return tails in the authors' simulated market.
-Their results motivate checking volatility clustering from background traders. The simulator assigns separate cohorts to signals that the paper combines within each trader.
-[Source card with equations, figures and cohort rules](market-design/background-traders.md)
+### [B20] Efron (1979) — Bootstrap Methods
+- **Библиография:** Bradley Efron (1979).
+  *Bootstrap Methods: Another Look at the Jackknife*.
+  *The Annals of Statistics*, 7(1), 1–26.
+  [DOI 10.1214/aos/1176344552](https://doi.org/10.1214/aos/1176344552).
+- **Задача и метод:** непараметрическая оценка распределения статистики $R(\mathbf{X}, F)$
+  путём замены неизвестного распределения $F$ эмпирическим распределением $\hat{F}$ и
+  многократного пересэмплирования с возвращением; доказано, что jackknife является
+  линейной аппроксимацией бутстрепа.
+- **Ключевой результат:** метод бутстрепа даёт состоятельные оценки дисперсии и
+  распределений сложных статистик (включая медиану, где jackknife несостоятелен)
+  без жёстких параметрических предпосылок о нормальности.
+- **Применение в проекте:** методологическая основа диагностического percentile
+  bootstrap (20 000 повторов, `bootstrap_seed = 71001`) по независимым целым
+  `market seed`-блокам в #1/#13/#19.
+- **Уровень проверки:** проверены библиографические данные, DOI и основные результаты
+  статьи (Project Euclid).
+- **Границы переноса:** классическая формулировка предполагает i.i.d. наблюдения; в
+  нашем эксперименте i.i.d.-единицей выступает целый `market seed` (20 ячеек), а не
+  зависимые дни или агенты внутри одного прогона.
+
+### [B21] Efron (1987) — Better Bootstrap Confidence Intervals
+- **Библиография:** Bradley Efron (1987).
+  *Better Bootstrap Confidence Intervals*.
+  *Journal of the American Statistical Association*, 82(397), 171–185.
+  [DOI 10.1080/01621459.1987.10478410](https://doi.org/10.1080/01621459.1987.10478410).
+- **Задача и метод:** анализ точности доверительных интервалов бутстрепа (percentile
+  и $BC_a$ — bias-corrected and accelerated), учитывающих смещение и асимметрию
+  распределения оценки.
+- **Ключевой результат:** показаны условия, при которых наивный percentile bootstrap
+  может иметь смещение покрытия при сильной асимметрии/тяжёлых хвостах, и
+  сформулированы поправки второго порядка точности.
+- **Применение в проекте:** обосновывает диагностический статус percentile bootstrap CI
+  рядом с t-интервалами и проверку асимметрии/расхождения `t-CI` и `bootstrap-CI`
+  (`ci_disagreement`) в модуле #13 (`docs/protocol.md` §6, `docs/metrics-and-statistics.md`).
+- **Уровень проверки:** проверены библиографические данные, DOI и summary статьи.
+- **Границы переноса:** наш протокол фиксирует простой percentile bootstrap для
+  воспроизводимой диагностики и не заменяет им основной Holm-скорректированный t-test.
 
 ## 3. Учёт внешнего и AI-assisted кода и материалов
 
@@ -324,19 +416,37 @@ AI-assisted фрагменты отмечаются непосредственн
 - **Каркас репозитория:** `pyproject.toml`, `src/finmath/__init__.py` — отмечено
   использование ChatGPT с ручной проверкой сборки и CI.
 - **Python-модули (`src/finmath/`):**
-  - `data/sp500.py`, `calibration/objective.py`, `experiments/registry.py`,
-    `experiments/market_fixture.py`, `kaggle_package.py`, `training_input.py`,
-    `validation_selection.py`, `hedge_diagnostics.py` — содержат явные заголовки об
-    использовании AI-ассистентов со ссылкой на источники данных и контракты (`FRED SP500`,
-    Ding–Granger–Engle DOI, протокол #1, `#29`, `docs/data-and-kaggle.md`, §7.2) и
-    вехами проверки.
+  - `finance/black_scholes.py`, `finance/_extended_black_scholes.py`,
+    `finance/accounting.py` — финансовый эталон и учёт (#5) с указанием
+    первоисточника Black & Scholes (1973), сверкой с аналитическими пределами,
+    конечными разностями и Rust-референсами.
+  - `strategies/classical/__init__.py` — классические стратегии (`bs`, `leland`, `band`, #10)
+    со ссылками на Black & Scholes (1973), Nguyen & Pergamenshchikov (2015, ур. (5)–(7))
+    и Imaki et al. (2021, ур. (12)–(13)).
+  - `data/sp500.py`, `data_release.py`, `calibration/objective.py` — загрузка и
+    релиз данных FRED S&P 500 и калибровка ABM (#4, #11, #21) с указанием
+    Ding–Granger–Engle DOI и проверкой воспроизводимости манифестов.
+  - `experiments/registry.py`, `experiments/market_fixture.py`, `kaggle_package.py`,
+    `kaggle_kernel.py`, `training_input.py`, `training_artifacts.py`,
+    `training/replay.py`, `training/mlp_fixture.py`, `training/kaggle_train.py`,
+    `training/preflight.py`, `training/tracking.py`, `mlp_checkpoint.py`,
+    `freeze_fixture.py`, `validation_selection.py`, `validation_jobs.py`,
+    `validation_replay.py`, `market_handoff.py`, `market_replay_payload.py`,
+    `hedge_diagnostics.py` — содержат явные заголовки об использовании
+    AI-ассистентов со ссылкой на контракты (`протокол #1`, `#29`, `docs/data-and-kaggle.md`, §7.2)
+    и вехами проверки (replay, выбор checkpoint, заморозка, перенос на интерактивный рынок).
   - `statistics/distributions.py` (#13) — цепная дробь для регуляризованной неполной
     бета-функции указана с первоисточником DLMF 8.17.22 / Press et al.
     (*Numerical Recipes*, §6.4, modified Lentz's method) и сверена с замкнутыми
     формулами `df = 1, 2` и табличными квантилями.
+- **Скрипты (`scripts/`):**
+  - `scripts/check_hedge_figures.py`, `scripts/package_research_release.py`,
+    `scripts/run_research_demo.py` — вспомогательные сценарии проверки фигур,
+    упаковки релиза и демо-прогона с проверкой контрактов.
 - **Rust-модули (`crates/market-sim/`):**
-  - `src/domain/market.rs`, `src/domain/market/auction.rs`,
-    `src/domain/accounting/ledger/issued_ids.rs`, `src/infrastructure/neural_policy.rs`,
+  - `src/application/market_day.rs`, `src/domain/market.rs`,
+    `src/domain/market/auction.rs`, `src/domain/accounting/ledger/issued_ids.rs`,
+    `src/infrastructure/neural_policy.rs`, `examples/export_replay_paths.rs`,
     `benches/market_steps.rs` — AI-assisted фрагменты отмечены на уровне модулей и
     функций с привязкой к соответствующим unit/permutation/regression-тестам и сверке
     балансов и исполнений.
@@ -349,10 +459,11 @@ AI-assisted фрагменты отмечаются непосредственн
 
 ## 4. Чеклист перекрёстной проверки до закрытия #3
 
-- [x] The bibliography meets the source minimum. It contains 18 works and 17 cards with DOI or arXiv links, including 16 for the cited edition.
+- [x] The bibliography meets the source minimum. It contains 21 works and 20 cards with DOI or arXiv links, including 19 for the cited edition (plus the journal DOI for [B5]).
 - [x] По каждому источнику записаны задача, метод, результат, применение и границы переноса.
 - [x] Направления `H1/H2/H3` опираются на ссылки до начала исследовательских запусков.
 - [x] Перекрёстная проверка источников Тим (`@incRED1bl`) ↔ Федя (`@Perf0rator4`): PR #42 одобрен `@incRED1bl` (`443b7a7`), PR #44 одобрен `@Perf0rator4` и `@bani2016up` (`311e6af`).
 - [x] Проверка источников Льва (`@Levonidor`, `[B11]`, `[B12]`) Даней (`@bani2016up`): PR #35 одобрен `@bani2016up` (`46a960e`).
-- [ ] Lev (`@Levonidor`) to review Daniil's [B17] and [B18]. His independent review is pending on [PR #66](https://github.com/incRED1bl/Deep-Hedging/pull/66).
-- [ ] Verify inline citations for all 18 sources in the assembled report. Add [B15]–[B18] and check that [B1]–[B14] carry over from the drafts. [Issue #20](https://github.com/incRED1bl/Deep-Hedging/issues/20)
+- [x] Перекрёстная проверка `[B17]` и `[B18]` Дани (`@bani2016up`) Львом (`@Levonidor`): [PR #66](https://github.com/incRED1bl/Deep-Hedging/pull/66) одобрен `@Levonidor` (2026-12-02) и `@incRED1bl`, влит в `main` коммитом `b0fb545`.
+- [x] Inline-цитирование всех 21 источников (`[B1]`–`[B21]`) присутствует в черновиках разделов `docs/report/*.md`.
+- [ ] Перекрёстная проверка новых источников `[B19]`–`[B21]` в этом PR и проверка переноса всех 21 цитат в итоговый собранный отчёт ([Issue #20](https://github.com/incRED1bl/Deep-Hedging/issues/20)).
