@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::application::market_day::{HedgeOrderRecord, PositionAggregate};
+use crate::application::market_day::{
+    HedgeOrderRecord, OBSERVED_VOLATILITY_MODEL, PositionAggregate,
+};
 use crate::application::simulation::{DayRecord, JournalSink, RunMetadata};
 use crate::domain::accounting::ledger::{Posting, PostingKind};
 use crate::domain::accounting::{OptionContract, PremiumPerShare};
@@ -235,6 +237,7 @@ fn metadata_json(metadata: RunMetadata, policy: Option<PolicyProvenance<'_>>) ->
     json!({
         "seed": scenario.seed,
         "policy": policy.map(policy_json),
+        "observed_volatility_model": OBSERVED_VOLATILITY_MODEL,
         "burn_in_days": scenario.burn_in.get(),
         "observed_days": scenario.observed_days.get(),
         "one_way_commission": scenario.commission.get(),

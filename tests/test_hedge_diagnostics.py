@@ -11,8 +11,8 @@ from finmath.hedge_diagnostics import HedgeDay, read_hedge_trace, render_svg
 
 @pytest.fixture
 def journal(tmp_path: Path) -> Path:
-    # Seed 1702, agent 160, steps 0–8 from the integration fixture documented in
-    # docs/research/hedge-diagnostics.md. Only the fields needed here are kept.
+    # Seed 1702, agent 160, steps 0–8 at ef22727, before the observation-volatility
+    # change. This excerpt preserves the historical partial fill on step 8.
     def write(step: int, postings: list[dict], **fields) -> None:
         (tmp_path / f"{step:010d}.json").write_text(
             json.dumps({"schema_version": 1, "step": step, "postings": postings, **fields}),

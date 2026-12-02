@@ -187,7 +187,28 @@ fn all_four_policies_share_opening_state_and_shocks_and_replay_actual_holdings()
         );
         assert_eq!(audit.observations.borrow().len(), 25);
         let mut postings = Vec::new();
-        for (day, observations) in journal.0.iter().zip(audit.observations.into_inner()) {
+        for (t, (day, observations)) in journal
+            .0
+            .iter()
+            .zip(audit.observations.into_inner())
+            .enumerate()
+        {
+            let expected_sigma = if t < 20 {
+                scenario.initial_volatility.get()
+            } else {
+                let returns: Vec<_> = journal.0[t - 20..=t]
+                    .windows(2)
+                    .map(|pair| {
+                        let previous = pair[0].market.state.close.get() as f64;
+                        let current = pair[1].market.state.close.get() as f64;
+                        (current / previous).ln()
+                    })
+                    .collect();
+                let mean = returns.iter().sum::<f64>() / 20.0;
+                let sum_of_squares: f64 = returns.iter().map(|r| (r - mean).powi(2)).sum();
+                (252.0 * sum_of_squares / 19.0).sqrt()
+            };
+            assert!((day.market.state.annualized_volatility.get() - expected_sigma).abs() < 1e-12);
             postings.extend(&day.postings);
             let ledger = Ledger::replay(
                 scenario.instrument,
@@ -367,7 +388,12 @@ fn streaming_keeps_the_last_published_day_across_a_failed_rotation_and_retry() {
 
 #[test]
 fn fresh_directory_journal_persists_ledger_postings_and_terminal_mark() {
-    let mut scenario = parse_scenario(SCENARIO).unwrap();
+    let mut legacy: serde_json::Value = serde_json::from_str(SCENARIO).unwrap();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("observed_volatility_model");
+    let mut scenario = parse_scenario(&legacy.to_string()).unwrap();
     scenario.burn_in = TradingDays::new(2);
     scenario.observed_days = TradingDays::new(18);
     scenario.funding_rate = FundingRate::new(0.04).unwrap();
@@ -390,6 +416,10 @@ fn fresh_directory_journal_persists_ledger_postings_and_terminal_mark() {
     assert_eq!(fs::read_dir(&path).unwrap().count(), 21);
     let opening: serde_json::Value =
         serde_json::from_reader(fs::File::open(path.join("0000000000.json")).unwrap()).unwrap();
+    assert_eq!(
+        opening["metadata"]["observed_volatility_model"],
+        "rolling_sample_sd_log_returns_20_v1"
+    );
     assert_eq!(opening["metadata"]["lot_size_micros"], 10_000);
     assert_eq!(opening["metadata"]["fee_account"], 200);
     assert_eq!(opening["metadata"]["funding_account"], 201);
@@ -755,7 +785,7 @@ fn a_market_with_no_hedgers_runs_without_quoting_issue_premiums() {
 #[test]
 fn an_empty_rotation_phase_keeps_live_call_marks_and_skips_the_issue_quote() {
     let mut scenario = parse_scenario(SCENARIO).unwrap();
-    scenario.seed = 0;
+    scenario.seed = 3;
     scenario.population = PopulationCounts {
         fundamentalists: 0,
         trend_traders: 0,
@@ -765,11 +795,12 @@ fn an_empty_rotation_phase_keeps_live_call_marks_and_skips_the_issue_quote() {
     scenario.burn_in = TradingDays::new(1);
     scenario.observed_days = TradingDays::new(1);
     scenario.initial_close = PriceTicks::new(10_000_000_000).unwrap();
-    scenario.initial_volatility = AnnualizedVolatility::new(0.0).unwrap();
+    scenario.initial_volatility = AnnualizedVolatility::new(1.0).unwrap();
     let currency = scenario.instrument.tick_value_per_share.get().currency();
     scenario.instrument.tick_value_per_share =
-        TickValuePerShare::new(Money::new(currency, CashUnits::new(500_000_000_000))).unwrap();
-    // Micro lots keep fill notionals representable at a tick value that overflows the issue quote.
+        TickValuePerShare::new(Money::new(currency, CashUnits::new(8_200_000_000))).unwrap();
+    // At the higher day-one close, the 19-day live mark fits in i64 and a fresh
+    // 20-day premium overflows. Micro lots keep the traded notionals representable.
     scenario.instrument.lot_size = LotSize::new(1).unwrap();
     scenario.limits = OrderLimits::new(
         Lots::new(3).unwrap(),
