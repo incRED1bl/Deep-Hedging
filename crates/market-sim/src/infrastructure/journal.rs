@@ -86,15 +86,22 @@ impl JournalSink for JsonDirectoryJournal {
 fn hedge_order_json(order: &HedgeOrderRecord) -> Value {
     let opening = order.opening_lots.get();
     let closing = order.closing_lots.get();
-    json!({
+    let mut record = json!({
         "agent": order.agent.get(),
+        "target_shares": order.target_shares.get(),
+        "closing_lifetime_pnl": order.closing_lifetime_pnl.map(cash),
         "opening_lots": opening,
         "closing_lots": closing,
         "requested_lots": order.requested_lots.to_string(),
         "submitted_lots": order.submitted_lots.to_string(),
         "filled_lots": (i128::from(closing) - i128::from(opening)).to_string(),
         "limit_hit": order.requested_lots != order.submitted_lots,
-    })
+    });
+    if let Some(decision) = order.neural_decision {
+        record["features"] = json!(decision.features);
+        record["target_fraction"] = json!(decision.target_fraction);
+    }
+    record
 }
 
 fn day_json(day: &DayRecord, policy: Option<PolicyProvenance<'_>>) -> Value {

@@ -133,6 +133,7 @@ def test_planned_training_to_market_handoff(tmp_path, monkeypatch, capsys):
             assert argv[1] == "band"
             assert argv[3] == "--band-width"
             assert float(argv[4]) == selected["band_width_by_fee_bps"]["10"]
+        assert "--hedge-orders" in argv[3:]
     assert not (output / "interactive-validation.json").exists()
 
     with pytest.raises(SystemExit) as blocked:
