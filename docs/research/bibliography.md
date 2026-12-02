@@ -132,7 +132,7 @@ Lev's independent review of these two sources is pending.
 - **Библиография:** Hayne E. Leland (1985).
   *Option Pricing and Replication with Transactions Costs*.
   The Journal of Finance, 40(5), 1283–1301.
-  [DOI:10.1111/1540-6261.1985.tb02383.x](https://doi.org/10.1111/1540-6261.1985.tb02383.x).
+  [DOI:10.1111/j.1540-6261.1985.tb02383.x](https://doi.org/10.1111/j.1540-6261.1985.tb02383.x).
 - **Задача и метод:** дискретная репликация европейского опциона с пропорциональными
   транзакционными издержками через поправку волатильности, зависящую от комиссии и шага
   пересмотра `dt`.
@@ -219,7 +219,7 @@ Lev's independent review of these two sources is pending.
 - **Библиография:** Sture Holm (1979).
   *A Simple Sequentially Rejective Multiple Test Procedure*.
   Scandinavian Journal of Statistics, 6(2), 65–70.
-  [DOI:10.2307/4615733](https://www.jstor.org/stable/4615733)
+  [JSTOR 4615733](https://www.jstor.org/stable/4615733)
   ([полный скан](https://www.ime.usp.br/~abe/lista/pdf4R8xPVzCnX.pdf)).
 - **Задача и метод:** пошаговая процедура корректировки p-values, контролирующая
   familywise error rate (FWER) без предположения независимости тестовых статистик.
