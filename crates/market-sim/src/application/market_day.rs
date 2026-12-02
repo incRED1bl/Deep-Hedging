@@ -8,7 +8,7 @@ use crate::domain::units::{
     AgentId, AnnualizedVolatility, DomainError, GrossReturn, MarketStep, NetLots, PriceTicks,
 };
 
-const VARIANCE_DECAY: f64 = 0.94;
+const VOLATILITY_LOOKBACK: usize = 20;
 const FULL_ORDER_SIGNAL: f64 = 0.03;
 const MAX_BACKGROUND_LIMIT_MOVE: f64 = 0.05;
 const HEDGE_LIMIT_MOVE: f64 = 0.02;
@@ -79,6 +79,7 @@ pub struct MarketDay {
     scenario: Scenario,
     state: MarketState,
     log_fundamental: f64,
+    log_returns: [f64; VOLATILITY_LOOKBACK],
     population: AgentPopulation,
 }
 
@@ -95,6 +96,7 @@ impl MarketDay {
                 annualized_volatility: scenario.initial_volatility,
             },
             log_fundamental: (scenario.initial_close.get() as f64).ln(),
+            log_returns: [0.0; VOLATILITY_LOOKBACK],
             population: AgentPopulation::new(
                 counts.fundamentalists,
                 counts.trend_traders,
@@ -144,7 +146,7 @@ impl MarketDay {
             step,
             close,
             gross_return,
-            annualized_volatility,
+            ..
         } = self.state;
         let next_step = MarketStep::new(step.get().checked_add(1).ok_or(DomainError::Overflow)?);
         let mut next = self.clone();
@@ -179,16 +181,12 @@ impl MarketDay {
 
         let ratio = auction.close.get() as f64 / close.get() as f64;
         let gross_return = GrossReturn::new(ratio).expect("ratio of positive ticks is positive");
-        let annualized_return =
-            ratio.ln() * f64::from(self.scenario.trading_days_per_year.get()).sqrt();
-        let volatility = (VARIANCE_DECAY.sqrt() * annualized_volatility.get())
-            .hypot((1.0 - VARIANCE_DECAY).sqrt() * annualized_return);
+        let annualized_volatility = next.record_close_volatility(next_step, auction.close);
         next.state = MarketState {
             step: next_step,
             close: auction.close,
             gross_return,
-            annualized_volatility: AnnualizedVolatility::new(volatility)
-                .expect("weighted norm of annualized values is finite"),
+            annualized_volatility,
         };
         let expected_closing_positions =
             positions_after_execution(opening_positions, &auction.fills);
@@ -198,6 +196,42 @@ impl MarketDay {
             expected_closing_positions,
             hedge_orders,
         })
+    }
+
+    // AI assistance: OpenAI Codex. The estimator follows research/protocol-v1.json.
+    fn record_close_volatility(
+        &mut self,
+        step: MarketStep,
+        close: PriceTicks,
+    ) -> AnnualizedVolatility {
+        let previous = self.state.close.get();
+        let current = close.get();
+        // Taking the tick difference first retains one-tick moves above 2^53.
+        let relative_move = current.abs_diff(previous) as f64 / current.min(previous) as f64;
+        let log_return = if current < previous {
+            -relative_move.ln_1p()
+        } else {
+            relative_move.ln_1p()
+        };
+        let t = step.get() as usize;
+        self.log_returns[(t - 1) % VOLATILITY_LOOKBACK] = log_return;
+        if t < VOLATILITY_LOOKBACK {
+            return self.scenario.initial_volatility;
+        }
+
+        // Center before summing so a window of identical returns has exactly zero variance.
+        let anchor = self.log_returns[0];
+        let mean_offset =
+            self.log_returns.iter().map(|r| r - anchor).sum::<f64>() / VOLATILITY_LOOKBACK as f64;
+        let squared_deviations = self
+            .log_returns
+            .iter()
+            .map(|r| ((r - anchor) - mean_offset).powi(2))
+            .sum::<f64>();
+        let variance = squared_deviations / (VOLATILITY_LOOKBACK - 1) as f64;
+        let days = f64::from(self.scenario.trading_days_per_year.get());
+        AnnualizedVolatility::new((days * variance).sqrt())
+            .expect("log returns of positive u64 prices have bounded variance")
     }
 
     #[inline]
@@ -380,6 +414,48 @@ mod tests {
     use super::*;
     use crate::infrastructure::config::parse_scenario;
     use crate::infrastructure::shocks::SeededShocks;
+
+    #[test]
+    fn rolling_volatility_retains_single_tick_moves_and_evicts_them_after_twenty_closes() {
+        let mut scenario =
+            parse_scenario(include_str!("../../tests/fixtures/simulation-config.json")).unwrap();
+        let base = 1_u64 << 63;
+        scenario.initial_close = PriceTicks::new(base).unwrap();
+        scenario.initial_volatility = AnnualizedVolatility::new(0.37).unwrap();
+        scenario.trading_days_per_year = crate::domain::units::TradingDays::new(365);
+        let mut market = MarketDay::new(&scenario).unwrap();
+        let move_size = (1.0 / base as f64).ln_1p();
+        for day in 1..=41 {
+            let close = PriceTicks::new(if day == 20 { base + 1 } else { base }).unwrap();
+            let sigma = market.record_close_volatility(MarketStep::new(day), close);
+            market.state.close = close;
+            let expected = match day {
+                1..=19 => scenario.initial_volatility.get(),
+                20 | 40 => move_size * (365.0_f64 / 20.0).sqrt(),
+                21..=39 => move_size * (2.0_f64 * 365.0 / 19.0).sqrt(),
+                _ => 0.0,
+            };
+            assert!(
+                (sigma.get() - expected).abs() <= 1e-14 * expected,
+                "day {day}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_constant_nonzero_log_return_has_zero_volatility() {
+        let scenario =
+            parse_scenario(include_str!("../../tests/fixtures/simulation-config.json")).unwrap();
+        let mut market = MarketDay::new(&scenario).unwrap();
+        for day in 1..=20 {
+            let close = PriceTicks::new(market.state.close.get() * 2).unwrap();
+            let sigma = market.record_close_volatility(MarketStep::new(day), close);
+            if day == 20 {
+                assert_eq!(sigma.get(), 0.0);
+            }
+            market.state.close = close;
+        }
+    }
 
     #[test]
     fn no_orders_are_prepared_past_the_last_representable_step() {

@@ -701,7 +701,7 @@ fn a_market_with_no_hedgers_runs_without_quoting_issue_premiums() {
 #[test]
 fn an_empty_rotation_phase_keeps_live_call_marks_and_skips_the_issue_quote() {
     let mut scenario = parse_scenario(SCENARIO).unwrap();
-    scenario.seed = 0;
+    scenario.seed = 3;
     scenario.population = PopulationCounts {
         fundamentalists: 0,
         trend_traders: 0,
@@ -711,11 +711,12 @@ fn an_empty_rotation_phase_keeps_live_call_marks_and_skips_the_issue_quote() {
     scenario.burn_in = TradingDays::new(1);
     scenario.observed_days = TradingDays::new(1);
     scenario.initial_close = PriceTicks::new(10_000_000_000).unwrap();
-    scenario.initial_volatility = AnnualizedVolatility::new(0.0).unwrap();
+    scenario.initial_volatility = AnnualizedVolatility::new(1.0).unwrap();
     let currency = scenario.instrument.tick_value_per_share.get().currency();
     scenario.instrument.tick_value_per_share =
-        TickValuePerShare::new(Money::new(currency, CashUnits::new(500_000_000_000))).unwrap();
-    // Micro lots keep fill notionals representable at a tick value that overflows the issue quote.
+        TickValuePerShare::new(Money::new(currency, CashUnits::new(8_200_000_000))).unwrap();
+    // At the higher day-one close, the 19-day live mark fits in i64 and a fresh
+    // 20-day premium overflows. Micro lots keep the traded notionals representable.
     scenario.instrument.lot_size = LotSize::new(1).unwrap();
     scenario.limits = OrderLimits::new(
         Lots::new(3).unwrap(),

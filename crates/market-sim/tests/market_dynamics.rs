@@ -157,7 +157,7 @@ fn hedge_orders_change_the_clearing_price_and_only_fills_change_holdings() {
 }
 
 #[test]
-fn volatility_updates_with_only_the_just_completed_auction() {
+fn warmup_preserves_initial_volatility_and_trend_uses_the_previous_return() {
     let market = MarketDay::new(&small_scenario()).unwrap();
     let start = market.state();
     let mut positions = [NetLots::new(0); 4];
@@ -168,11 +168,11 @@ fn volatility_updates_with_only_the_just_completed_auction() {
         &[target(8.0)],
     );
     let expected_return = 10_081.0_f64 / 10_000.0;
-    let expected_volatility =
-        (0.94 * 0.20_f64.powi(2) + 0.06 * 252.0 * expected_return.ln().powi(2)).sqrt();
-
     assert_eq!(first.state.gross_return.get(), expected_return);
-    assert!((first.state.annualized_volatility.get() - expected_volatility).abs() < 1e-12);
+    assert_eq!(
+        first.state.annualized_volatility,
+        start.annualized_volatility
+    );
     assert_eq!(next.state(), first.state);
     assert_eq!(market.state(), start);
     assert_eq!(start.gross_return.get(), 1.0);
