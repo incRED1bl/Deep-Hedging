@@ -373,12 +373,54 @@ def test_invalid_run_rows_are_rejected_at_construction(measured_row, as_mapping,
             replace(measured_row, **updates)
 
 
+@pytest.mark.parametrize("as_json", [False, True], ids=["constructor", "json"])
+@pytest.mark.parametrize(
+    ("updates", "field"),
+    [
+        (
+            {"no_trade_day_share": 1.0, "annualized_realized_volatility": 0.0},
+            "executed_shares_per_day",
+        ),
+        (
+            {
+                "no_trade_day_share": 1.0,
+                "executed_shares_per_day": 0.0,
+                "annualized_realized_volatility": 0.1,
+            },
+            "annualized_realized_volatility",
+        ),
+        ({"hedging_error_mean": -0.5}, "hedging_error_mean"),
+        ({"hedging_error_mean": 0.5}, "hedging_error_mean"),
+    ],
+)
+def test_inconsistent_market_and_error_aggregates(measured_row, as_json, updates, field):
+    with pytest.raises(ValueError, match=field):
+        if as_json:
+            RunMetricsRow.from_dict(json.loads(json.dumps({**measured_row.to_dict(), **updates})))
+        else:
+            replace(measured_row, **updates)
+
+
+def test_run_row_accepts_rounded_error_boundary_and_exempts_fixture_market(measured_row):
+    for fixture_only, volume, volatility in ((False, 0.0, 0.0), (True, 1.0, 0.1)):
+        row = replace(
+            measured_row,
+            fixture_only=fixture_only,
+            no_trade_day_share=1.0,
+            executed_shares_per_day=volume,
+            annualized_realized_volatility=volatility,
+            hedging_error_mean=measured_row.hedging_error_rmse + 1e-16,
+        )
+        assert RunMetricsRow.from_dict(json.loads(json.dumps(row.to_dict()))) == row
+
+
 def test_run_row_accepts_uint64_and_share_boundaries(measured_row):
     for seed, share in ((0, 0.0), (2**64 - 1, 1.0)):
         row = replace(
             measured_row,
             seed=seed,
             no_trade_day_share=share,
+            executed_shares_per_day=0.0 if share == 1.0 else measured_row.executed_shares_per_day,
             unfilled_hedge_demand_share=share,
             zero_booked_fee_share=share,
         )

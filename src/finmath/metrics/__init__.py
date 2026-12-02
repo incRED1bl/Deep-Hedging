@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from math import ceil, fsum, isfinite, log, sqrt
+from math import ceil, fsum, isclose, isfinite, log, sqrt
 from typing import Any
 
 METRICS_SCHEMA_VERSION = 2
@@ -229,20 +229,31 @@ class RunMetricsRow:
                 object.__setattr__(self, name, check(value, name))
         if self.cost_bps == 0 and self.zero_booked_fee_share is not None:
             raise ValueError("zero_booked_fee_share requires positive cost_bps")
+        if not self.fixture_only and self.no_trade_day_share == 1.0:
+            for name in ("executed_shares_per_day", "annualized_realized_volatility"):
+                if getattr(self, name) != 0.0:
+                    raise ValueError(f"{name} must be zero when no_trade_day_share is 1")
         self._validate_contract_errors()
         self._validate_equity_coverage()
 
     def _validate_contract_errors(self) -> None:
-        errors = (self.hedging_error_mean, self.hedging_error_rmse, self.hedging_error_tail_loss)
-        if all(value is None for value in errors):
+        mean, rmse, tail_loss = (
+            self.hedging_error_mean,
+            self.hedging_error_rmse,
+            self.hedging_error_tail_loss,
+        )
+        if mean is None and rmse is None and tail_loss is None:
             # A fixture journal can identify settlements without per-contract P&L.
             if self.complete_contracts_count and not self.fixture_only:
                 raise ValueError("complete contracts require all three hedging error metrics")
             return
-        if not self.complete_contracts_count or any(value is None for value in errors):
+        if not self.complete_contracts_count or mean is None or rmse is None or tail_loss is None:
             raise ValueError(
                 "contract error metrics require complete contracts and all three values"
             )
+        # Mean and RMSE are rounded independently; allow tiny numerical disagreement.
+        if abs(mean) > rmse and not isclose(abs(mean), rmse, rel_tol=1e-12, abs_tol=1e-15):
+            raise ValueError("absolute hedging_error_mean cannot exceed hedging_error_rmse")
 
     def _validate_equity_coverage(self) -> None:
         _check_int(self.equity_observed_days, "equity_observed_days")

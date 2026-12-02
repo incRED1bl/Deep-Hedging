@@ -546,7 +546,7 @@ def _mock_interactive_transfer(directory, manifest, release_files):
             "observed_days": 2000,
             "days_per_year": 252,
             "hedger_count": 40,
-            "annualized_realized_volatility": 0.2,
+            "annualized_realized_volatility": 0.2 if filled else 0.0,
             "executed_shares_per_day": 0.01 * filled / 2000,
             "hedger_executed_shares_per_day": 0.01 * filled / 2000,
             "dollar_volume_per_day": filled / 2000,
@@ -1113,6 +1113,9 @@ def test_load_frozen_rejects_market_activity_below_the_unchanged_source(
     report = json.loads(path.read_bytes())
     run = next(run for run in report["runs"] if run["scenario_id"] == "validation-30000-bs-5bps")
     run["metrics"][field] = value
+    if field == "no_trade_day_share":
+        # Keep the row internally valid; it must still disagree with sampled fills.
+        run["metrics"].update(executed_shares_per_day=0.0, annualized_realized_volatility=0.0)
     manifest["files"][path.name] = _write_json(path, report)
 
     with pytest.raises(ValueError, match="validation-30000-bs-5bps.*sampled market activity"):
