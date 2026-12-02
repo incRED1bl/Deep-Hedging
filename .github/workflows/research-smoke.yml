@@ -51,3 +51,5 @@ jobs:
           PY
       - name: Reproduce the published hedge figures
         run: uv run --offline --no-sync python scripts/check_hedge_figures.py target/release/examples/run_scenario
+      - name: Retry a failed simulator journal
+        run: uv run --offline --no-sync python scripts/check_journal_retry.py target/release/examples/run_scenario
