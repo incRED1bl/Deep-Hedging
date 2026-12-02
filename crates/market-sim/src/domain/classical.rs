@@ -90,6 +90,11 @@ impl HedgingPolicy for ClassicalPolicy {
                 } else {
                     annualized
                 };
+            if !(volatility * (f64::from(call.time_to_expiry.get()) / pricing.days_per_year).sqrt())
+                .is_finite()
+            {
+                return Err(PolicyError::EvaluationFailed);
+            }
             let delta = pricing
                 .terms(call.moneyness.get(), call.time_to_expiry, volatility)
                 .0;
