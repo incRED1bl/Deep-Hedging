@@ -12,7 +12,7 @@ from finmath.data_release import ReplayPaths, parse_finite_json
 from finmath.finance import funded_european_call
 from finmath.training_input import TrainingRelease, load_training_release
 
-from .replay import COMMISSION_GRID, RISK_AVERSION, ReplayConfig
+from .replay import COMMISSION_GRID, RISK_AVERSION, ReplayConfig, ReplayEpisode
 
 SEED = 40_000
 BATCH_SIZE = 256
@@ -40,6 +40,22 @@ class VerifiedTrainingRelease:
     terms: ReplayConfig
     train_premiums: tuple[float, ...]
     validation_premiums: tuple[float, ...]
+
+    def validation_episodes(self) -> dict[tuple[int, str], ReplayEpisode]:
+        paths = self.data.validation
+        return {
+            (int(seed), "0"): ReplayEpisode(
+                tuple(map(float, spot)), tuple(map(float, vol)), float(strike), premium
+            )
+            for seed, spot, vol, strike, premium in zip(
+                paths.episode_seed,
+                paths.spot,
+                paths.vol_observed,
+                paths.strike,
+                self.validation_premiums,
+                strict=True,
+            )
+        }
 
 
 def validate_training_config(

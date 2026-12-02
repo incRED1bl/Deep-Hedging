@@ -1,12 +1,14 @@
 """Four static result bundles exercise the real verifier without running a trainer."""
 
 import json
+from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
 from shutil import rmtree
 
 import pytest
-from test_training_artifacts import write_static_result
+from test_training_artifacts import _manifest, write_static_result
+from validation_fixtures import TERMS, _synthetic_release
 
 from finmath import kaggle_kernel, validation_jobs
 from finmath.kaggle_job import read_job
@@ -79,9 +81,17 @@ def make_planned_bundles(
     validation_seeds=None,
     source_commit=None,
     normalization=None,
-    risk_offset=None,
+    checkpoint_bias=None,
 ):
     """Provide one plan and four verifier-compatible synthetic result archives on disk."""
+    if dataset_pin is None:
+        _, pin, instrument = _synthetic_release(tmp_path)
+        dataset_pin = json.loads(pin.read_bytes())
+        replay_terms = asdict(TERMS)
+        replay_instrument = {
+            key: instrument[key]
+            for key in ("cash_decimal_places", "tick_value_per_share", "lot_size_micros")
+        }
     template = _make_template(tmp_path, dataset_pin, source_commit)
     output = tmp_path / "validation-training"
     validation_jobs.create_plan(template, output)
@@ -97,7 +107,7 @@ def make_planned_bundles(
             replay_instrument=replay_instrument,
             validation_seeds=validation_seeds,
             normalization=normalization,
-            risk_offset=risk_offset,
+            checkpoint_bias=checkpoint_bias,
             kernel_version=version,
         )
     return plan
@@ -143,6 +153,15 @@ def test_collect_refuses_output_at_reserved_workflow_path(tmp_path, suffix):
 
 def test_collect_cli_verifies_exact_version_and_pnl_for_all_80_candidates(tmp_path, capsys):
     plan = make_planned_bundles(tmp_path)
+    job = _job_configs(plan)[2]
+    validation = job.results / "epoch-095/validation-pnl.json"
+    payload = json.loads(validation.read_bytes())
+    episode = next(row for row in payload["episodes"] if row["seed"] == "30000")
+    reference = episode["normalized_pnl_by_fee_bps"]["5"]
+    # Trainer roundoff is acceptable. Ranking still uses the exported model's replay.
+    episode["normalized_pnl_by_fee_bps"]["5"] = reference + 5e-11
+    _write(validation, payload)
+    _manifest(job.results, _identity(job, 3))
     output = tmp_path / "registry.json"
     validation_jobs.main(["collect", "--plan", str(plan), "--output", str(output)])
     result = json.loads(capsys.readouterr().out)
@@ -155,7 +174,7 @@ def test_collect_cli_verifies_exact_version_and_pnl_for_all_80_candidates(tmp_pa
         "unreported": 0,
     }
     assert tuple(registry.checkpoints) == CHECKPOINTS
-    assert registry.dataset_pin == DEFAULT_PIN
+    assert registry.dataset_pin == json.loads((tmp_path / "artifact-pin.json").read_bytes())
     assert registry.source_commit == "b" * 40
     assert registry.validation_seeds == tuple(reversed(range(30_000, 30_050)))
     assert registry.horizon == 20
@@ -167,8 +186,45 @@ def test_collect_cli_verifies_exact_version_and_pnl_for_all_80_candidates(tmp_pa
     checkpoint = job.verified.checkpoints[key[2]]
     assert job.verified.receipt["kernel_version"] == 3
     assert registry.checkpoints[key].checkpoint_sha256 == checkpoint.sha256
-    assert registry.checkpoints[key].pnl_by_fee_bps[5][(30_000, "0")] == pytest.approx(-0.1055)
+    assert registry.checkpoints[key].pnl_by_fee_bps[5][(30_000, "0")] == reference
     assert (job.results_path / "epoch-095/checkpoint.json").read_bytes() == checkpoint.checkpoint
+
+
+def test_registry_rejects_runner_up_with_correct_risk_but_wrong_episode_pnl(tmp_path):
+    plan = make_planned_bundles(tmp_path)
+    job = _job_configs(plan)[-1]
+    result = job.results / "epoch-100/validation-pnl.json"
+    payload = json.loads(result.read_bytes())
+    # Swapping observations at just one fee preserves every reported risk and the ranking.
+    first, second = [row["normalized_pnl_by_fee_bps"] for row in payload["episodes"][:2]]
+    assert first["40"] != second["40"]
+    first["40"], second["40"] = second["40"], first["40"]
+    _write(result, payload)
+    _manifest(job.results, _identity(job, 4))
+    registry = tmp_path / "registry.json"
+    with pytest.raises(ValueError, match=r"epoch 100.*seed 30049.*40 bps"):
+        validation_jobs.collect_results(plan, registry)
+    assert not registry.exists()
+
+
+def test_registry_rejects_rehashed_export_with_original_scores(tmp_path):
+    plan = make_planned_bundles(tmp_path)
+    job = _job_configs(plan)[0]
+    folder = job.results / "epoch-005"
+    model = json.loads((folder / "checkpoint.json").read_bytes())
+    model["layers"][-1]["bias"] = [-6.0]
+    _write(folder / "checkpoint.json", model)
+    digest = sha256((folder / "checkpoint.json").read_bytes()).hexdigest()
+    for filename in ("run.json", "validation-pnl.json"):
+        path = folder / filename
+        _write(path, json.loads(path.read_bytes()) | {"checkpoint_sha256": digest})
+    summary = job.results / "training-summary.json"
+    metadata = json.loads(summary.read_bytes())
+    metadata["checkpoints"][0]["sha256"] = digest
+    _write(summary, metadata)
+    _manifest(job.results, _identity(job, 1))
+    with pytest.raises(ValueError, match=r"epoch 5.*seed 30049.*0 bps: exported checkpoint replay"):
+        validation_jobs.collect_results(plan, tmp_path / "registry.json")
 
 
 def test_missing_result_remains_unreported_and_blocks_selection(tmp_path):
@@ -301,10 +357,10 @@ def test_collect_rejects_unverified_receipts_or_partial_results(tmp_path, change
 def test_collect_rejects_incompatible_individually_verified_bundles(tmp_path, change, value, error):
     plan = make_planned_bundles(tmp_path)
     [_, job, *_] = _job_configs(plan)
+    original = json.loads((job.results / "training-summary.json").read_bytes())
     rmtree(job.results)
-    write_static_result(
-        job.results, job.receipt, _identity(job, 2), kernel_version=2, **{change: value}
-    )
+    fields = {"replay_instrument": original["config"]["replay_instrument"], change: value}
+    write_static_result(job.results, job.receipt, _identity(job, 2), kernel_version=2, **fields)
     with pytest.raises(ValueError, match=error):
         validation_jobs.collect_results(plan, tmp_path / "registry.json")
 
@@ -321,6 +377,12 @@ def test_registry_rejects_duplicate_rows_and_revalidates_original_evidence(tmp_p
         validation_jobs.load_registry(registry)
 
     registry.write_bytes(data)
+    paths = tmp_path / "release" / "validation-paths.npz"
+    original_paths = paths.read_bytes()
+    paths.write_bytes(original_paths + b"changed")
+    with pytest.raises(ValueError, match=r"validation-paths.npz: size or SHA256 differs"):
+        validation_jobs.load_registry(registry)
+    paths.write_bytes(original_paths)
     [job, *_] = _job_configs(plan)
     (job.results / "epoch-100/validation-pnl.json").write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="wrong file size or SHA256"):
