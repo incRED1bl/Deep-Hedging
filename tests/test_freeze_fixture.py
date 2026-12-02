@@ -8,7 +8,7 @@ import platform
 import struct
 from itertools import product
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 
@@ -222,7 +222,7 @@ def _replay_paths(seeds):
         "strike": ("<f8", "d", (episode_count,), [100.0] * episode_count),
     }
     buffer = io.BytesIO()
-    with ZipFile(buffer, mode="w") as archive:
+    with ZipFile(buffer, mode="w", compression=ZIP_DEFLATED) as archive:
         for name, (dtype, format_code, shape, values) in arrays.items():
             header = repr({"descr": dtype, "fortran_order": False, "shape": shape}).encode()
             padding = -(10 + len(header) + 1) % 64
@@ -238,7 +238,12 @@ def _replay_paths(seeds):
 
 
 @pytest.fixture
-def research_bundle(bundle, tmp_path_factory, request):
+def frozen_train_seeds():
+    return list(reversed(range(20_000, 30_000)))
+
+
+@pytest.fixture
+def research_bundle(bundle, tmp_path_factory, request, frozen_train_seeds):
     directory, manifest = bundle
     release = tmp_path_factory.mktemp("release")
     generation_mode = getattr(request, "param", "exogenous_pretrain")
@@ -250,12 +255,12 @@ def research_bundle(bundle, tmp_path_factory, request):
     payloads = {
         "calibration.json": b"{}",
         "simulation-config.json": config_fixture.read_bytes(),
-        "train-seeds.json": b'["20000","20001"]',
+        "train-seeds.json": json.dumps(list(map(str, frozen_train_seeds))).encode(),
         "validation-seeds.json": json.dumps(list(map(str, validation_seeds))).encode(),
         "DATA_CARD.md": b"Synthetic provenance fixture",
     }
     if generation_mode == "exogenous_pretrain":
-        payloads["train-paths.npz"] = _replay_paths([20000, 20001])
+        payloads["train-paths.npz"] = _replay_paths(frozen_train_seeds)
         payloads["validation-paths.npz"] = _replay_paths(validation_seeds)
     for name, payload in payloads.items():
         (release / name).write_bytes(payload)
@@ -274,7 +279,9 @@ def research_bundle(bundle, tmp_path_factory, request):
             "splits": {
                 split: {
                     "seeds_file": f"{split}-seeds.json",
-                    "episode_count": 2 if split == "train" else len(validation_seeds),
+                    "episode_count": len(
+                        frozen_train_seeds if split == "train" else validation_seeds
+                    ),
                 }
                 for split in ("train", "validation")
             },
@@ -302,7 +309,7 @@ def research_bundle(bundle, tmp_path_factory, request):
                 "kaggle": manifest["kaggle"],
                 "dataset_manifest_sha256": release_manifest,
                 "checkpoint_epoch": 15,
-                "train_seeds": ["20000", "20001"],
+                "train_seeds": list(map(str, frozen_train_seeds)),
                 "validation_seeds": list(map(str, validation_seeds)),
             },
         ),
@@ -321,7 +328,39 @@ def research_bundle(bundle, tmp_path_factory, request):
         payload = json.loads(path.read_bytes()) | updates
         if name == "run.json":
             payload["runtime"]["pytorch"] = "0.0.0-mock"
-            payload["config"]["epochs"] = 100
+            payload["config"].update(
+                epochs=100,
+                batch_episodes_per_commission=256,
+                shuffle_seed=40000,
+                risk_aversion=50,
+                horizon=20,
+                normalization_split="train",
+                optimizer="Adam",
+                fill_model="continuous_lot_full_fill_next_close",
+                adam_defaults={
+                    "lr": 0.0003,
+                    "betas": [0.9, 0.999],
+                    "eps": 1e-8,
+                    "weight_decay": 0,
+                    "amsgrad": False,
+                    "maximize": False,
+                    "capturable": False,
+                    "differentiable": False,
+                },
+                replay_terms={
+                    "commission": 0.001,
+                    "size_shares": 1,
+                    "days_per_year": 252,
+                    "annual_funding_rate": 0,
+                    "max_order_shares": 1,
+                    "max_position_shares": 500,
+                },
+                replay_instrument={
+                    "lot_size_micros": 10000,
+                    "cash_decimal_places": 8,
+                    "tick_value_per_share": 1000000,
+                },
+            )
         if name == "selection.json":
             model = payload["model"]
             model["epoch"] = 15
@@ -659,6 +698,50 @@ def test_loads_research_contract_with_mock_provenance(research_bundle):
     model = _load_research(research_bundle)
     [fraction] = model.target_fractions([[0.1, 10 / 252, 0.2, 0.3, 1, 0.004]])
     assert 0 < fraction < 1
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("risk_aversion", 1, "risk_aversion"),
+        ("normalization_split", "validation", "normalization_split"),
+        ("batch_episodes_per_commission", 1, "batch_size"),
+        ("shuffle_seed", 40001, "shuffle_seed"),
+        ("epochs", 99, "epochs"),
+        ("epochs", 95, "epochs"),
+        ("commissions", [False, 0.0005, 0.001, 0.002, 0.004], "commissions"),
+        ("horizon", 19, "horizon"),
+        ("optimizer", "SGD", "optimizer"),
+        ("adam_defaults.betas", [0.8, 0.99], "Adam"),
+        ("adam_defaults.lr", 0.001, "Adam"),
+        ("adam_defaults.maximize", True, "Adam"),
+        ("adam_defaults.foreach", True, "Adam"),
+        ("adam_defaults.fused", True, "Adam"),
+        ("adam_defaults.decoupled_weight_decay", True, "Adam"),
+        ("fill_model", "same_close", "fill_model"),
+        ("replay_terms.max_order_shares", 2, "replay_terms"),
+        ("replay_terms.size_shares", True, "replay_terms"),
+        ("replay_instrument.lot_size_micros", 5000, "replay_instrument"),
+    ],
+)
+def test_research_rejects_repinned_training_recipe(research_bundle, field, value, message):
+    directory, manifest, _ = research_bundle
+    path = directory / "run.json"
+    run = json.loads(path.read_bytes())
+    config = run["config"]
+    *parents, field = field.split(".")
+    for key in parents:
+        config = config[key]
+    config[field] = value
+    manifest["files"][path.name] = _write_json(path, run)
+    with pytest.raises(ValueError, match=message):
+        _load_research(research_bundle)
+
+
+@pytest.mark.parametrize("frozen_train_seeds", [range(20_000, 29_999)], ids=["missing-29999"])
+def test_research_rejects_incomplete_training_split_even_when_run_matches_release(research_bundle):
+    with pytest.raises(ValueError, match="all 10000 seeds"):
+        _load_research(research_bundle)
 
 
 @pytest.mark.parametrize("research_bundle", ["interactive_seeded"], indirect=True)

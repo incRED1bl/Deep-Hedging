@@ -84,6 +84,16 @@ release)`. Функция возвращает объект inference #12 пос
 | Графики | Файлы SVG/PNG с позициями и сделками. Имена из `figures` и SHA256 включаются в `manifest.files`. |
 | `market-plan.json`, `market-config.json`, `market-source.json` | План 1 000 ячеек, закреплённый базовый конфиг и исходные записи исследовательского runner. Их SHA256 фиксируются в manifest. [Контракт передачи и сверки](market-handoff.md#входы-интерактивной-проверки) описывает дополнительные поля отчёта и действий. |
 
+The research loader applies training preflight to the pinned release. It requires all
+10,000 training seeds (20000–29999) and all 50 validation seeds (30000–30049).
+The run must list both splits in release order and record the 100-epoch grid job.
+The selected checkpoint may come from any five-epoch interval in that job.
+
+The loader checks the submitted width, learning rate, five commissions, risk aversion
+of 50 and batch size of 256 episodes per commission against the protocol.
+It also checks the recorded training-only normalization, shuffle seed, Adam settings
+and next-close fill model. Replay terms and instrument units must match the pinned release.
+
 Команда проверяет состав и SHA256 комплекта, калибровку и согласованность
 seed-списков с обучением и отбором. Release по pin #21 должен иметь
 режим `exogenous_pretrain` и содержать `train-paths.npz` и

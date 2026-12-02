@@ -73,6 +73,47 @@ def validate_training_config(
         raise ValueError(f"commissions must be the protocol grid {COMMISSION_GRID}")
 
 
+def validate_recorded_training_config(config: dict, seed: int) -> None:
+    """Check the trainer's recorded settings against the protocol v1 submission recipe."""
+    validate_training_config(
+        seed=seed,
+        width=config.get("width"),
+        learning_rate=config.get("learning_rate"),
+        epochs=config.get("epochs"),
+        batch_size=config.get("batch_episodes_per_commission"),
+        risk_aversion=config.get("risk_aversion"),
+        commissions=config.get("commissions"),
+    )
+    for field, expected in {
+        "horizon": REPLAY_HORIZON,
+        "shuffle_seed": seed,
+        "normalization_split": "train",
+        "optimizer": "Adam",
+        "fill_model": "continuous_lot_full_fill_next_close",
+    }.items():
+        value = config.get(field)
+        if type(value) is not type(expected) or value != expected:
+            raise ValueError(f"{field} differs from the training recipe")
+
+    adam = config.get("adam_defaults")
+    if (
+        not isinstance(adam, dict)
+        or adam.get("lr") != config["learning_rate"]
+        or adam.get("betas") != [0.9, 0.999]
+        or adam.get("eps") != 1e-8
+        or type(adam.get("weight_decay")) not in (int, float)
+        or adam["weight_decay"] != 0
+        or adam.get("decoupled_weight_decay", False) is not False
+        or adam.get("foreach") is not None
+        or adam.get("fused") is not None
+        or any(
+            adam.get(flag) is not False
+            for flag in ("amsgrad", "maximize", "capturable", "differentiable")
+        )
+    ):
+        raise ValueError("Adam defaults differ from the training recipe")
+
+
 def validate_dataset_pin(value: object) -> DatasetPin:
     """Read the Kaggle dataset identity independently of machine-local pin fields."""
     if not isinstance(value, dict):
