@@ -87,6 +87,7 @@ def initialize(
     data_hash: str,
     model_hash: str,
     simulator: dict[str, str] | None = None,
+    hedge_orders: bool = False,
 ) -> None:
     if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
         raise ValueError("expected a full Git commit SHA")
@@ -94,6 +95,8 @@ def initialize(
         raise ValueError("expected SHA256 data and model digests")
     if not isinstance(config, dict):
         raise ValueError("expected a JSON object for the scenario config")
+    if hedge_orders and simulator is None:
+        raise ValueError("hedge order diagnostics require a market simulator")
     rows = [(run.ordinal, run.policy, run.cost_bps, str(run.seed)) for run in fixture_plan(seeds)]
     if simulator is not None and (
         set(simulator) != {"commit", "executable_sha256"}
@@ -110,6 +113,7 @@ def initialize(
             "data_hash": data_hash,
             "model_hash": model_hash,
             "seeds": [str(seed) for seed in seeds],
+            **({"hedge_orders": True} if hedge_orders else {}),
             **(
                 {"simulator": simulator, "metrics_schema_version": METRICS_SCHEMA_VERSION}
                 if simulator is not None
@@ -217,10 +221,15 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--retry-failed", action="store_true")
     parser.add_argument("--market-executable", type=Path, help="built Rust run_scenario fixture")
     parser.add_argument("--simulator-commit", help="Git commit used to build --market-executable")
+    parser.add_argument(
+        "--hedge-orders", action="store_true", help="collect Rust hedge order metrics"
+    )
     parser.add_argument("--limit", type=int, help="maximum runs to attempt on this invocation")
     args = parser.parse_args(argv)
     if (args.market_executable is None) != (args.simulator_commit is None):
         parser.error("--market-executable and --simulator-commit must be supplied together")
+    if args.hedge_orders and args.market_executable is None:
+        parser.error("--hedge-orders requires --market-executable")
     try:
         with ExitStack() as resources:
             config = json.loads(args.config.read_text(encoding="utf-8"))
@@ -242,7 +251,11 @@ def main(argv: list[str] | None = None) -> None:
                 }
 
                 def execute(run: Run) -> Outcome:
-                    return Outcome(*run_market_fixture(executable, model, config, run))
+                    return Outcome(
+                        *run_market_fixture(
+                            executable, model, config, run, hedge_orders=args.hedge_orders
+                        )
+                    )
 
             initialize(
                 args.database,
@@ -252,6 +265,7 @@ def main(argv: list[str] | None = None) -> None:
                 data_hash=sha256_file(args.data),
                 model_hash=hashlib.sha256(model).hexdigest(),
                 simulator=simulator,
+                hedge_orders=args.hedge_orders,
             )
             summary = run_pending(
                 args.database, execute, retry_failed=args.retry_failed, limit=args.limit

@@ -1,0 +1,182 @@
+"""These checks verify staged data and configuration without importing the trainer."""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from finmath.finance import Instrument
+from finmath.kaggle_package import stage_release
+from finmath.training.preflight import (
+    BATCH_SIZE,
+    SEED,
+    preflight_training_release,
+    validate_runtime_pins,
+    validate_training_config,
+)
+from finmath.training.replay import COMMISSION_GRID, RISK_AVERSION
+
+np = pytest.importorskip("numpy")
+
+CANDIDATE = {
+    "seed": SEED,
+    "width": 32,
+    "learning_rate": 0.001,
+    "epochs": 100,
+    "batch_size": BATCH_SIZE,
+    "risk_aversion": RISK_AVERSION,
+    "commissions": COMMISSION_GRID,
+}
+
+
+@pytest.fixture
+def pinned_release(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Path, Path]:
+    train_count, validation_count, horizon, days = getattr(request, "param", (10_000, 50, 20, 252))
+    source = tmp_path / "source"
+    source.mkdir()
+    config_fixture = (
+        Path(__file__).resolve().parents[2]
+        / "crates/market-sim/tests/fixtures/simulation-config.json"
+    )
+    config = json.loads(config_fixture.read_bytes())
+    config["call"]["maturity_days"] = horizon
+    config["trading_days_per_year"] = days
+    config["annual_funding_rate"] = 0.06
+    (source / "simulation-config.json").write_text(json.dumps(config))
+    (source / "calibration.json").write_text('{"purpose":"fixture"}')
+    (source / "DATA_CARD.md").write_text("# Synthetic checks\n")
+    for split, first, count in (
+        ("train", 20_000, train_count),
+        ("validation", 30_000, validation_count),
+    ):
+        seeds = range(first, first + count)
+        (source / f"{split}-seeds.json").write_text(json.dumps(list(map(str, seeds))))
+        np.savez(
+            source / f"{split}-paths.npz",
+            episode_seed=np.asarray(seeds, dtype=np.uint64),
+            spot=np.full((count, horizon + 1), 1_000_000, dtype=np.float64),
+            vol_observed=np.zeros((count, horizon + 1), dtype=np.float64),
+            strike=np.full(count, 1_000_000, dtype=np.float64),
+        )
+    protocol = tmp_path / "protocol.json"
+    protocol.write_text(
+        '{"seed_ranges_inclusive":{"train":[20000,29999],"validation":[30000,30049]}}'
+    )
+    lockfile = tmp_path / "uv.lock"
+    lockfile.write_text("version = 1\n")
+    mount, pin = tmp_path / "mounted", tmp_path / "external-pin.json"
+    payload = stage_release(
+        source,
+        mount,
+        dataset="owner/fixture",
+        title="Synthetic release verification fixture",
+        mode="exogenous_pretrain",
+        created_at="2026-11-27T21:00:00Z",
+        commit="a" * 40,
+        lockfile=lockfile,
+        protocol=protocol,
+        pin_output=pin,
+    )
+    (mount / "dataset-metadata.json").unlink()
+    pin.write_text(json.dumps(payload | {"dataset_version": 1, "local_path": str(mount)}))
+    return mount, pin
+
+
+def test_preflight_validates_full_release_and_discrete_premiums_without_torch(
+    pinned_release: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "torch", None)
+    mount, pin = pinned_release
+    result = preflight_training_release(
+        mount, pin, expected_dataset="owner/fixture", expected_version=1
+    )
+    assert len(result.data.train.episode_seed) == len(result.train_premiums) == 10_000
+    assert len(result.data.validation.episode_seed) == len(result.validation_premiums) == 50
+    assert result.pin == {
+        name: value for name, value in json.loads(pin.read_bytes()).items() if name != "local_path"
+    }
+    instrument = Instrument(9, 1, 1_000_000)
+    assert instrument.price_units(result.train_premiums[0]) == 4_750_020_757_668
+
+
+@pytest.mark.parametrize(
+    ("pinned_release", "message"),
+    [
+        ((9_999, 50, 20, 252), "all 10000 seeds"),
+        ((10_000, 49, 20, 252), "all 50 seeds"),
+        ((10_000, 50, 19, 252), "20-day episode"),
+        ((10_000, 50, 20, 365), "252 days/year"),
+    ],
+    indirect=["pinned_release"],
+)
+def test_incomplete_or_incompatible_release_rejected(
+    pinned_release: tuple[Path, Path], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        preflight_training_release(*pinned_release)
+
+
+@pytest.mark.parametrize(
+    ("update", "message"),
+    [
+        ({"dataset_version": None}, "positive integer"),
+        ({"dataset_version": True}, "positive integer"),
+        ({"dataset_version": 2}, "configured dataset version"),
+        ({"dataset": "owner/unrelated"}, "configured dataset"),
+        ({"manifest_sha256": "0" * 64}, "manifest SHA256 differs"),
+        ({"generator_commit": "0" * 40}, "generator_commit differs"),
+    ],
+)
+def test_preflight_rejects_mismatched_pin(
+    pinned_release: tuple[Path, Path], update: dict, message: str
+) -> None:
+    mount, pin = pinned_release
+    pin.write_text(json.dumps(json.loads(pin.read_bytes()) | update))
+    with pytest.raises(ValueError, match=message):
+        preflight_training_release(mount, pin, expected_dataset="owner/fixture", expected_version=1)
+
+
+def test_preflight_rejects_modified_paths(pinned_release: tuple[Path, Path]) -> None:
+    mount, pin = pinned_release
+    path = mount / "validation-paths.npz"
+    with path.open("ab") as file:
+        file.write(b"bytes not covered by the pin")
+    with pytest.raises(ValueError, match="validation-paths.npz: size or SHA256"):
+        preflight_training_release(mount, pin)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("seed", 40_001),
+        ("width", 16),
+        ("learning_rate", 0.1),
+        ("epochs", 1),
+        ("batch_size", 128),
+        ("risk_aversion", 1),
+        ("commissions", (0.0,)),
+    ],
+)
+def test_protocol_config_rejects_other_candidates(field: str, value: object) -> None:
+    validate_training_config(**CANDIDATE)
+    with pytest.raises(ValueError, match=field.replace("learning_rate", "learning rate")):
+        validate_training_config(**(CANDIDATE | {field: value}))
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "name"),
+    [
+        ("python", "3.11.9", "Python"),
+        ("pytorch", "2.11.*", "PyTorch"),
+        ("numpy", "2.1", "NumPy"),
+        ("cuda", None, "CUDA"),
+    ],
+)
+def test_gpu_requires_exact_supported_runtime_pins(
+    field: str, value: str | None, name: str
+) -> None:
+    versions = {"python": "3.12.12", "pytorch": "2.11.0+cu130", "numpy": "2.1.3", "cuda": "13.0"}
+    validate_runtime_pins(**versions, require_cuda=True)
+    with pytest.raises(ValueError, match=name):
+        validate_runtime_pins(**(versions | {field: value}), require_cuda=True)

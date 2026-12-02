@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 
-use super::market_day::{CohortPositions, MarketDay, MarketDayError, MarketRecord, MarketState};
+use super::market_day::{
+    CohortPositions, HedgeOrderRecord, MarketDay, MarketDayError, MarketRecord, MarketState,
+};
 use super::ports::ShockSource;
 use super::scenario::Scenario;
 use crate::domain::accounting::ledger::{AccountingError, Ledger, Posting, Rotation};
@@ -53,6 +55,18 @@ pub trait JournalSink {
 
     /// Publish one complete record and leave earlier records intact on error.
     fn publish(&mut self, day: &DayRecord) -> io::Result<()>;
+
+    fn records_hedge_orders(&self) -> bool {
+        false
+    }
+
+    fn publish_with_hedge_orders(
+        &mut self,
+        day: &DayRecord,
+        _hedge_orders: &[HedgeOrderRecord],
+    ) -> io::Result<()> {
+        self.publish(day)
+    }
 }
 
 #[derive(Debug)]
@@ -255,9 +269,13 @@ impl<'a> Simulation<'a> {
             .targets(&self.observations, &mut self.targets)
             .map_err(SimulationError::Policy)?;
         collect_positions(&self.opening, &mut self.positions);
-        let prepared = self
-            .market
-            .prepare(self.shocks, &self.positions, &self.targets)?;
+        let mut prepared = if self.journal.records_hedge_orders() {
+            self.market
+                .prepare_with_hedge_orders(self.shocks, &self.positions, &self.targets, true)
+        } else {
+            self.market
+                .prepare(self.shocks, &self.positions, &self.targets)
+        }?;
         let next = prepared.state();
         let scenario = self.scenario;
         let last = next.step.get() == self.last_step;
@@ -305,16 +323,23 @@ impl<'a> Simulation<'a> {
                     };
                     ledger.check_conservation()?;
                     collect_positions(ledger.portfolios(), &mut self.positions);
+                    let mut hedge_orders = std::mem::take(&mut prepared.hedge_orders);
                     let (market, record) = prepared.finish(&self.positions)?;
+                    for order in &mut hedge_orders {
+                        order.closing_lots = self.positions[order.agent.get() as usize];
+                    }
                     self.journal
-                        .publish(&DayRecord {
-                            market: record,
-                            included_in_metrics: next.step.get() > scenario.burn_in.get(),
-                            metadata: None,
-                            postings: ledger.postings()[posting_start..].to_vec(),
-                            burn_in_marks,
-                            terminal,
-                        })
+                        .publish_with_hedge_orders(
+                            &DayRecord {
+                                market: record,
+                                included_in_metrics: next.step.get() > scenario.burn_in.get(),
+                                metadata: None,
+                                postings: ledger.postings()[posting_start..].to_vec(),
+                                burn_in_marks,
+                                terminal,
+                            },
+                            &hedge_orders,
+                        )
                         .map_err(SimulationError::Journal)?;
                     Ok((market, baseline))
                 })?;
