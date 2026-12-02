@@ -58,6 +58,8 @@ pyr -m finmath.validation_replay select --registry "$work/registry.json" \
 
 Реестр восстанавливает каждый кандидат через verifier #61 и оригинальный receipt. Classical replay использует тот же premium, позицию после исполнения, следующую цену закрытия, непрерывные доли акций, комиссии и funding, что и обучение. Селектор сравнивает среднее пяти энтропийных рисков MLP на одних и тех же validation episodes, выбирает band для каждой комиссии и записывает BS и Leland как ориентиры. Отчёт и SHA256 сохраняются рядом. Код возврата при неполном наборе ненулевой, в отчёте остаются покрытие и причины. [Критерий и tie-break](validation-selection.md)
 
+The selection report and CLI summary expose `comparison_status`. It is `complete` when BS and Leland both have finite P&L for every validation episode at all five fees. A missing or failed baseline makes it `incomplete`, sets the overall status to `blocked`, and returns exit code 1. The report retains the checkpoint and band choices and lists the affected baseline fees in `blockers`.
+
 ## Передать выбранную политику
 
 Для принятого `selection.json` сохраните независимо проверенные SHA отчёта и конфигурации рынка. В примере SHA отчёта читается из sidecar, конфигурация берётся из сверенного ранее release. `prepare` сам находит исходный job по ключу победителя и перепроверяет receipt, версию kernel, эпоху и веса.
