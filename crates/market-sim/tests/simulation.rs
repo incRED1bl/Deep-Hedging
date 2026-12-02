@@ -388,7 +388,12 @@ fn streaming_keeps_the_last_published_day_across_a_failed_rotation_and_retry() {
 
 #[test]
 fn fresh_directory_journal_persists_ledger_postings_and_terminal_mark() {
-    let mut scenario = parse_scenario(SCENARIO).unwrap();
+    let mut legacy: serde_json::Value = serde_json::from_str(SCENARIO).unwrap();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("observed_volatility_model");
+    let mut scenario = parse_scenario(&legacy.to_string()).unwrap();
     scenario.burn_in = TradingDays::new(2);
     scenario.observed_days = TradingDays::new(18);
     scenario.funding_rate = FundingRate::new(0.04).unwrap();
@@ -411,6 +416,10 @@ fn fresh_directory_journal_persists_ledger_postings_and_terminal_mark() {
     assert_eq!(fs::read_dir(&path).unwrap().count(), 21);
     let opening: serde_json::Value =
         serde_json::from_reader(fs::File::open(path.join("0000000000.json")).unwrap()).unwrap();
+    assert_eq!(
+        opening["metadata"]["observed_volatility_model"],
+        "rolling_sample_sd_log_returns_20_v1"
+    );
     assert_eq!(opening["metadata"]["lot_size_micros"], 10_000);
     assert_eq!(opening["metadata"]["fee_account"], 200);
     assert_eq!(opening["metadata"]["funding_account"], 201);

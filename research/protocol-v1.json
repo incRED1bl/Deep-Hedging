@@ -45,6 +45,7 @@
   "funding_rate": 0,
   "dividend_yield": 0,
   "observation_volatility": {
+    "model_id": "rolling_sample_sd_log_returns_20_v1",
     "estimator": "rolling_sample_sd_log_returns",
     "lookback_days": 20,
     "ddof": 1,

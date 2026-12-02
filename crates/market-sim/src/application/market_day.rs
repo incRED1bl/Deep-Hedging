@@ -8,6 +8,8 @@ use crate::domain::units::{
     AgentId, AnnualizedVolatility, DomainError, GrossReturn, MarketStep, NetLots, PriceTicks,
 };
 
+/// Version of the closing-return estimator used by every policy and replay path.
+pub const OBSERVED_VOLATILITY_MODEL: &str = "rolling_sample_sd_log_returns_20_v1";
 const VOLATILITY_LOOKBACK: usize = 20;
 const FULL_ORDER_SIGNAL: f64 = 0.03;
 const MAX_BACKGROUND_LIMIT_MOVE: f64 = 0.05;
