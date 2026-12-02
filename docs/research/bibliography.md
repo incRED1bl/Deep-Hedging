@@ -250,6 +250,7 @@ The final report (#20) still needs inline citations for [B15]–[B16] from the D
 - **Библиография:** Jay Cao, Jacky Chen, John Hull, Zissis Poulos (2021).
   *Deep Hedging of Derivatives Using Reinforcement Learning*.
   Journal of Financial Data Science, 3(1), 10–27.
+  [DOI:10.3905/jfds.2020.1.052](https://doi.org/10.3905/jfds.2020.1.052),
   [arXiv:2103.16409v1](https://arxiv.org/abs/2103.16409v1)
   ([полный текст PDF](https://arxiv.org/pdf/2103.16409v1),
   [Exhibit 3](https://arxiv.org/pdf/2103.16409v1#page=15),
