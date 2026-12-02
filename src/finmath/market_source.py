@@ -1,4 +1,7 @@
-"""Store the runner's source rows as independently pinned files, indexed by scenario ID."""
+"""Store the runner's source rows as independently pinned files, indexed by scenario ID.
+
+AI assistance: OpenAI Codex. The source and freeze tests exercise pins, staging, and retries.
+"""
 
 import hashlib
 import json

@@ -13,6 +13,7 @@ use crate::domain::classical::ClassicalMethod;
 use crate::domain::hedging::PolicyProvenance;
 use crate::domain::units::{AgentId, ContractId, Money};
 
+// AI assistance: OpenAI Codex. The simulation tests compare exact bytes across a failed rollover.
 const CHUNK_DAYS: u64 = 128;
 
 #[derive(Default)]

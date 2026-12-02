@@ -1,4 +1,7 @@
-"""Read the simulator's v1 day records from daily files or 128-step JSON Lines chunks."""
+"""Read the simulator's v1 day records from daily files or 128-step JSON Lines chunks.
+
+AI assistance: OpenAI Codex. Daily-file parity and torn suffixes are checked in the journal tests.
+"""
 
 import json
 from collections.abc import Iterator
