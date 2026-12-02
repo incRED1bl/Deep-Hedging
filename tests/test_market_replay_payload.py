@@ -1,6 +1,7 @@
 # AI assistance: OpenAI Codex (synthetic export fixture).
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,14 +14,21 @@ from finmath.training_input import load_training_release
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize("defect", [None, "final seed", "missing close", "extra close"])
+@pytest.mark.parametrize(
+    "defect", [None, "final seed", "missing close", "extra close", "no numpy", "template"]
+)
 def test_replay_payload_stages_verified_paths_or_rejects_bad_inputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, defect: str | None
 ) -> None:
     np = pytest.importorskip("numpy")
     config = ROOT / "crates/market-sim/tests/fixtures/integrated-scenario.json"
     calibration = tmp_path / "calibration.json"
-    calibration.write_text('{"status":"uncalibrated_fixture"}', encoding="utf-8")
+    calibration.write_text(
+        '{"status":"REPLACE_WITH_STATUS"}'
+        if defect == "template"
+        else '{"status":"uncalibrated_fixture"}',
+        encoding="utf-8",
+    )
     card = tmp_path / "DATA_CARD.md"
     card.write_text("# Fixture\n\nSynthetic calibration-path smoke test.\n", encoding="utf-8")
     train = tmp_path / "train.json"
@@ -48,6 +56,8 @@ def test_replay_payload_stages_verified_paths_or_rejects_bad_inputs(
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(subprocess, "run", export)
+    if defect == "no numpy":
+        monkeypatch.setitem(sys.modules, "numpy", None)
     target = tmp_path / "payload"
     options = dict(
         executable=binary,
@@ -62,11 +72,13 @@ def test_replay_payload_stages_verified_paths_or_rejects_bad_inputs(
             "final seed": "validation: seeds must be within",
             "missing close": "expected seed 20001, close 519",
             "extra close": "contains extra observations",
+            "no numpy": "requires NumPy from the uv release group",
+            "template": r"calibration\.json: template placeholder",
         }[defect]
         with pytest.raises(ValueError, match=message):
             generate_payload(target, **options)
         assert not target.exists()
-        if defect == "final seed":
+        if defect in {"final seed", "no numpy", "template"}:
             assert not calls
         return
 

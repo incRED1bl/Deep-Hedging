@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import ModuleType
 
 from finmath.data_release import parse_finite_json, read_seeds, sha256_file
 from finmath.training_input import REPLAY_SEED_RANGES
@@ -16,7 +17,10 @@ _COLUMNS = ["seed", "step", "close_ticks", "annualized_volatility"]
 
 
 def _read_object(path: Path) -> dict:
-    value = parse_finite_json(path.read_bytes(), source=path.name)
+    content = path.read_bytes()
+    if b"REPLACE_WITH" in content:
+        raise ValueError(f"{path.name}: template placeholder")
+    value = parse_finite_json(content, source=path.name)
     if not isinstance(value, dict) or not value:
         raise ValueError(f"{path.name}: expected a populated JSON object")
     return value
@@ -27,12 +31,11 @@ def _write_paths(
     destination: Path,
     seeds: list[int],
     *,
+    np: ModuleType,
     burn_in: int,
     horizon: int,
     tick: float,
 ) -> None:
-    import numpy as np
-
     spot = np.empty((len(seeds), horizon + 1), dtype=np.float64)
     vol = np.empty_like(spot)
     with source.open(encoding="utf-8", newline="") as stream:
@@ -74,6 +77,10 @@ def generate_payload(
     """Write all seven exogenous pretraining payload files into a new directory."""
     if destination.exists() or destination.is_symlink():
         raise ValueError(f"payload directory already exists: {destination}")
+    try:
+        import numpy as np
+    except ImportError as error:
+        raise ValueError("replay generation requires NumPy from the uv release group") from error
     files = {
         "simulation-config.json": config,
         "calibration.json": calibration,
@@ -126,6 +133,7 @@ def generate_payload(
                 observations,
                 payload / f"{name}-paths.npz",
                 seeds,
+                np=np,
                 burn_in=settings["burn_in_days"],
                 horizon=settings["call"]["maturity_days"],
                 tick=instrument["tick_value_per_share"] / 10 ** instrument["cash_decimal_places"],
