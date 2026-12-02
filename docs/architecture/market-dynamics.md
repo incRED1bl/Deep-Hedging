@@ -81,16 +81,23 @@ round to positive price ticks, and all orders enter the same batch auction.
 
 ## Completed day
 
-Gross return is the closing price divided by the opening price. Let `r` be
-the natural logarithm of gross return and `D` be the scenario's trading days
-per year. The annualized variance uses this update.
+The gross return at close `t` is the closing price divided by the previous close.
+The market starts with the configured annualized volatility (0.20 in the research
+scenario) and uses it through close 19. At close 20, the first 20 daily log returns
+are available. Each later close replaces the oldest return, including during burn-in.
 
 ```text
-variance(t + 1) = 0.94 × variance(t) + 0.06 × D × r²
+r[i]     = ln(close[i] / close[i - 1])
+mean[t]  = sum(r[i] for i = t - 19, ..., t) / 20
+sigma[t] = sqrt(D × sum((r[i] - mean[t])² for i = t - 19, ..., t) / 19)
 ```
 
-The next decision can use the square root of this variance after the day
-commits. Step zero uses the configured volatility and a unit gross return.
+`D` is the scenario's trading days per year (252 for research). Each no-trade day
+carries its close forward and contributes one zero return. A complete window with
+identical returns produces zero volatility. Option issuance and valuation use the
+volatility at their closing step. After the day commits, all four policies observe
+that volatility when preparing the next auction. A failed journal write also discards
+the candidate return, so retrying the day advances the window once.
 
 The completed market record contains the new step, closing price, gross
 return, annualized volatility, fills, executed volume and cohort positions

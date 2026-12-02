@@ -44,10 +44,12 @@ The opening journal records their effective values for each candidate.
 Предлагаем использовать `10000–10049` для подбора и `10050–10099` для
 проверки. Оба диапазона принадлежат пространству калибровки. В каждом
 fit-run после burn-in берём 1 509 торговых доходностей, в holdout-run — 752.
-Эти длины соответствуют объёму FRED-периодов. AR/EWMA-оценка в прототипе и
-20-дневное выборочное SD в черновике #1 требуют согласования до фиксации
-ref-market и генерации #21. Измерение годовой рыночной волатильности для loss
-всегда производится по реализованным доходностям, отдельно от входа политики.
+Эти длины соответствуют объёму FRED-периодов.
+
+The reference market uses the protocol's 20-day rolling sample standard deviation
+as the policy input. Record the estimator, lookback, annualization and warm-up
+in the calibration manifest. The calibration loss uses realized returns over the
+entire evaluation period. [Market volatility convention](architecture/market-dynamics.md#completed-day)
 
 ## Интерфейс оценки
 
