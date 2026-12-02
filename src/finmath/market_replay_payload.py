@@ -13,6 +13,7 @@ from types import ModuleType
 from finmath.data_release import parse_finite_json, read_seeds, sha256_file
 from finmath.training_input import REPLAY_SEED_RANGES
 
+_OBSERVED_VOLATILITY_MODEL = "rolling_sample_sd_log_returns_20_v1"
 _COLUMNS = ["seed", "step", "close_ticks", "annualized_volatility"]
 
 
@@ -97,6 +98,14 @@ def generate_payload(
             shutil.copyfile(source, payload / name)
         _read_object(payload / "calibration.json")
         settings = _read_object(payload / "simulation-config.json")
+        if (
+            settings.get("observed_volatility_model", _OBSERVED_VOLATILITY_MODEL)
+            != _OBSERVED_VOLATILITY_MODEL
+        ):
+            raise ValueError(
+                "simulation-config.json has an unsupported observed_volatility_model, "
+                f"expected {_OBSERVED_VOLATILITY_MODEL}"
+            )
         card = payload / "DATA_CARD.md"
         card_text = card.read_text(encoding="utf-8").rstrip()
         if not card_text or "REPLACE_WITH" in card_text:
@@ -112,6 +121,16 @@ def generate_payload(
         shutil.copyfile(executable, binary)
         binary.chmod(0o500)
         binary_hash = sha256_file(binary)
+        model = subprocess.run(
+            [str(binary.resolve()), "--observed-volatility-model"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if model.returncode or model.stdout.strip() != _OBSERVED_VOLATILITY_MODEL:
+            raise ValueError(
+                f"Rust exporter must report observed_volatility_model {_OBSERVED_VOLATILITY_MODEL}"
+            )
         for name, seeds in splits.items():
             observations = work / f"{name}.csv"
             with observations.open("wb") as stream:
@@ -146,6 +165,7 @@ def generate_payload(
             "The strike is ATM at that first close. Observed annualized volatility "
             "comes from the simulator state at each close. The training policy takes "
             "these price paths as given.\n\n"
+            f"Observed volatility model `{_OBSERVED_VOLATILITY_MODEL}`.\n\n"
             f"Rust exporter SHA256 `{binary_hash}`.\n",
             encoding="utf-8",
         )
