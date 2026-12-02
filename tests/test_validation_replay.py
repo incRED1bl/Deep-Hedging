@@ -282,7 +282,7 @@ def test_missing_replay_is_unreported_and_failure_keeps_episode_evidence(
         )
 
 
-def _synthetic_release(tmp_path, *, terms=TERMS):
+def _synthetic_release(tmp_path, *, terms):
     np = pytest.importorskip("numpy")
     source = tmp_path / "release-inputs"
     source.mkdir()
@@ -326,13 +326,14 @@ def _synthetic_release(tmp_path, *, terms=TERMS):
 def test_static_four_bundle_selection_uses_protocol_ties_and_prepares_exact_checkpoint(
     tmp_path, monkeypatch, capsys
 ):
-    release, pin, instrument = _synthetic_release(tmp_path)
+    research_terms = replace(TERMS, annual_funding_rate=0.0)
+    release, pin, instrument = _synthetic_release(tmp_path, terms=research_terms)
 
     def verify_premium_and_load_static_pnl(episodes, terms):
         assert len(episodes) == 50
-        assert terms == TERMS
+        assert terms == research_terms
         episode = next(iter(episodes.values()))
-        assert episode.premium_per_share == funded_european_call(100, 100, 20, 0.2, 0.02, 252).price
+        assert episode.premium_per_share == funded_european_call(100, 100, 20, 0.2, 0.0, 252).price
         return _static_classical_rows(episodes, terms)
 
     monkeypatch.setattr(validation_replay, "_classical_rows", verify_premium_and_load_static_pnl)
@@ -364,7 +365,7 @@ def test_static_four_bundle_selection_uses_protocol_ties_and_prepares_exact_chec
     plan = make_planned_bundles(
         tmp_path,
         dataset_pin=json.loads(pin.read_bytes()),
-        replay_terms=asdict(TERMS),
+        replay_terms=asdict(research_terms),
         replay_instrument={
             key: instrument[key]
             for key in (
