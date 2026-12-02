@@ -2,12 +2,14 @@
 
 Сборка общего списка: Федя (`@Perf0rator4`).
 Вклады команды: протокол и гипотезы #1 (`PR #32`), классические стратегии #10 (`PR #40`),
-эмпирические и ABM-источники калибровки от Льва (`PR #35`).
+эмпирические и ABM-источники калибровки от Льва (`PR #35`), DL-источники от Тима (`PR #44`).
+Daniil Parfenov (`@bani2016up`) contributed the market-design sources [B17] and [B18] in [PR #66](https://github.com/incRED1bl/Deep-Hedging/pull/66).
 Перекрёстная проверка по issue #3: Тим (`@incRED1bl`) ↔ Федя (`@Perf0rator4`),
 Даня (`@bani2016up`) ↔ Лев (`@Levonidor`).
 
-**Состав:** 14 первичных источников, из них 13 имеют DOI или arXiv (требование DoD:
-минимум 8 источников и минимум 5 статей/working papers с DOI или arXiv).
+**Coverage.** Of the 18 source cards, 17 link a DOI or arXiv identifier.
+For 16 cards, the identifier belongs to the cited edition. The remaining DOI identifies the 2022 journal version of the 2019 working paper in [B5].
+The project requires at least eight sources, including five articles or working papers with a DOI or arXiv identifier.
 Для каждого источника указаны задача, метод, результат, применение в проекте,
 уровень фактической проверки (полный текст vs abstract/summary) и ограничения переноса.
 Непроверенные DOI и похожие arXiv ID не включались.
@@ -16,11 +18,25 @@
 
 | Раздел отчёта / элемент проекта | Ключевые источники | Связь с гипотезами и задачами |
 | --- | --- | --- |
-| Постановка задачи и deep hedging | [B1], [B2], [B3] | Обучение с комиссиями и мерой риска (#9, #12); разрыв price-taking replay vs ABM (#16, #19) |
+| Постановка задачи и deep hedging | [B1], [B2], [B3], [B15], [B16] | Обучение с комиссиями и мерой риска (#9, #12); разрыв price-taking replay vs ABM (#16, #19); границы признаков и истории |
 | Классические стратегии и финансовый эталон | [B6], [B7], [B8], [B9], [B2] | Формулы BS, односторонняя поправка Leland, проекция no-action band (#5, #10) |
-| Механизм обратной связи и мотивация гипотез | [B4], [B5], [B1], [B2], [B3] | Направления `H1` (short-gamma feedback), `H2` (сокращение ребалансировок), `H3` (чувствительность к комиссии) до запуска экспериментов (#1) |
+| Механизм обратной связи и мотивация гипотез | [B4], [B5], [B1], [B2], [B3], [B15], [B16] | Направления `H1` (short-gamma feedback), `H2` (сокращение ребалансировок), `H3` (чувствительность к комиссии) до запуска экспериментов (#1) |
 | Эмпирические данные и калибровка ABM | [B10], [B11], [B12] | Стилизованные факты S&P 500/FRED, ACF доходности и модуля доходности, эндогенная кластеризация волатильности (#4, #11) |
+| Market design and background traders | [B17], [B18] | Motivate uniform-price clearing and the check for volatility clustering from background traders when comparing hedge policies (#11, #20). |
 | Статистический анализ и множественные проверки | [B13], [B14], [B10] | Поправка Holm для семейства `H1/H2/H3`, осторожность при тяжёлых хвостах и seed-level выводы (#1, #13, #19) |
+
+### Inline citations in report drafts and architecture documents
+
+| Document | Sources cited |
+| --- | --- |
+| `docs/report/models-and-statistics.md` | [B1], [B2], [B4]–[B10], [B13], [B14] |
+| `docs/report/deep-hedging.md` | [B1]–[B4] |
+| `docs/report/data-and-calibration.md` | [B11], [B12] |
+| [Batch auction](../architecture/batch-auction.md) (architecture) | [B17] |
+| [Market dynamics](../architecture/market-dynamics.md) (architecture) | [B18] |
+
+The report drafts cite [B1]–[B14]. The architecture documents cite [B17]–[B18].
+The final report (#20) still needs inline citations for [B15]–[B16] from the DL literature notes and [B17]–[B18] from the architecture documents. [DL literature notes](dl-literature.md)
 
 ## 2. Карточки источников
 
@@ -116,7 +132,7 @@
 - **Библиография:** Hayne E. Leland (1985).
   *Option Pricing and Replication with Transactions Costs*.
   The Journal of Finance, 40(5), 1283–1301.
-  [DOI:10.1111/1540-6261.1985.tb02383.x](https://doi.org/10.1111/1540-6261.1985.tb02383.x).
+  [DOI:10.1111/j.1540-6261.1985.tb02383.x](https://doi.org/10.1111/j.1540-6261.1985.tb02383.x).
 - **Задача и метод:** дискретная репликация европейского опциона с пропорциональными
   транзакционными издержками через поправку волатильности, зависящую от комиссии и шага
   пересмотра `dt`.
@@ -203,7 +219,7 @@
 - **Библиография:** Sture Holm (1979).
   *A Simple Sequentially Rejective Multiple Test Procedure*.
   Scandinavian Journal of Statistics, 6(2), 65–70.
-  [DOI:10.2307/4615733](https://www.jstor.org/stable/4615733)
+  [JSTOR 4615733](https://www.jstor.org/stable/4615733)
   ([полный скан](https://www.ime.usp.br/~abe/lista/pdf4R8xPVzCnX.pdf)).
 - **Задача и метод:** пошаговая процедура корректировки p-values, контролирующая
   familywise error rate (FWER) без предположения независимости тестовых статистик.
@@ -230,26 +246,113 @@
 - **Проверка и ограничения:** проверены arXiv metadata и abstract; журнальный год (2010)
   отличается от даты размещения препринта (2012).
 
+### [B15] Cao, Chen, Hull, Poulos (2021) — Deep Hedging of Derivatives Using Reinforcement Learning (вклад Тима, PR #44)
+- **Библиография:** Jay Cao, Jacky Chen, John Hull, Zissis Poulos (2021).
+  *Deep Hedging of Derivatives Using Reinforcement Learning*.
+  Journal of Financial Data Science, 3(1), 10–27.
+  [DOI:10.3905/jfds.2020.1.052](https://doi.org/10.3905/jfds.2020.1.052),
+  [arXiv:2103.16409v1](https://arxiv.org/abs/2103.16409v1)
+  ([полный текст PDF](https://arxiv.org/pdf/2103.16409v1),
+  [Exhibit 3](https://arxiv.org/pdf/2103.16409v1#page=15),
+  [схема решения](https://arxiv.org/pdf/2103.16409v1#page=16)).
+- **Задача и метод:** хеджирование короткого европейского call с пропорциональной
+  комиссией. Действие задаёт непрерывную целевую позицию, состояние включает предыдущую
+  позицию в акции; deep deterministic policy gradient использует две Q-функции для
+  первого и второго моментов суммарных издержек хеджирования, а критерий объединяет
+  среднее и стандартное отклонение этих издержек (§§3–4, ф-ла (5)).
+- **Результат:** при дневной ребалансировке месячного ATM call в модели GBM с
+  комиссией 1% RL улучшил критерий «среднее + 1,5 × стандартное отклонение» на 16,6%
+  против delta hedge: средние издержки снизились со 108% до 74% цены опциона, при этом
+  стандартное отклонение выросло с 38% до 42% цены опциона; целевая позиция могла
+  оставаться ближе к текущей позиции, чем предписывает delta hedge (§4, Exhibits 3 и 5).
+- **Применение в проекте:** независимая проверка знаков денежных потоков покупки,
+  продажи, комиссии и выплаты short call (§3.2) для replay (#9); контроль того, что
+  изменение фактической позиции при тех же рыночных признаках меняет объём сделки и
+  комиссию, включая частичное исполнение (#12); раздельное отслеживание издержек и
+  риска хеджа при validation (#16), так как они могут двигаться в разные стороны.
+- **Проверка и ограничения:** проверено Тимом (`PR #44`, §§3–4, Exhibits 3 и 5 полного
+  текста), перекрёстно проверено Федей и Даней на `311e6af`. Ценовая траектория
+  экзогенна, общего аукциона нет; результат мотивирует проверку механизма `H2`, но не
+  доказывает эффекты для `H1` и не позволяет оценить наклон `H3` (в Exhibit 3 один
+  уровень комиссии).
+
+### [B16] Horvath, Teichmann, Žurič (2021) — Deep Hedging under Rough Volatility (вклад Тима, PR #44)
+- **Библиография:** Blanka Horvath, Josef Teichmann, Žan Žurič (2021).
+  *Deep Hedging under Rough Volatility*.
+  Risks, 9(7), 138.
+  [DOI:10.3390/risks9070138](https://doi.org/10.3390/risks9070138),
+  [arXiv:2102.01962](https://arxiv.org/abs/2102.01962).
+- **Задача и метод:** проверка того, помогает ли скрытое рекуррентное состояние
+  учитывать историю при хеджировании ATM call в модели rough Bergomi из акции и
+  инструмента на форвардную дисперсию при квадратичной функции потерь (§§3.2–3.5,
+  рис. 3).
+- **Результат:** при параметре Хёрста `H = 0,10` после 75 эпох квадратичная ошибка
+  составила `1,16` у исходной полурекуррентной архитектуры и `0,83` у полностью
+  рекуррентной (§4.1, табл. 3).
+- **Применение в проекте:** расчёт оценки волатильности в replay (#9) только по
+  доступной на момент заявки истории; фиксация набора входов и правила расчёта
+  волатильности в конфигурации MLP (#12), где состояние хеджа описано фактической
+  позицией, а история цены — согласованными признаками; диагностика хвостовых потерь и
+  разрыва replay vs интерактивный рынок (#16) на сценариях с кластеризацией
+  волатильности.
+- **Проверка и ограничения:** проверено Тимом (`PR #44`, §§3.2–3.5 и §4.1, табл. 3
+  полного текста), перекрёстно проверено Федей и Даней на `311e6af`. В сравнении
+  авторов иной набор инструментов, другая функция потерь и заданная модель цены;
+  результат ограничивает интерпретацию `H1`–`H3` обученной и замороженной политикой с
+  фиксированной архитектурой и набором признаков.
+
+### [B17] Budish, Cramton, Shim (2015) — Frequent Batch Auctions
+
+*The High-Frequency Trading Arms Race: Frequent Batch Auctions as a Market Design Response*. [DOI 10.1093/qje/qjv027](https://doi.org/10.1093/qje/qjv027).
+The authors compare continuous trading with frequent uniform-price auctions. Orders in the same batch compete on price, reducing the advantage of reacting first.
+The simulator uses a common clearing price. Its daily interval and expiry of unfilled orders differ from the paper's design.
+[Source card with paper sections and clearing rules](market-design/batch-auctions.md)
+
+### [B18] Chiarella, Iori, Perelló (2009) — Heterogeneous Trading Rules
+
+*The impact of heterogeneous trading rules on the limit order book and order flows*. [DOI 10.1016/j.jedc.2008.08.001](https://doi.org/10.1016/j.jedc.2008.08.001).
+With the fundamental component fixed, stronger trend signals produced heavier return tails in the authors' simulated market.
+Their results motivate checking volatility clustering from background traders. The simulator assigns separate cohorts to signals that the paper combines within each trader.
+[Source card with equations, figures and cohort rules](market-design/background-traders.md)
+
 ## 3. Учёт внешнего и AI-assisted кода и материалов
 
 Согласно требованиям задания и `CONTRIBUTING.md`, все заимствованные алгоритмы и
 AI-assisted фрагменты отмечаются непосредственно в месте использования (в заголовках
-модулей и концевых заметках документов) с указанием источника и выполненных проверок:
-- Каркас репозитория, `pyproject.toml`, `src/finmath/__init__.py`: отмечено использование
-  ChatGPT с ручной проверкой сборки и CI.
-- Финансовый эталон (#5), классические стратегии (#10), протокол (#1), данные/калибровка
-  (#4, #35), runner (#15): отмечены AI-ассистенты и конкретные аналитические/численные
-  проверки.
-- Численные алгоритмы в `src/finmath/statistics/distributions.py` (#13): цепная дробь
-  для регуляризованной неполной бета-функции указана с первоисточником DLMF 8.17.22 /
-  Press et al. (*Numerical Recipes*, §6.4) и сверена с замкнутыми формулами `df = 1, 2`
-  и табличными квантилями.
+модулей, комментариях к функциям и концевых заметках документов) с указанием
+первоисточника и выполненных проверок.
+- **Каркас репозитория:** `pyproject.toml`, `src/finmath/__init__.py` — отмечено
+  использование ChatGPT с ручной проверкой сборки и CI.
+- **Python-модули (`src/finmath/`):**
+  - `data/sp500.py`, `calibration/objective.py`, `experiments/registry.py`,
+    `experiments/market_fixture.py`, `kaggle_package.py`, `training_input.py`,
+    `validation_selection.py`, `hedge_diagnostics.py` — содержат явные заголовки об
+    использовании AI-ассистентов со ссылкой на источники данных и контракты (`FRED SP500`,
+    Ding–Granger–Engle DOI, протокол #1, `#29`, `docs/data-and-kaggle.md`, §7.2) и
+    вехами проверки.
+  - `statistics/distributions.py` (#13) — цепная дробь для регуляризованной неполной
+    бета-функции указана с первоисточником DLMF 8.17.22 / Press et al.
+    (*Numerical Recipes*, §6.4, modified Lentz's method) и сверена с замкнутыми
+    формулами `df = 1, 2` и табличными квантилями.
+- **Rust-модули (`crates/market-sim/`):**
+  - `src/domain/market.rs`, `src/domain/market/auction.rs`,
+    `src/domain/accounting/ledger/issued_ids.rs`, `src/infrastructure/neural_policy.rs`,
+    `benches/market_steps.rs` — AI-assisted фрагменты отмечены на уровне модулей и
+    функций с привязкой к соответствующим unit/permutation/regression-тестам и сверке
+    балансов и исполнений.
+- **Документация и черновики отчёта:**
+  - `docs/protocol.md`, `docs/research/dl-literature.md`, `docs/report/*`
+    (`models-and-statistics.md`, `deep-hedging.md`) — содержат явное раскрытие
+    использования AI-ассистентов и перечень ручных сверок формул, единиц и ссылок.
+  - Daniil used OpenAI Codex to draft both market-design cards. Each card records the paper sections and simulator rules checked during preparation.
+    [Batch auctions](market-design/batch-auctions.md) · [Background traders](market-design/background-traders.md)
 
 ## 4. Чеклист перекрёстной проверки до закрытия #3
 
-- [x] Собрано >= 8 источников (14 шт.), из них >= 5 с DOI или arXiv (13 шт.).
+- [x] The bibliography meets the source minimum. It contains 18 works and 17 cards with DOI or arXiv links, including 16 for the cited edition.
 - [x] По каждому источнику записаны задача, метод, результат, применение и границы переноса.
 - [x] Направления `H1/H2/H3` опираются на ссылки до начала исследовательских запусков.
-- [ ] Перекрёстная проверка источников Тим (`@incRED1bl`) ↔ Федя (`@Perf0rator4`).
-- [ ] Перекрёстная проверка источников Даня (`@bani2016up`) ↔ Лев (`@Levonidor`).
-- [ ] Проверка цитирования в итоговом тексте отчёта (#20).
+- [x] Перекрёстная проверка источников Тим (`@incRED1bl`) ↔ Федя (`@Perf0rator4`): PR #42 одобрен `@incRED1bl` (`443b7a7`), PR #44 одобрен `@Perf0rator4` и `@bani2016up` (`311e6af`).
+- [x] Проверка источников Льва (`@Levonidor`, `[B11]`, `[B12]`) Даней (`@bani2016up`): PR #35 одобрен `@bani2016up` (`46a960e`).
+- [ ] Lev (`@Levonidor`) to review Daniil's [B17] and [B18]. His independent review is pending on [PR #66](https://github.com/incRED1bl/Deep-Hedging/pull/66).
+- [ ] Verify inline citations for all 18 sources in the assembled report. Add [B15]–[B18] and check that [B1]–[B14] carry over from the drafts. [Issue #20](https://github.com/incRED1bl/Deep-Hedging/issues/20)
