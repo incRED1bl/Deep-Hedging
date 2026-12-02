@@ -84,3 +84,8 @@ actual fills before it produces the record.
 
 These behavioral coefficients are initial scenario assumptions for integration.
 Issue #11 owns calibration of the research configuration.
+
+Chiarella, Iori and Perelló found that strengthening the trend component in
+their order-driven model produced heavier return tails. This helps explain why
+background trading rules matter when interpreting returns across hedge policies.
+[Market-design source and comparison](../research/market-design/background-traders.md)

@@ -1,5 +1,11 @@
 # Единый список литературы и матрица источников (issue #3)
 
+Daniil Parfenov contributed two additional peer-reviewed articles with DOIs.
+The totals below cover the numbered entries only. Budish, Cramton and Shim explain
+the [uniform-price batch auction](market-design/batch-auctions.md). Chiarella,
+Iori and Perelló examine how [heterogeneous forecasts shape market returns](market-design/background-traders.md).
+Lev's independent review of these two sources is pending.
+
 Сборка общего списка: Федя (`@Perf0rator4`).
 Вклады команды: протокол и гипотезы #1 (`PR #32`), классические стратегии #10 (`PR #40`),
 эмпирические и ABM-источники калибровки от Льва (`PR #35`).

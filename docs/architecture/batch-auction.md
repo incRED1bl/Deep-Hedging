@@ -27,6 +27,11 @@ Allocation takes the smaller of the remaining executable volume and the
 quantities of the next buy and sell orders. Each fill carries the same
 positive quantity for both counterparties and uses the selected price.
 
+Budish, Cramton and Shim describe why a batch auction can execute competing
+orders at one price. Their design carries unfilled orders across batches.
+Here, unfilled quantities expire at the end of the day.
+[Market-design source and comparison](../research/market-design/batch-auctions.md)
+
 For example, a previous close of 100 and a buy for three lots up to 102
 cross a sell for one lot at 99. Every tick from 99 through 102 has the same
 volume and imbalance. The auction selects 100 and fills one lot. The buy's
