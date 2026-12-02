@@ -187,7 +187,28 @@ fn all_four_policies_share_opening_state_and_shocks_and_replay_actual_holdings()
         );
         assert_eq!(audit.observations.borrow().len(), 25);
         let mut postings = Vec::new();
-        for (day, observations) in journal.0.iter().zip(audit.observations.into_inner()) {
+        for (t, (day, observations)) in journal
+            .0
+            .iter()
+            .zip(audit.observations.into_inner())
+            .enumerate()
+        {
+            let expected_sigma = if t < 20 {
+                scenario.initial_volatility.get()
+            } else {
+                let returns: Vec<_> = journal.0[t - 20..=t]
+                    .windows(2)
+                    .map(|pair| {
+                        let previous = pair[0].market.state.close.get() as f64;
+                        let current = pair[1].market.state.close.get() as f64;
+                        (current / previous).ln()
+                    })
+                    .collect();
+                let mean = returns.iter().sum::<f64>() / 20.0;
+                let sum_of_squares: f64 = returns.iter().map(|r| (r - mean).powi(2)).sum();
+                (252.0 * sum_of_squares / 19.0).sqrt()
+            };
+            assert!((day.market.state.annualized_volatility.get() - expected_sigma).abs() < 1e-12);
             postings.extend(&day.postings);
             let ledger = Ledger::replay(
                 scenario.instrument,
