@@ -388,14 +388,16 @@ fn inconsistent_inputs_leave_the_committed_day_available() {
             actual: 0
         })
     );
-    let mut invalid = valid;
-    invalid[0] = NetLots::new(21);
-    assert_eq!(
-        market.prepare(&shocks, &invalid, &[target(0.0)]),
-        Err(MarketDayError::Domain(DomainError::InvalidValue(
-            "opening position"
-        )))
-    );
+    for agent in [0, 3] {
+        let mut invalid = valid;
+        invalid[agent] = NetLots::new(21);
+        assert_eq!(
+            market.prepare(&shocks, &invalid, &[target(0.0)]),
+            Err(MarketDayError::Domain(DomainError::InvalidValue(
+                "opening position"
+            )))
+        );
+    }
     let valid_day = market.prepare(&shocks, &valid, &[target(0.0)]).unwrap();
     assert_eq!(
         valid_day.finish(&[]),

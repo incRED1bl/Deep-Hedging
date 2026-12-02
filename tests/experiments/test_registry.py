@@ -139,7 +139,10 @@ def test_market_cli_executes_the_hashed_copy_after_source_replacement(
     replacement.write_bytes(b"rebuilt executable")
     executions = []
 
-    def run_copy(executable: Path, model: bytes, config: dict, run: Run) -> tuple[dict, list[dict]]:
+    def run_copy(
+        executable: Path, model: bytes, config: dict, run: Run, *, hedge_orders: bool
+    ) -> tuple[dict, list[dict]]:
+        assert not hedge_orders
         assert executable != source
         assert executable.read_bytes() == b"first executable"
         executions.append(executable)
@@ -194,6 +197,8 @@ def test_legacy_market_database_is_preserved_and_requires_new_metrics_database(
         simulator={"commit": "d" * 40, "executable_sha256": "e" * 64},
     )
     initialize(db, **options)
+    with pytest.raises(ValueError, match="provenance differs"):
+        initialize(db, **options, hedge_orders=True)
     run_pending(db, success, limit=1)
     with closing(sqlite3.connect(db)) as connection, connection:
         manifest = json.loads(

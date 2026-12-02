@@ -56,6 +56,7 @@ class DailyMarketRecord:
     hedger_commission_paid: float = 0.0
     hedger_total_equity: float = 0.0
     hedger_min_equity: float | None = None
+    # Requested shares here are submitted to the auction after risk limits.
     hedger_requested_shares: float = 0.0
     hedger_unfilled_shares: float = 0.0
     limit_hits: int = 0

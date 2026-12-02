@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::application::market_day::PositionAggregate;
+use crate::application::market_day::{HedgeOrderRecord, PositionAggregate};
 use crate::application::simulation::{DayRecord, JournalSink, RunMetadata};
 use crate::domain::accounting::ledger::{Posting, PostingKind};
 use crate::domain::accounting::{OptionContract, PremiumPerShare};
@@ -16,24 +16,40 @@ use crate::domain::units::{AgentId, ContractId, Money};
 /// Publish each completed day with an atomic hard link in a fresh directory.
 pub struct JsonDirectoryJournal {
     directory: PathBuf,
+    record_hedge_orders: bool,
 }
 
 impl JsonDirectoryJournal {
     pub fn new(directory: impl AsRef<Path>) -> io::Result<Self> {
         let directory = directory.as_ref().to_path_buf();
         fs::create_dir(&directory)?;
-        Ok(Self { directory })
+        Ok(Self {
+            directory,
+            record_hedge_orders: false,
+        })
+    }
+
+    /// Include each hedger's requested, submitted and filled lots on trading days.
+    pub fn with_hedge_orders(mut self) -> Self {
+        self.record_hedge_orders = true;
+        self
     }
 
     fn write_record(
         &self,
         day: &DayRecord,
         policy: Option<PolicyProvenance<'_>>,
+        hedge_orders: Option<&[HedgeOrderRecord]>,
     ) -> io::Result<()> {
         let committed = self
             .directory
             .join(format!("{:010}.json", day.market.state.step.get()));
-        let mut bytes = serde_json::to_vec(&day_json(day, policy)).map_err(io::Error::other)?;
+        let mut record = day_json(day, policy);
+        if let Some(hedge_orders) = hedge_orders {
+            record["hedge_orders"] =
+                Value::Array(hedge_orders.iter().map(hedge_order_json).collect());
+        }
+        let mut bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
         bytes.push(b'\n');
         let staged = committed.with_extension("staged");
         let mut file = File::create_new(&staged)?;
@@ -47,12 +63,38 @@ impl JsonDirectoryJournal {
 
 impl JournalSink for JsonDirectoryJournal {
     fn publish_opening(&mut self, day: &DayRecord, policy: PolicyProvenance<'_>) -> io::Result<()> {
-        self.write_record(day, Some(policy))
+        self.write_record(day, Some(policy), None)
     }
 
     fn publish(&mut self, day: &DayRecord) -> io::Result<()> {
-        self.write_record(day, None)
+        self.write_record(day, None, None)
     }
+
+    fn records_hedge_orders(&self) -> bool {
+        self.record_hedge_orders
+    }
+
+    fn publish_with_hedge_orders(
+        &mut self,
+        day: &DayRecord,
+        hedge_orders: &[HedgeOrderRecord],
+    ) -> io::Result<()> {
+        self.write_record(day, None, self.record_hedge_orders.then_some(hedge_orders))
+    }
+}
+
+fn hedge_order_json(order: &HedgeOrderRecord) -> Value {
+    let opening = order.opening_lots.get();
+    let closing = order.closing_lots.get();
+    json!({
+        "agent": order.agent.get(),
+        "opening_lots": opening,
+        "closing_lots": closing,
+        "requested_lots": order.requested_lots.to_string(),
+        "submitted_lots": order.submitted_lots.to_string(),
+        "filled_lots": (i128::from(closing) - i128::from(opening)).to_string(),
+        "limit_hit": order.requested_lots != order.submitted_lots,
+    })
 }
 
 fn day_json(day: &DayRecord, policy: Option<PolicyProvenance<'_>>) -> Value {
