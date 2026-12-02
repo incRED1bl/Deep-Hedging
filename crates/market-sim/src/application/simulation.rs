@@ -392,16 +392,19 @@ fn value_hedgers(
     baseline: &[Money],
 ) -> Result<TerminalValuation, SimulationError> {
     let mut live_call_marks = BTreeMap::new();
-    for contract in ledger.active_calls() {
-        let remaining = TradingDays::new(contract.expires_at().get() - state.step.get());
-        let mark = quote_call(scenario, state, contract.strike(), remaining)?;
-        live_call_marks.insert(contract.id(), mark);
-    }
-    let mut lifetime_hedger_pnl = Vec::with_capacity(hedgers.len());
+    let lifetime_hedger_pnl = ledger.cohort_pnl(
+        hedgers,
+        scenario.initial_close,
+        state.close,
+        |contract| -> Result<_, SimulationError> {
+            let remaining = TradingDays::new(contract.expires_at().get() - state.step.get());
+            let mark = quote_call(scenario, state, contract.strike(), remaining)?;
+            live_call_marks.insert(contract.id(), mark);
+            Ok(mark)
+        },
+    )?;
     let mut observed_hedger_pnl = Vec::with_capacity(hedgers.len());
-    for (&agent, &cutoff) in hedgers.iter().zip(baseline) {
-        let pnl = ledger.pnl(agent, scenario.initial_close, state.close, &live_call_marks)?;
-        lifetime_hedger_pnl.push((agent, pnl));
+    for (&(agent, pnl), &cutoff) in lifetime_hedger_pnl.iter().zip(baseline) {
         observed_hedger_pnl.push((agent, pnl.checked_sub(cutoff)?));
     }
     Ok(TerminalValuation {
@@ -419,6 +422,61 @@ mod tests {
     use crate::domain::units::{AnnualizedVolatility, FundingRate, Shares};
     use crate::infrastructure::config::parse_scenario;
     use crate::infrastructure::shocks::SeededShocks;
+
+    #[test]
+    fn cohort_valuation_visits_the_live_book_once_and_matches_individual_pnl() {
+        let mut scenario =
+            parse_scenario(include_str!("../../tests/fixtures/simulation-config.json")).unwrap();
+        scenario.call.maturity = TradingDays::new(2);
+        let policy = ClassicalPolicy::new(
+            ClassicalMethod::BlackScholes,
+            scenario.funding_rate,
+            scenario.trading_days_per_year,
+        )
+        .unwrap();
+        let mut journal = DiscardJournal;
+        let simulation = Simulation::new(scenario, &policy, &SeededShocks, &mut journal).unwrap();
+        let ledger = simulation.ledger();
+        let state = MarketState {
+            close: PriceTicks::new(scenario.initial_close.get() + 200).unwrap(),
+            ..simulation.state()
+        };
+        let hedgers = &simulation.hedgers;
+        let currency = scenario.instrument.tick_value_per_share.get().currency();
+        let baselines: Vec<_> = hedgers
+            .iter()
+            .map(|agent| Money::new(currency, CashUnits::new(i64::from(agent.get()))))
+            .collect();
+
+        let previous_scans = ledger.active_call_scans.get();
+        let valuation = value_hedgers(scenario, state, ledger, hedgers, &baselines).unwrap();
+        assert_eq!(ledger.active_call_scans.get() - previous_scans, 1);
+        assert_eq!(valuation.live_call_marks.len(), hedgers.len() / 2);
+        for (i, &agent) in hedgers.iter().enumerate() {
+            let lifetime = ledger
+                .pnl(
+                    agent,
+                    scenario.initial_close,
+                    state.close,
+                    &valuation.live_call_marks,
+                )
+                .unwrap();
+            assert_eq!(valuation.lifetime_hedger_pnl[i], (agent, lifetime));
+            assert_eq!(
+                valuation.observed_hedger_pnl[i],
+                (agent, lifetime.checked_sub(baselines[i]).unwrap())
+            );
+        }
+
+        let unquotable = MarketState {
+            close: PriceTicks::new(u64::MAX).unwrap(),
+            ..state
+        };
+        assert!(matches!(
+            value_hedgers(scenario, unquotable, ledger, hedgers, &baselines),
+            Err(SimulationError::Domain(DomainError::Overflow))
+        ));
+    }
 
     struct DiscardJournal;
 
