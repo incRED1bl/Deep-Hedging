@@ -82,7 +82,7 @@ The simulator expects a fresh journal directory for each run.
 | `neural` | Uses a neural network to map option terms, volatility, holdings and commission to a target. The runner takes a JSON checkpoint as its last argument. |
 
 All four policies use the same auction and accounting rules. The example uses prototype neural weights to demonstrate inference. The checkpoint sets target positions for all 40 hedgers.
-[Policy definitions and journal format](docs/architecture/strategy-integration.md)
+[Policy definitions and journal format](docs/architecture/strategy-integration.md) · [Financial reference: Black–Scholes, Greeks and P&L](docs/finance-reference.md)
 
 ## Research design
 
@@ -92,7 +92,7 @@ The study also examines executed shares per day and how the volatility differenc
 [Research protocol](docs/protocol.md) · [Machine-readable study design](research/protocol-v1.json) · [Research literature](docs/research/literature.md)
 
 Historical S&P 500 closes provide a reference for calibration. The Python pipeline splits the FRED series into a calibration period (2017–2022) and a holdout period (2023–2025).
-[S&P 500 data preparation](docs/sp500-calibration-data.md) · [Kaggle data and model artifacts](docs/data-and-kaggle.md)
+[S&P 500 data preparation](docs/sp500-calibration-data.md) · [Kaggle data and model artifacts](docs/data-and-kaggle.md) · [Prepare and submit a private GPU training job](docs/kaggle-training-workflow.md)
 
 ## Development
 

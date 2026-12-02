@@ -1,0 +1,963 @@
+{
+  "reference": {
+    "implementation": "mpmath 1.3.0, independent vega-integral oracle",
+    "inputs": "Exact binary64 rational inputs, never short decimal strings.",
+    "price": "C(v) = intrinsic + integral from 0 to v of S*phi(log(S/K)/u + r*T/u + u/2) du.",
+    "verification": "Each stored metric rounds identically at 80 and 130 decimal digits.",
+    "dependencies": "Precomputed fixture; mpmath is not a project or test dependency."
+  },
+  "cases": [
+    {
+      "name": "exp_underflow",
+      "group": "discount_products",
+      "args": [
+        1e-48,
+        1e+300,
+        1.0,
+        1.0,
+        800.0
+      ],
+      "expected": {
+        "price": 8.006751607214055e-50,
+        "delta": 0.21196771146940097,
+        "gamma": 2.8978138130078607e+47,
+        "vega": 2.8978138130078605e-49
+      }
+    },
+    {
+      "name": "exp_subnormal",
+      "group": "discount_products",
+      "args": [
+        1e-22,
+        1e+300,
+        1.0,
+        1.0,
+        740.0
+      ],
+      "expected": {
+        "price": 6.3913738256264314e-24,
+        "delta": 0.17556493684221416,
+        "gamma": 2.5830263927456845e+21,
+        "vega": 2.583026392745685e-23
+      }
+    },
+    {
+      "name": "discount_final_subnormal",
+      "group": "discount_products",
+      "args": [
+        1e-308,
+        1e+300,
+        1.0,
+        1.0,
+        1400.0
+      ],
+      "expected": {
+        "price": 3.916618190261843e-309,
+        "delta": 0.7013417552949862,
+        "gamma": 3.4698640634890867e+307,
+        "vega": 3.469864063489085e-309
+      }
+    },
+    {
+      "name": "exp_overflow_product_finite",
+      "group": "discount_products",
+      "args": [
+        1e+47,
+        1e-300,
+        1.0,
+        1.0,
+        -800.0
+      ],
+      "expected": {
+        "price": 1.2639764034655107e+46,
+        "delta": 0.3074917221581021,
+        "gamma": 3.515408644008853e-48,
+        "vega": 3.515408644008853e+46
+      }
+    },
+    {
+      "name": "discount_product_overflow",
+      "group": "discount_products",
+      "args": [
+        1e+308,
+        1e+308,
+        1.0,
+        40.0,
+        -700.0
+      ],
+      "expected": {
+        "price": 9.93323245009655e+307,
+        "delta": 0.9937903346742238,
+        "gamma": 4.38207512339e-312,
+        "vega": 1.7528300493568538e+306
+      }
+    },
+    {
+      "name": "small_spot_discount_overflow",
+      "group": "discount_products",
+      "args": [
+        1.0,
+        1.0,
+        1.0,
+        40.0,
+        -800.0
+      ],
+      "expected": {
+        "price": 0.4900326648116987,
+        "delta": 0.5,
+        "gamma": 0.009973557010035817,
+        "vega": 0.3989422804014327
+      }
+    },
+    {
+      "name": "near_atm_1.0_below_1e-15",
+      "group": "low_volatility",
+      "args": [
+        1.0,
+        0.9999999999999999,
+        1.0,
+        1e-15,
+        0.0
+      ],
+      "expected": {
+        "price": 4.569095809150021e-16,
+        "delta": 0.544200669373995,
+        "gamma": 396491169599458.94,
+        "vega": 0.39649116959945896
+      }
+    },
+    {
+      "name": "near_atm_1.0_below_1e-16",
+      "group": "low_volatility",
+      "args": [
+        1.0,
+        0.9999999999999999,
+        1.0,
+        1e-16,
+        0.0
+      ],
+      "expected": {
+        "price": 1.1774669583750278e-16,
+        "delta": 0.8665485332852396,
+        "gamma": 2154048247665959.2,
+        "vega": 0.21540482476659592
+      }
+    },
+    {
+      "name": "near_atm_1.0_above_1e-15",
+      "group": "low_volatility",
+      "args": [
+        1.0,
+        1.0000000000000002,
+        1.0,
+        1e-15,
+        0.0
+      ],
+      "expected": {
+        "price": 2.9771445551246184e-16,
+        "delta": 0.41213958010171986,
+        "gamma": 389227825750116.44,
+        "vega": 0.38922782575011644
+      }
+    },
+    {
+      "name": "near_atm_1.0_above_1e-16",
+      "group": "low_volatility",
+      "args": [
+        1.0,
+        1.0000000000000002,
+        1.0,
+        1e-16,
+        0.0
+      ],
+      "expected": {
+        "price": 4.610042469907665e-19,
+        "delta": 0.01319425204897753,
+        "gamma": 339071673048726.7,
+        "vega": 0.033907167304872664
+      }
+    },
+    {
+      "name": "near_atm_100.0_below_1e-15",
+      "group": "low_volatility",
+      "args": [
+        100.0,
+        99.99999999999999,
+        1.0,
+        1e-15,
+        0.0
+      ],
+      "expected": {
+        "price": 4.740180760211122e-14,
+        "delta": 0.5565028664767366,
+        "gamma": 3949342621801.685,
+        "vega": 39.49342621801685
+      }
+    },
+    {
+      "name": "near_atm_100.0_below_1e-16",
+      "group": "low_volatility",
+      "args": [
+        100.0,
+        99.99999999999999,
+        1.0,
+        1e-16,
+        0.0
+      ],
+      "expected": {
+        "price": 1.4560837798680997e-14,
+        "delta": 0.9223540434499193,
+        "gamma": 14533984912350.785,
+        "vega": 14.533984912350785
+      }
+    },
+    {
+      "name": "near_atm_100.0_above_1e-15",
+      "group": "low_volatility",
+      "args": [
+        100.0,
+        100.00000000000001,
+        1.0,
+        1e-15,
+        0.0
+      ],
+      "expected": {
+        "price": 3.3190952886909217e-14,
+        "delta": 0.4434971335232638,
+        "gamma": 3949342621801.6855,
+        "vega": 39.49342621801686
+      }
+    },
+    {
+      "name": "near_atm_100.0_above_1e-16",
+      "group": "low_volatility",
+      "args": [
+        100.0,
+        100.00000000000001,
+        1.0,
+        1e-16,
+        0.0
+      ],
+      "expected": {
+        "price": 3.499830834789947e-16,
+        "delta": 0.07764595655008072,
+        "gamma": 14533984912350.791,
+        "vega": 14.53398491235079
+      }
+    },
+    {
+      "name": "near_atm_1e+150_below_1e-15",
+      "group": "low_volatility",
+      "args": [
+        1e+150,
+        9.999999999999998e+149,
+        1.0,
+        1e-15,
+        0.0
+      ],
+      "expected": {
+        "price": 4.963652779224634e+134,
+        "delta": 0.5720947159686414,
+        "gamma": 3.9241012953973716e-136,
+        "vega": 3.9241012953973716e+149
+      }
+    },
+    {
+      "name": "near_atm_1e+150_below_1e-16",
+      "group": "low_volatility",
+      "args": [
+        1e+150,
+        9.999999999999998e+149,
+        1.0,
+        1e-16,
+        0.0
+      ],
+      "expected": {
+        "price": 1.8307695216387845e+134,
+        "delta": 0.9653988544869113,
+        "gamma": 7.654634205951735e-136,
+        "vega": 7.654634205951735e+148
+      }
+    },
+    {
+      "name": "near_atm_1e+150_above_1e-15",
+      "group": "low_volatility",
+      "args": [
+        1e+150,
+        1.0000000000000002e+150,
+        1.0,
+        1e-15,
+        0.0
+      ],
+      "expected": {
+        "price": 3.146555968485617e+134,
+        "delta": 0.4279052840313591,
+        "gamma": 3.924101295397372e-136,
+        "vega": 3.9241012953973725e+149
+      }
+    },
+    {
+      "name": "near_atm_1e+150_above_1e-16",
+      "group": "low_volatility",
+      "args": [
+        1e+150,
+        1.0000000000000002e+150,
+        1.0,
+        1e-16,
+        0.0
+      ],
+      "expected": {
+        "price": 1.36727108997672e+132,
+        "delta": 0.034601145513088745,
+        "gamma": 7.654634205951741e-136,
+        "vega": 7.65463420595174e+148
+      }
+    },
+    {
+      "name": "near_atm_1e-150_below_1e-15",
+      "group": "low_volatility",
+      "args": [
+        1e-150,
+        9.999999999999999e-151,
+        1.0,
+        1e-15,
+        0.0
+      ],
+      "expected": {
+        "price": 4.704412155511694e-166,
+        "delta": 0.553957505402684,
+        "gamma": 3.952877797615732e+164,
+        "vega": 3.952877797615733e-151
+      }
+    },
+    {
+      "name": "near_atm_1e-150_below_1e-16",
+      "group": "low_volatility",
+      "args": [
+        1e-150,
+        9.999999999999999e-151,
+        1.0,
+        1e-16,
+        0.0
+      ],
+      "expected": {
+        "price": 1.3969755238921595e-166,
+        "delta": 0.9125560457699776,
+        "gamma": 1.5894333692272446e+165,
+        "vega": 1.5894333692272445e-151
+      }
+    },
+    {
+      "name": "near_atm_1e-150_above_1e-15",
+      "group": "low_volatility",
+      "args": [
+        1e-150,
+        1.0000000000000001e-150,
+        1.0,
+        1e-15,
+        0.0
+      ],
+      "expected": {
+        "price": 3.3477478797029314e-166,
+        "delta": 0.44604249459731643,
+        "gamma": 3.9528777976157327e+164,
+        "vega": 3.952877797615733e-151
+      }
+    },
+    {
+      "name": "near_atm_1e-150_above_1e-16",
+      "group": "low_volatility",
+      "args": [
+        1e-150,
+        1.0000000000000001e-150,
+        1.0,
+        1e-16,
+        0.0
+      ],
+      "expected": {
+        "price": 4.031124808339654e-168,
+        "delta": 0.08744395423002241,
+        "gamma": 1.5894333692272452e+165,
+        "vega": 1.589433369227245e-151
+      }
+    },
+    {
+      "name": "exact_atm_100.0_1e-20",
+      "group": "low_volatility",
+      "args": [
+        100.0,
+        100.0,
+        1.0,
+        1e-20,
+        0.0
+      ],
+      "expected": {
+        "price": 3.9894228040143263e-19,
+        "delta": 0.5,
+        "gamma": 3.989422804014327e+17,
+        "vega": 39.89422804014327
+      }
+    },
+    {
+      "name": "exact_atm_1e+300_1e-300",
+      "group": "low_volatility",
+      "args": [
+        1e+300,
+        1e+300,
+        1.0,
+        1e-300,
+        0.0
+      ],
+      "expected": {
+        "price": 0.3989422804014327,
+        "delta": 0.5,
+        "gamma": 0.39894228040143265,
+        "vega": 3.989422804014327e+299
+      }
+    },
+    {
+      "name": "exact_atm_1e+300_1e-320",
+      "group": "low_volatility",
+      "args": [
+        1e+300,
+        1e+300,
+        1.0,
+        1e-320,
+        0.0
+      ],
+      "expected": {
+        "price": 3.9893783904990495e-21,
+        "delta": 0.5,
+        "gamma": 3.989467218024057e+19,
+        "vega": 3.989422804014327e+299
+      }
+    },
+    {
+      "name": "exact_atm_1e+308_5e-324",
+      "group": "low_volatility",
+      "args": [
+        1e+308,
+        1e+308,
+        1.0,
+        5e-324,
+        0.0
+      ],
+      "expected": {
+        "price": 1.971036754199135e-16,
+        "delta": 0.5,
+        "gamma": 807468164928069.1,
+        "vega": 3.989422804014327e+307
+      }
+    },
+    {
+      "name": "equal_spot_tiny_rate_1e-17",
+      "group": "low_volatility",
+      "args": [
+        100.0,
+        100.0,
+        1.0,
+        1e-20,
+        1e-17
+      ],
+      "expected": {
+        "price": 1e-15,
+        "delta": 1.0,
+        "gamma": 0.0,
+        "vega": 0.0
+      }
+    },
+    {
+      "name": "equal_spot_tiny_rate_-1e-17",
+      "group": "low_volatility",
+      "args": [
+        100.0,
+        100.0,
+        1.0,
+        1e-20,
+        -1e-17
+      ],
+      "expected": {
+        "price": 0.0,
+        "delta": 0.0,
+        "gamma": 0.0,
+        "vega": 0.0
+      }
+    },
+    {
+      "name": "equal_spot_tiny_rate_1e-20",
+      "group": "low_volatility",
+      "args": [
+        100.0,
+        100.0,
+        1.0,
+        1e-20,
+        1e-20
+      ],
+      "expected": {
+        "price": 1.0833154705876863e-18,
+        "delta": 0.8413447460685429,
+        "gamma": 2.4197072451914336e+17,
+        "vega": 24.197072451914334
+      }
+    },
+    {
+      "name": "equal_spot_tiny_rate_-1e-20",
+      "group": "low_volatility",
+      "args": [
+        100.0,
+        100.0,
+        1.0,
+        1e-20,
+        -1e-20
+      ],
+      "expected": {
+        "price": 8.33154705876863e-20,
+        "delta": 0.15865525393145705,
+        "gamma": 2.4197072451914336e+17,
+        "vega": 24.197072451914334
+      }
+    },
+    {
+      "name": "gamma_intermediate_overflow",
+      "group": "greek_intermediates",
+      "args": [
+        1e-309,
+        1e-309,
+        1.0,
+        10.0,
+        -50.0
+      ],
+      "expected": {
+        "price": 4.60493305898613e-310,
+        "delta": 0.5,
+        "gamma": 3.9894228040143193e+307,
+        "vega": 3.98942280401433e-310
+      }
+    },
+    {
+      "name": "gamma_intermediate_underflow_itm",
+      "group": "greek_intermediates",
+      "args": [
+        1e+300,
+        1e+300,
+        1.0,
+        1e-300,
+        2e-299
+      ],
+      "expected": {
+        "price": 20.0,
+        "delta": 1.0,
+        "gamma": 5.520948362159836e-88,
+        "vega": 5.5209483621598366e+212
+      }
+    },
+    {
+      "name": "gamma_intermediate_underflow_otm",
+      "group": "greek_intermediates",
+      "args": [
+        1e+300,
+        1e+300,
+        1.0,
+        1e-300,
+        -2e-299
+      ],
+      "expected": {
+        "price": 1.3700124947295984e-90,
+        "delta": 2.7536241186062704e-89,
+        "gamma": 5.520948362159836e-88,
+        "vega": 5.5209483621598366e+212
+      }
+    },
+    {
+      "name": "vega_intermediate_underflow",
+      "group": "greek_intermediates",
+      "args": [
+        1e-300,
+        1e-300,
+        1e+300,
+        1e-150,
+        1.95e-299
+      ],
+      "expected": {
+        "price": 9.999999966017322e-301,
+        "delta": 1.0,
+        "gamma": 5.5209483621598014e+212,
+        "vega": 5.520948362159802e-238
+      }
+    },
+    {
+      "name": "zero_sigma_smallest_time",
+      "group": "greek_intermediates",
+      "args": [
+        1e+308,
+        1e+308,
+        5e-324,
+        0.0,
+        0.0
+      ],
+      "expected": {
+        "price": 0.0,
+        "delta": 0.5,
+        "gamma": null,
+        "vega": 8.867524443018136e+145
+      }
+    },
+    {
+      "name": "scaled_tail_1e-300_37.0",
+      "group": "scaled_gaussian_tails",
+      "args": [
+        1e-300,
+        1e-300,
+        1.0,
+        1.0,
+        -37.5
+      ],
+      "expected": {
+        "price": 0.0,
+        "delta": 5.725571222524577e-300,
+        "gamma": 212.00065515246055,
+        "vega": 0.0
+      }
+    },
+    {
+      "name": "scaled_tail_1e-300_38.0",
+      "group": "scaled_gaussian_tails",
+      "args": [
+        1e-300,
+        1e-300,
+        1.0,
+        1.0,
+        -38.5
+      ],
+      "expected": {
+        "price": 0.0,
+        "delta": 2.88542835e-316,
+        "gamma": 1.0972210520075929e-14,
+        "vega": 0.0
+      }
+    },
+    {
+      "name": "scaled_tail_1e-300_39.0",
+      "group": "scaled_gaussian_tails",
+      "args": [
+        1e-300,
+        1e-300,
+        1.0,
+        1.0,
+        -39.5
+      ],
+      "expected": {
+        "price": 0.0,
+        "delta": 0.0,
+        "gamma": 2.089087249429276e-31,
+        "vega": 0.0
+      }
+    },
+    {
+      "name": "scaled_tail_1e-300_40.0",
+      "group": "scaled_gaussian_tails",
+      "args": [
+        1e-300,
+        1e-300,
+        1.0,
+        1.0,
+        -40.5
+      ],
+      "expected": {
+        "price": 0.0,
+        "delta": 0.0,
+        "gamma": 1.463270250838303e-48,
+        "vega": 0.0
+      }
+    },
+    {
+      "name": "scaled_tail_1.0_37.0",
+      "group": "scaled_gaussian_tails",
+      "args": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        -37.5
+      ],
+      "expected": {
+        "price": 1.504621630436529e-301,
+        "delta": 5.725571222524577e-300,
+        "gamma": 2.1200065515246056e-298,
+        "vega": 2.1200065515246056e-298
+      }
+    },
+    {
+      "name": "scaled_tail_1.0_38.0",
+      "group": "scaled_gaussian_tails",
+      "args": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        -38.5
+      ],
+      "expected": {
+        "price": 7.38871e-318,
+        "delta": 2.88542835e-316,
+        "gamma": 1.097221052e-314,
+        "vega": 1.097221052e-314
+      }
+    },
+    {
+      "name": "scaled_tail_1.0_39.0",
+      "group": "scaled_gaussian_tails",
+      "args": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        -39.5
+      ],
+      "expected": {
+        "price": 0.0,
+        "delta": 0.0,
+        "gamma": 0.0,
+        "vega": 0.0
+      }
+    },
+    {
+      "name": "scaled_tail_1.0_40.0",
+      "group": "scaled_gaussian_tails",
+      "args": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        -40.5
+      ],
+      "expected": {
+        "price": 0.0,
+        "delta": 0.0,
+        "gamma": 0.0,
+        "vega": 0.0
+      }
+    },
+    {
+      "name": "scaled_tail_1e+100_37.0",
+      "group": "scaled_gaussian_tails",
+      "args": [
+        1e+100,
+        1e+100,
+        1.0,
+        1.0,
+        -37.5
+      ],
+      "expected": {
+        "price": 1.504621630436529e-201,
+        "delta": 5.725571222524577e-300,
+        "gamma": 0.0,
+        "vega": 2.1200065515246056e-198
+      }
+    },
+    {
+      "name": "scaled_tail_1e+100_38.0",
+      "group": "scaled_gaussian_tails",
+      "args": [
+        1e+100,
+        1e+100,
+        1.0,
+        1.0,
+        -38.5
+      ],
+      "expected": {
+        "price": 7.388710665257294e-218,
+        "delta": 2.88542835e-316,
+        "gamma": 0.0,
+        "vega": 1.097221052007593e-214
+      }
+    },
+    {
+      "name": "scaled_tail_1e+100_39.0",
+      "group": "scaled_gaussian_tails",
+      "args": [
+        1e+100,
+        1e+100,
+        1.0,
+        1.0,
+        -39.5
+      ],
+      "expected": {
+        "price": 1.3365908607514287e-234,
+        "delta": 0.0,
+        "gamma": 0.0,
+        "vega": 2.089087249429276e-231
+      }
+    },
+    {
+      "name": "scaled_tail_1e+100_40.0",
+      "group": "scaled_gaussian_tails",
+      "args": [
+        1e+100,
+        1e+100,
+        1.0,
+        1.0,
+        -40.5
+      ],
+      "expected": {
+        "price": 8.906104414161136e-252,
+        "delta": 0.0,
+        "gamma": 0.0,
+        "vega": 1.4632702508383032e-248
+      }
+    },
+    {
+      "name": "scaled_tail_1e+300_37.0",
+      "group": "scaled_gaussian_tails",
+      "args": [
+        1e+300,
+        1e+300,
+        1.0,
+        1.0,
+        -37.5
+      ],
+      "expected": {
+        "price": 0.1504621630436529,
+        "delta": 5.725571222524577e-300,
+        "gamma": 0.0,
+        "vega": 212.00065515246058
+      }
+    },
+    {
+      "name": "scaled_tail_1e+300_38.0",
+      "group": "scaled_gaussian_tails",
+      "args": [
+        1e+300,
+        1e+300,
+        1.0,
+        1.0,
+        -38.5
+      ],
+      "expected": {
+        "price": 7.388710665257294e-18,
+        "delta": 2.88542835e-316,
+        "gamma": 0.0,
+        "vega": 1.097221052007593e-14
+      }
+    },
+    {
+      "name": "scaled_tail_1e+300_39.0",
+      "group": "scaled_gaussian_tails",
+      "args": [
+        1e+300,
+        1e+300,
+        1.0,
+        1.0,
+        -39.5
+      ],
+      "expected": {
+        "price": 1.3365908607514286e-34,
+        "delta": 0.0,
+        "gamma": 0.0,
+        "vega": 2.089087249429276e-31
+      }
+    },
+    {
+      "name": "scaled_tail_1e+300_40.0",
+      "group": "scaled_gaussian_tails",
+      "args": [
+        1e+300,
+        1e+300,
+        1.0,
+        1.0,
+        -40.5
+      ],
+      "expected": {
+        "price": 8.906104414161136e-52,
+        "delta": 0.0,
+        "gamma": 0.0,
+        "vega": 1.4632702508383034e-48
+      }
+    },
+    {
+      "name": "positive_total_vol_underflow_1e-200_1e-250",
+      "group": "total_vol_underflow",
+      "args": [
+        1e+308,
+        1e+308,
+        1e-200,
+        1e-250,
+        0.0
+      ],
+      "expected": {
+        "price": 3.989422804014327e-43,
+        "delta": 0.5,
+        "gamma": 3.9894228040143265e+41,
+        "vega": 3.989422804014327e+207
+      }
+    },
+    {
+      "name": "positive_total_vol_underflow_1e-308_1e-200",
+      "group": "total_vol_underflow",
+      "args": [
+        1e+308,
+        1e+308,
+        1e-308,
+        1e-200,
+        0.0
+      ],
+      "expected": {
+        "price": 3.9894228040143267e-47,
+        "delta": 0.5,
+        "gamma": 3.989422804014327e+45,
+        "vega": 3.9894228040143266e+153
+      }
+    },
+    {
+      "name": "positive_total_vol_underflow_5e-324_5e-324",
+      "group": "total_vol_underflow",
+      "args": [
+        1e+308,
+        1e+308,
+        5e-324,
+        5e-324,
+        0.0
+      ],
+      "expected": {
+        "price": 4.3811391909527956e-178,
+        "delta": 0.5,
+        "gamma": 3.632729665849371e+176,
+        "vega": 8.867524443018136e+145
+      }
+    },
+    {
+      "name": "underflow_off_atm_1e+307",
+      "group": "total_vol_underflow",
+      "args": [
+        1e+307,
+        5e+307,
+        1e-200,
+        1e-250,
+        0.0
+      ],
+      "expected": {
+        "price": 0.0,
+        "delta": 0.0,
+        "gamma": 0.0,
+        "vega": 0.0
+      }
+    },
+    {
+      "name": "underflow_off_atm_1e+308",
+      "group": "total_vol_underflow",
+      "args": [
+        1e+308,
+        5e+307,
+        1e-200,
+        1e-250,
+        0.0
+      ],
+      "expected": {
+        "price": 5e+307,
+        "delta": 1.0,
+        "gamma": 0.0,
+        "vega": 0.0
+      }
+    }
+  ]
+}

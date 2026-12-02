@@ -51,11 +51,13 @@ cargo run --release -p market-sim --example run_scenario -- \
   "$fixture_dir/prototype-model.json"
 ```
 
-The journal path must be a new directory. Use `leland` or `band` as alternatives to `bs`. The full fixture has 200 agents, 500 burn-in days, 2,000 observed days, a 20-day call tenor, and one-hundredth-share lots.
+The journal path must be a new directory. Use `leland` as an alternative to `bs`. For `band`, append `--band-width HALF_WIDTH` after the journal path. For a selected v2 export, pass `--checkpoint CHECKPOINT.json` after the neural journal path. The full fixture has 200 agents, 500 burn-in days, 2,000 observed days, a 20-day call tenor, and one-hundredth-share lots.
 
 The integrated USD fixture stores cash in units of $0.00000001. A $0.01 price tick is 1,000,000 cash units per share. At $100.23, a one-lot fill has a $1.0023 notional and costs each side $0.00100230 at 10 basis points. This scale represents every fee exactly on the fixture's price and lot grid at 0, 5, 10, 20 and 40 basis points.
 
 Each committed step produces a versioned JSON file, starting at `0000000000.json`. The opening record identifies the instrument, accounting units, effective scenario settings, reserve accounts, and starting postings. For built-in policies, `metadata.policy` records the method and its own trading-day count. Classical runs include the policy's funding rate. Band runs also include the half-width. Neural runs include the original checkpoint text in `checkpoint_json`. Other policies default to `custom`. Later files contain prices, returns, volatility, lots per cohort, and all fill and cash postings. Cohort lot totals are decimal strings to preserve integer precision.
+
+Append `--hedge-orders` after the last argument to include one `hedge_orders` entry per hedger on every trading day, including burn-in and zero orders. In the file for step `t+1`, each entry identifies the `agent` and records the `opening_lots` at close `t`, the lot-rounded `requested_lots` before risk limits, the `submitted_lots` after limits, the `filled_lots` at the auction, and the `closing_lots`. Changes are signed decimal strings. Positive changes represent purchases. The boolean `limit_hit` marks a difference between the requested and submitted lots. The unfilled submitted volume is the difference of the absolute submitted and filled quantities.
 
 Use the burn-in cutoff file for its live call marks. When burn-in is zero, the call issue prices are also the opening marks. The final file includes terminal marks plus lifetime and observed hedger P&L. The journal links each complete file into place before committing that day. On a failed publication, the prior completed market state and ledger remain available for retry.
 

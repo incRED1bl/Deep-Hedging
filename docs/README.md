@@ -10,7 +10,7 @@ To run the first comparison, start with the [repository quickstart](../README.md
 | Interpret volatility, executed shares, P&L and paired tests | [Metrics and statistics (RU/EN)](metrics-and-statistics.md) |
 | Inspect an individual hedger's executed trades | [Reproducible fixture figures (EN)](research/hedge-diagnostics.md) |
 | Prepare calibration data and select a reference market | [S&P 500 data (RU)](sp500-calibration-data.md) · [Calibration objective (RU)](calibration-objective.md) |
-| Prepare model artifacts and choose a checkpoint | [Data and Kaggle (RU)](data-and-kaggle.md) · [Validation selection (RU)](validation-selection.md) |
+| Prepare model artifacts and choose a checkpoint | [Data and Kaggle (RU)](data-and-kaggle.md) · [Training job (RU)](kaggle-training-workflow.md) · [Selection criteria (RU)](validation-selection.md) · [Four jobs to market handoff (RU)](validation-workflow.md) |
 | Check what a research release contains and reproduce its verification | [Research releases (EN)](research-release.md) |
 
 ## Inside the simulator

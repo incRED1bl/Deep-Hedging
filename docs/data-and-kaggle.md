@@ -122,6 +122,28 @@ Git, metadata, notebook или логи. В обычном CI Kaggle auth и upl
 
 ### Лев: создать private training dataset
 
+Для `exogenous_pretrain` собрать исходный payload из принятой конфигурации
+опорного рынка #11, её `calibration.json`, data card и двух списков seeds.
+Для основного обучения используются все 10 000 train seeds 20000–29999
+и 50 validation seeds 30000–30049. Списки сохраняются в заданном порядке.
+
+```bash
+cargo build --release --locked -p market-sim --example export_replay_paths
+uv run --locked --group release python -m finmath.market_replay_payload \
+  "$FINMATH_SYNTHETIC_PAYLOAD" \
+  --executable target/release/examples/export_replay_paths \
+  --config "$FINMATH_MARKET_CONFIG" --calibration "$FINMATH_CALIBRATION" \
+  --data-card "$FINMATH_DATA_CARD" \
+  --train-seeds "$FINMATH_TRAIN_SEEDS" --validation-seeds "$FINMATH_VALIDATION_SEEDS"
+```
+
+Для каждого seed запускается независимый рынок с BS-хеджерами. В NPZ идут
+close после burn-in и следующие `call.maturity_days` close, вместе с
+наблюдаемой sigma движка в эти моменты. Страйк равен цене на первом close.
+Хеджер в replay принимает этот путь цен как заданный. Data card сохраняет
+SHA256 экспортёра. Для подготовки проверочного пакета допустимы технический
+конфиг и меньшие списки seeds. Помечайте такой пакет как fixture.
+
 Упаковщик собирает точный набор payload-файлов, проверяет принадлежность seed
 к train/validation по протоколу и записывает размеры и SHA256 в manifest.
 На вход подаётся отдельная папка с синтетическими payload-файлами. В режиме
@@ -211,28 +233,7 @@ pin, точного состава каталога, размеров, хеше�
 
 ## Тим: private training kernel
 
-`kaggle/templates/kernel-metadata.json.example` задаёт private Python script
-с GPU, без доступа в интернет и только с training dataset. Тим копирует его
-как `kaggle/local-kernel/kernel-metadata.json`: в `id` указывает **свой**
-username, в `dataset_sources` — **username Льва** и release slug. Также нужен
-реальный `train.py`; обучающий код в этот foundation не входит.
-
-Kaggle позволяет подключать в notebook datasets, к которым пользователь имеет
-доступ: [Adding Data Sources](https://www.kaggle.com/docs/notebooks).
-CLI передаёт их через `dataset_sources`; доступ для конкретной пары аккаунтов
-проверяется при передаче, а не считается уже настроенным. Если CLI не
-подключает доступный dataset, Тим проверяет его через **Input → Add Input**
-по ссылке. Только если private collaboration недоступна, резервный путь —
-Лев передаёт готовый пакет, Тим загружает копию в свой аккаунт и обновляет
-dataset owner/version в pin, сохраняя прежние hashes payload. Credentials
-при этом тоже не передаются.
-
-Официальная схема `dataset_sources` документирует `owner/slug`, без фиксации
-версии в этом поле. Поэтому template не обещает автоматический version pin:
-используем отдельный замороженный release slug, а в `train.py` фиксируем
-ожидаемый SHA256 manifest из внешнего `artifact-pin.json` и проверяем его
-**до первого шага оптимизатора**. Иной подключённый release должен привести
-к ошибке. [Схема kernel metadata](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels_metadata.md).
+Для #12 Тим заполняет один job-конфиг. Скрипт собирает private GPU kernel из указанного Git-коммита, добавляет единственный train/validation источник и записывает параметры запуска в stage. Перед отправкой проверяются локальный release и опубликованный manifest. Входной pin также проверяется внутри kernel. [Конфигурация, команды отправки и скачивание конкретной версии](kaggle-training-workflow.md)
 
 ### Проверка входов обучения
 
@@ -261,7 +262,7 @@ payload-файлов, размеры, разбиение и порядок seeds
 проверенного `release` преобразуется так.
 
 ```python
-from finmath.finance.black_scholes import european_call, funding_to_continuous_rate
+from finmath.finance import funded_european_call
 from finmath.training.replay import ReplayConfig, ReplayEpisode
 
 terms = ReplayConfig(**release.replay_config)
@@ -271,8 +272,14 @@ seed = int(split.episode_seed[index])
 spot = tuple(map(float, split.spot[index]))
 sigma = tuple(map(float, split.vol_observed[index]))
 strike = float(split.strike[index])
-rate = funding_to_continuous_rate(terms.annual_funding_rate, terms.days_per_year)
-premium = european_call(spot[0], strike, split.horizon / terms.days_per_year, sigma[0], rate).price
+premium = funded_european_call(
+    spot[0],
+    strike,
+    split.horizon,
+    sigma[0],
+    terms.annual_funding_rate,
+    terms.days_per_year,
+).price
 episode = ReplayEpisode(spot, sigma, strike, premium)
 ```
 
@@ -282,32 +289,6 @@ episode = ReplayEpisode(spot, sigma, strike, premium)
 проверяется у генератора. Нормализация подбирается при обучении только по train.
 Локальный smoke с синтетическим пакетом проверяет загрузку и параметры
 replay. Доступ к private dataset и точную версию проверяем после публикации.
-
-### Публикация кода kernel
-
-Подготовленный код можно сохранить на Kaggle без выполнения:
-
-```bash
-uv run --group kaggle kaggle kernels push -p kaggle/local-kernel --no-run
-```
-
-`kernels push` **без** `--no-run` запускает kernel. На этапе настройки
-репозитория этого не делаем. После отдельно выбранного запуска сохраняем
-реальный номер версии kernel, и результаты получаем именно из него:
-
-```bash
-FINMATH_KERNEL="REPLACE_WITH_TIM_KAGGLE_USERNAME/REPLACE_WITH_KERNEL_SLUG"
-FINMATH_KERNEL_VERSION="REPLACE_WITH_ACTUAL_KERNEL_VERSION"
-uv run --group kaggle kaggle kernels status "$FINMATH_KERNEL/$FINMATH_KERNEL_VERSION"
-uv run --group kaggle kaggle kernels output "$FINMATH_KERNEL/$FINMATH_KERNEL_VERSION" -p artifacts/kaggle-output
-```
-
-[Официальные команды kernels](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels.md).
-Локальный `uv.lock` не фиксирует предустановленный образ Kaggle. Перед
-обучением Тим проверяет совместимость и сохраняет фактические версии
-Python, PyTorch, CUDA и зависимостей. При `enable_internet=false` нужный код
-и отсутствующие зависимости должны быть заранее подготовлены для offline
-установки; сам metadata template этого не делает.
 
 ### Что должно выйти из обучения
 

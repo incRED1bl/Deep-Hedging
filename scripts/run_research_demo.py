@@ -95,6 +95,7 @@ def run_demo(output: Path) -> None:
             executable,
             "--simulator-commit",
             commit,
+            "--hedge-orders",
             "--limit",
             str(len(DEMO_SEEDS) * len(registry.POLICIES) * len(registry.COST_BPS)),
         ]
@@ -106,6 +107,8 @@ def run_demo(output: Path) -> None:
                 "SELECT metrics_json FROM runs WHERE status='done' ORDER BY ordinal"
             )
         ]
+    if any(row["limit_hit_count"] is None for row in rows):
+        raise ValueError("fixture rows are missing hedge order diagnostics")
     analysis = analyze_protocol_matrix(
         rows, mode="fixture", expected_seeds=DEMO_SEEDS, bootstrap_resamples=200
     )
