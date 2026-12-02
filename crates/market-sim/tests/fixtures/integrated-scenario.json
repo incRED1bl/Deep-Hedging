@@ -8,6 +8,7 @@
     "lot_size_micros": 10000,
     "initial_close_ticks": 10000
   },
+  "observed_volatility_model": "rolling_sample_sd_log_returns_20_v1",
   "initial_annualized_volatility": 0.20,
   "population": {
     "fundamentalists": 60,
