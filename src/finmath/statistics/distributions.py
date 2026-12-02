@@ -6,7 +6,8 @@ Regularized incomplete beta uses the continued fraction DLMF 8.17.22
 
 from __future__ import annotations
 
-from math import exp, isfinite, lgamma, log
+from math import exp, inf, isfinite, lgamma, log, log1p, sqrt
+from sys import float_info
 
 _FPMIN = 1e-300
 _EPS = 1e-15
@@ -52,6 +53,18 @@ def _betacf(a: float, b: float, x: float) -> float:
     raise RuntimeError("incomplete beta continued fraction failed to converge")
 
 
+def _log_regularized_beta(x: float, log_x: float, a: float, b: float) -> float:
+    """Evaluate log(I_x(a,b)), retaining log_x when the ratio x underflows."""
+    if x == 1.0:
+        return 0.0
+    log_beta = lgamma(a) + lgamma(b) - lgamma(a + b)
+    log_front = a * log_x + b * log1p(-x) - log_beta
+    if x < (a + 1.0) / (a + b + 2.0):
+        return min(0.0, log_front + log(_betacf(a, b, x)) - log(a))
+    complement = exp(log_front) * _betacf(b, a, 1.0 - x) / b
+    return log1p(-complement) if complement < 1.0 else -inf
+
+
 def regularized_incomplete_beta(x: float, a: float, b: float) -> float:
     """Evaluate the regularized incomplete beta function I_x(a, b)."""
     if not (isfinite(x) and 0.0 <= x <= 1.0):
@@ -60,13 +73,19 @@ def regularized_incomplete_beta(x: float, a: float, b: float) -> float:
         raise ValueError("a and b must be strictly positive finite numbers")
     if x == 0.0:
         return 0.0
-    if x == 1.0:
-        return 1.0
-    ln_beta = lgamma(a) + lgamma(b) - lgamma(a + b)
-    front = exp(a * log(x) + b * log(1.0 - x) - ln_beta)
-    if x < (a + 1.0) / (a + b + 2.0):
-        return min(1.0, max(0.0, front * _betacf(a, b, x) / a))
-    return min(1.0, max(0.0, 1.0 - front * _betacf(b, a, 1.0 - x) / b))
+    return exp(_log_regularized_beta(x, log(x), a, b))
+
+
+def _student_t_log_tail(magnitude: float, df: float) -> float:
+    """Log probability above a nonnegative t, including subnormal tails."""
+    scaled_t = magnitude / sqrt(df)
+    ratio = 1.0 / (1.0 + scaled_t * scaled_t)
+    # For subnormal ratios, 1 + t²/df equals t²/df to floating-point precision.
+    if ratio < float_info.min:
+        log_ratio = log(df) - 2.0 * log(magnitude)
+    else:
+        log_ratio = log(ratio)
+    return _log_regularized_beta(ratio, log_ratio, 0.5 * df, 0.5) - log(2.0)
 
 
 def student_t_cdf(t_value: float, df: float) -> float:
@@ -81,9 +100,7 @@ def student_t_cdf(t_value: float, df: float) -> float:
         raise ValueError("t_value must not be NaN")
     if t_value == 0.0:
         return 0.5
-    # Avoid overflow in t_value**2 for extreme |t|
-    ratio = df / (df + t_value * t_value) if abs(t_value) < 1e150 else 0.0
-    tail = 0.5 * regularized_incomplete_beta(ratio, 0.5 * df, 0.5)
+    tail = exp(_student_t_log_tail(abs(t_value), df))
     return tail if t_value < 0.0 else 1.0 - tail
 
 
@@ -95,25 +112,26 @@ def student_t_ppf(probability: float, df: float) -> float:
         raise ValueError("probability must be strictly between 0 and 1")
     if probability == 0.5:
         return 0.0
-    if probability < 0.5:
-        return -student_t_ppf(1.0 - probability, df)
 
+    lower_half = probability < 0.5
+    log_target = log(probability if lower_half else 1.0 - probability)
     lo = 0.0
     hi = 1.0
-    while student_t_cdf(hi, df) < probability:
-        hi *= 2.0
-        if not isfinite(hi):
+    while _student_t_log_tail(hi, df) > log_target:
+        if hi == float_info.max:
             raise OverflowError("student_t_ppf overflowed bracket search")
+        lo, hi = hi, min(2.0 * hi, float_info.max)
 
     for _ in range(100):
-        mid = 0.5 * (lo + hi)
+        mid = lo + 0.5 * (hi - lo)
         if mid == lo or mid == hi:
             break
-        if student_t_cdf(mid, df) < probability:
+        if _student_t_log_tail(mid, df) > log_target:
             lo = mid
         else:
             hi = mid
-    return 0.5 * (lo + hi)
+    magnitude = lo + 0.5 * (hi - lo)
+    return -magnitude if lower_half else magnitude
 
 
 __all__ = ["regularized_incomplete_beta", "student_t_cdf", "student_t_ppf"]

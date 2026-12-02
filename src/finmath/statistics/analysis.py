@@ -73,7 +73,7 @@ def _one_sample_p_value(statistic: float, df: int, alternative: str) -> float:
     if alternative == "less":
         return student_t_cdf(statistic, df)
     if alternative == "greater":
-        return 1.0 - student_t_cdf(statistic, df)
+        return student_t_cdf(-statistic, df)
     return min(1.0, 2.0 * student_t_cdf(-abs(statistic), df))
 
 

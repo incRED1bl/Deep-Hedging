@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from math import atan, pi, sqrt, tan
+from math import atan, nextafter, pi, sqrt, tan
 
 import pytest
 
@@ -48,6 +48,26 @@ def test_student_t_ppf_matches_reference_critical_values(
 def test_student_t_cdf_and_ppf_are_inverses(df: int, p: float) -> None:
     q = student_t_ppf(p, df)
     assert student_t_cdf(q, df) == pytest.approx(p, abs=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("p", "expected"), [(1e-20, -15.413503869915562), (5e-324, -26166597.803489797)]
+)
+def test_student_t_ppf_preserves_small_lower_tail(p: float, expected: float) -> None:
+    # Invert I_x(49/2, 1/2) / 2 at 70 decimal places with mpmath.
+    q = student_t_ppf(p, 49)
+    assert q == pytest.approx(expected, rel=1e-13)
+    assert student_t_cdf(q, 49) == pytest.approx(p, rel=1e-12, abs=0)
+
+
+@pytest.mark.parametrize("p", [1e-200, 2e-309, nextafter(1.0, 0.0)])
+def test_student_t_ppf_preserves_cauchy_tail(p: float) -> None:
+    # The Cauchy quantile is +/-cot(pi * tail probability).
+    if p < 0.5:
+        expected = -1.0 / tan(pi * p)
+    else:
+        expected = 1.0 / tan(pi * (1.0 - p))
+    assert student_t_ppf(p, 1) == pytest.approx(expected, rel=1e-12)
 
 
 def test_boundary_and_invalid_distribution_inputs() -> None:
