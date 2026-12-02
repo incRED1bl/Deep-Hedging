@@ -282,7 +282,7 @@ def test_missing_replay_is_unreported_and_failure_keeps_episode_evidence(
         )
 
 
-def _synthetic_release(tmp_path, write_synthetic_calibration, *, terms=TERMS):
+def _synthetic_release(tmp_path, write_synthetic_calibration, *, terms=TERMS, fixture=False):
     np = pytest.importorskip("numpy")
     source = tmp_path / "release-inputs"
     source.mkdir()
@@ -295,7 +295,12 @@ def _synthetic_release(tmp_path, write_synthetic_calibration, *, terms=TERMS):
     config["limits"] = {"max_order_lots": 3, "max_abs_position_lots": 5}
     scenario = source / "simulation-config.json"
     scenario.write_text(json.dumps(config), encoding="utf-8")
-    write_synthetic_calibration(scenario)
+    if fixture:
+        (source / "calibration.json").write_text(
+            '{"status":"uncalibrated_fixture"}', encoding="utf-8"
+        )
+    else:
+        write_synthetic_calibration(scenario)
     for name, seeds in (("train", TRAIN_SEEDS), ("validation", VALIDATION_SEEDS)):
         ordered = tuple(sorted(seeds, reverse=name == "validation"))
         (source / f"{name}-seeds.json").write_text(json.dumps(list(map(str, ordered))))
@@ -313,6 +318,7 @@ def _synthetic_release(tmp_path, write_synthetic_calibration, *, terms=TERMS):
         dataset="example-owner/example-release",
         title="Synthetic fixture",
         mode="exogenous_pretrain",
+        fixture=fixture,
         created_at="2026-11-27T21:00:00Z",
         commit="a" * 40,
         lockfile=ROOT / "uv.lock",

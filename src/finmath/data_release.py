@@ -88,8 +88,9 @@ def parse_finite_json(data: str | bytes, *, source: str) -> object:
         raise ValueError(f"{source}: {error}") from error
 
 
-def verify_release(directory: Path, pin_path: Path) -> None:
-    _verify_release(directory, pin_path)
+def verify_release(directory: Path, pin_path: Path, *, allow_fixture: bool = True) -> None:
+    """Verify a pinned release, optionally rejecting explicit fixture provenance."""
+    _verify_release(directory, pin_path, allow_fixture=allow_fixture)
 
 
 def _verify_release(
@@ -118,7 +119,7 @@ def _verify_release(
             raise ValueError(f"{field} differs from the external pin")
 
     if not allow_fixture and manifest.get("fixture_only", False) is not False:
-        raise ValueError("fixture_only release cannot be used for research training")
+        raise ValueError("fixture_only release cannot be used for research")
 
     mode = manifest["generation_mode"]
     if load_replay and mode != "exogenous_pretrain":
@@ -141,8 +142,18 @@ def _verify_release(
     ):
         raise ValueError("manifest references must match the schema v1 file names and splits")
 
-    for name in ("calibration.json", "simulation-config.json"):
-        parse_finite_json(entries[name].read_bytes(), source=name)
+    calibration = parse_finite_json(
+        entries["calibration.json"].read_bytes(), source="calibration.json"
+    )
+    if (
+        not allow_fixture
+        and isinstance(calibration, dict)
+        and calibration.get("status") == "uncalibrated_fixture"
+    ):
+        raise ValueError("uncalibrated_fixture calibration cannot be used for research")
+    parse_finite_json(
+        entries["simulation-config.json"].read_bytes(), source="simulation-config.json"
+    )
 
     seeds = {}
     horizons = set()

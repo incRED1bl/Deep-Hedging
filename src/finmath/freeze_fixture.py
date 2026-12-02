@@ -217,7 +217,7 @@ def _verify_provenance(
         or (run["runtime"]["cuda"] is not None and not isinstance(run["runtime"]["cuda"], str))
     ):
         raise ValueError("Kaggle, source or runtime provenance differs from the training run")
-    verify_release(release, directory / "dataset-pin.json")
+    verify_release(release, directory / "dataset-pin.json", allow_fixture=False)
     release_manifest = json.loads(_read_pinned(release / "manifest.json", pin["manifest_sha256"]))
     if release_manifest["generation_mode"] != "exogenous_pretrain":
         raise ValueError("research freeze requires an exogenous_pretrain release with replay paths")

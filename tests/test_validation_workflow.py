@@ -14,25 +14,44 @@ from test_validation_replay import TERMS, _static_classical_rows, _synthetic_rel
 from finmath import market_handoff, validation_jobs, validation_replay
 from finmath.data_release import sha256_file
 from finmath.experiments.registry import POLICIES
+from finmath.training import preflight
+from finmath.training_input import load_training_release
 from finmath.validation_selection import FEES_BPS
 
 
+@pytest.mark.parametrize("fixture_only", [False, True], ids=["research", "fixture"])
 def test_planned_training_to_market_handoff(
-    tmp_path, monkeypatch, capsys, write_synthetic_calibration
+    tmp_path, monkeypatch, capsys, write_synthetic_calibration, fixture_only
 ):
     terms = replace(TERMS, annual_funding_rate=0)
     release, pin, instrument = _synthetic_release(
-        tmp_path, write_synthetic_calibration, terms=terms
+        tmp_path, write_synthetic_calibration, terms=terms, fixture=fixture_only
     )
     # The producer's artifacts are static. Only the small policy-specific tests calculate paths.
     monkeypatch.setattr(validation_replay, "_classical_rows", _static_classical_rows)
     classical = tmp_path / "classical.json"
-    assert (
-        validation_replay.main(
-            ["classical", "--release", str(release), "--pin", str(pin), "--output", str(classical)]
+    with monkeypatch.context() as producer:
+        if fixture_only:
+            # Reproduce historical evidence produced before the training intake rejected fixtures.
+            producer.setattr(
+                preflight,
+                "load_training_release",
+                lambda release, pin, **_: load_training_release(release, pin),
+            )
+        assert (
+            validation_replay.main(
+                [
+                    "classical",
+                    "--release",
+                    str(release),
+                    "--pin",
+                    str(pin),
+                    "--output",
+                    str(classical),
+                ]
+            )
+            == 0
         )
-        == 0
-    )
     plan = make_planned_bundles(
         tmp_path,
         dataset_pin=json.loads(pin.read_bytes()),
@@ -63,31 +82,38 @@ def test_planned_training_to_market_handoff(
     capsys.readouterr()
     config = release / "simulation-config.json"
     output = tmp_path / "handoff"
-    market_handoff.main(
-        [
-            "prepare",
-            "--classical",
-            str(classical),
-            "--classical-sha256",
-            sha256_file(classical),
-            "--registry",
-            str(registry),
-            "--selection",
-            str(selection),
-            "--selection-sha256",
-            sha256_file(selection),
-            "--release",
-            str(release),
-            "--market-config",
-            str(config),
-            "--market-config-sha256",
-            sha256_file(config),
-            "--market-commit",
-            "c" * 40,
-            "--output",
-            str(output),
-        ]
-    )
+    prepare = [
+        "prepare",
+        "--classical",
+        str(classical),
+        "--classical-sha256",
+        sha256_file(classical),
+        "--registry",
+        str(registry),
+        "--selection",
+        str(selection),
+        "--selection-sha256",
+        sha256_file(selection),
+        "--release",
+        str(release),
+        "--market-config",
+        str(config),
+        "--market-config-sha256",
+        sha256_file(config),
+        "--market-commit",
+        "c" * 40,
+        "--output",
+        str(output),
+    ]
+    if fixture_only:
+        with pytest.raises(SystemExit) as blocked:
+            market_handoff.main(prepare)
+        assert blocked.value.code != 0
+        assert "fixture_only" in capsys.readouterr().err
+        assert not output.exists()
+        return
+
+    market_handoff.main(prepare)
     handoff = json.loads(capsys.readouterr().out)
     assert handoff["handoff_sha256"] == sha256_file(output / "handoff.json")
     market = json.loads((output / "market-plan.json").read_bytes())

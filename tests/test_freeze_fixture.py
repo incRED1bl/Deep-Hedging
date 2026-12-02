@@ -12,6 +12,7 @@ from zipfile import ZipFile
 
 import pytest
 
+from finmath.data_release import verify_release
 from finmath.freeze_fixture import load_fixture, load_frozen
 from finmath.market_handoff import _bytes, _make_plan, _plan_provenance, _verify_run
 from finmath.metrics import DailyMarketRecord, summarize_run
@@ -241,14 +242,18 @@ def _replay_paths(seeds):
 def research_bundle(bundle, tmp_path_factory, request):
     directory, manifest = bundle
     release = tmp_path_factory.mktemp("release")
-    generation_mode = getattr(request, "param", "exogenous_pretrain")
+    options = getattr(request, "param", {})
+    generation_mode = options.get("generation_mode", "exogenous_pretrain")
+    calibration = (
+        b'{"status":"uncalibrated_fixture"}' if options.get("uncalibrated_fixture") else b"{}"
+    )
     validation_seeds = list(reversed(range(30000, 30050)))
     config_fixture = (
         Path(__file__).resolve().parents[1]
         / "crates/market-sim/tests/fixtures/integrated-scenario.json"
     )
     payloads = {
-        "calibration.json": b"{}",
+        "calibration.json": calibration,
         "simulation-config.json": config_fixture.read_bytes(),
         "train-seeds.json": b'["20000","20001"]',
         "validation-seeds.json": json.dumps(list(map(str, validation_seeds))).encode(),
@@ -269,6 +274,7 @@ def research_bundle(bundle, tmp_path_factory, request):
             "release_id": "synthetic-test",
             "generator_commit": "b" * 40,
             "generation_mode": generation_mode,
+            **({"fixture_only": True} if options.get("fixture_only") else {}),
             "calibration_file": "calibration.json",
             "simulation_config_file": "simulation-config.json",
             "splits": {
@@ -661,7 +667,26 @@ def test_loads_research_contract_with_mock_provenance(research_bundle):
     assert 0 < fraction < 1
 
 
-@pytest.mark.parametrize("research_bundle", ["interactive_seeded"], indirect=True)
+@pytest.mark.parametrize(
+    ("research_bundle", "reason"),
+    [
+        ({"fixture_only": True, "uncalibrated_fixture": True}, "fixture_only"),
+        ({"fixture_only": True}, "fixture_only"),
+        ({"uncalibrated_fixture": True}, "uncalibrated_fixture"),
+    ],
+    indirect=["research_bundle"],
+    ids=["both-markers", "manifest-marker", "calibration-marker"],
+)
+def test_research_freeze_rejects_repinned_fixture_release(research_bundle, reason):
+    directory, _, release = research_bundle
+    verify_release(release, directory / "dataset-pin.json")
+    with pytest.raises(ValueError, match=reason):
+        _load_research(research_bundle)
+
+
+@pytest.mark.parametrize(
+    "research_bundle", [{"generation_mode": "interactive_seeded"}], indirect=True
+)
 def test_research_requires_exogenous_replay_paths(research_bundle):
     with pytest.raises(ValueError, match="requires an exogenous_pretrain release"):
         _load_research(research_bundle)
