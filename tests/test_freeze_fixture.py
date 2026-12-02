@@ -1059,6 +1059,43 @@ def test_market_money_uses_exact_ledger_cash_units(booked_market_cell, field, di
             _verify_booked_cell(booked_market_cell)
 
 
+@pytest.mark.parametrize("field", ["net_pnl_observed", "total_commission_paid"])
+def test_load_frozen_rechecks_large_cash_amounts_after_repinning(research_bundle, field):
+    directory, manifest, _ = research_bundle
+    source_path = directory / "market-source.json"
+    report_path = directory / "interactive-validation.json"
+    source = json.loads(source_path.read_bytes())
+    report = json.loads(report_path.read_bytes())
+    run = next(
+        run
+        for run in report["runs"]
+        if run["metrics"]["policy"] == "bs" and run["metrics"]["cost_bps"] == 5
+    )
+    booked = next(row for row in source["runs"] if row["scenario_id"] == run["scenario_id"])
+    totals = booked["ledger_totals"]
+    cash_units = 1_000_000 * 10**8
+    totals["hedger_equity_terminal_cash_units"] = (
+        totals["hedger_equity_burn_in_cash_units"] + cash_units
+    )
+    totals["hedger_commission_cash_units"] = cash_units
+    files = manifest["files"]
+    files[source_path.name] = _write_json(source_path, source)
+    report["source_sha256"] = files[source_path.name]
+    run["source_record_sha256"] = hashlib.sha256(_bytes(booked)).hexdigest()
+    metrics = run["metrics"]
+    metrics.update(
+        net_pnl_observed=1_000_000, net_pnl_per_hedger=25_000, total_commission_paid=1_000_000
+    )
+    files[report_path.name] = _write_json(report_path, report)
+    _load_research(research_bundle)
+
+    metrics[field] = 1_000_000.0005
+    metrics["net_pnl_per_hedger"] = metrics["net_pnl_observed"] / metrics["hedger_count"]
+    files[report_path.name] = _write_json(report_path, report)
+    with pytest.raises(ValueError, match="inconsistent research market metrics"):
+        _load_research(research_bundle)
+
+
 def test_market_money_accepts_the_binary64_representation_of_large_ledger_totals(
     booked_market_cell,
 ):
@@ -1192,5 +1229,32 @@ def test_research_rejects_text_with_a_figure_extension(research_bundle):
     evidence = json.loads(evidence_path.read_bytes())
     evidence["artifact_sha256"][figure.name] = manifest["files"][figure.name]
     manifest["files"][evidence_path.name] = _write_json(evidence_path, evidence)
+    with pytest.raises(ValueError, match="file contents do not match"):
+        _load_research(research_bundle)
+
+
+def test_load_frozen_rejects_a_repinned_png_header(research_bundle):
+    directory, manifest, _ = research_bundle
+    files = manifest["files"]
+    report_path = directory / "interactive-validation.json"
+    report = json.loads(report_path.read_bytes())
+    [original] = report["figures"]
+    png = (directory / original).with_suffix(".png")
+    (directory / original).rename(png)
+    del files[original], report["artifact_sha256"][original]
+    report["figure_windows"][png.name] = report["figure_windows"].pop(original)
+    report["figures"] = [png.name]
+
+    image = (Path(__file__).resolve().parents[1] / "docs/architecture/market-data.png").read_bytes()
+
+    def save_png(contents):
+        png.write_bytes(contents)
+        files[png.name] = hashlib.sha256(contents).hexdigest()
+        report["artifact_sha256"][png.name] = files[png.name]
+        files[report_path.name] = _write_json(report_path, report)
+
+    save_png(image)
+    _load_research(research_bundle)
+    save_png(image[:16])
     with pytest.raises(ValueError, match="file contents do not match"):
         _load_research(research_bundle)
