@@ -11,6 +11,7 @@ from math import exp, fsum, inf, isfinite, log, nextafter
 
 from finmath.finance import Fill, HedgeAccount, Instrument, ShortCall
 from finmath.finance.accounting import RATE_SCALE, SHARE_SCALE, _rate_units
+from finmath.research_protocol import COMMISSION_GRID, RISK_AVERSION
 
 FEATURE_NAMES = (
     "log_moneyness",
@@ -20,8 +21,6 @@ FEATURE_NAMES = (
     "hedge_direction",
     "one_way_commission",
 )
-COMMISSION_GRID = (0.0, 0.0005, 0.001, 0.002, 0.004)
-RISK_AVERSION = 50.0
 
 
 def features(

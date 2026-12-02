@@ -10,9 +10,12 @@ from pathlib import Path
 from typing import TypedDict
 
 from finmath.data_release import ReplayPaths, _verify_release, parse_finite_json
+from finmath.research_protocol import PROTOCOL
 
-# Protocol v1 bounds are trusted here independently of the packager's --protocol.
-REPLAY_SEED_RANGES = {"train": (20_000, 29_999), "validation": (30_000, 30_049)}
+# Research verification always uses the packaged protocol, independently of the packager input.
+REPLAY_SEED_RANGES = {
+    split: tuple(PROTOCOL["seed_ranges_inclusive"][split]) for split in ("train", "validation")
+}
 _RATE_SCALE = 1_000_000_000
 
 

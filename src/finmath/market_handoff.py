@@ -16,7 +16,6 @@ from zipfile import BadZipFile
 
 from finmath.data_release import parse_finite_json, read_seeds, sha256_file, verify_release
 from finmath.experiments.market_fixture import POLICY_ARGUMENTS
-from finmath.experiments.registry import POLICIES
 from finmath.finance import Instrument
 from finmath.finance.accounting import SHARE_SCALE
 from finmath.freeze_fixture import (
@@ -30,17 +29,14 @@ from finmath.freeze_fixture import (
 )
 from finmath.metrics import ContractOutcome, RunMetricsRow, aggregate_contract_errors
 from finmath.png import is_readable_png
+from finmath.research_protocol import DAYS_PER_YEAR, PROTOCOL, REPLAY_HORIZON
 from finmath.training.replay import _directional_target_lots, _shares, features
 from finmath.training_artifacts import prepare_freeze
 
+POLICIES = tuple(PROTOCOL["policies"])
 PLAN_NAME = "market-plan.json"
 CONFIG_NAME = "market-config.json"
-PROTOCOL_POPULATION = {
-    "fundamentalists": 60,
-    "trend_traders": 50,
-    "noise_traders": 50,
-    "hedgers": 40,
-}
+PROTOCOL_POPULATION = PROTOCOL["population"]
 EVIDENCE_NAME = "interactive-validation.json"
 ACTIONS_NAME = "actions.json"
 SOURCE_NAME = "market-source.json"
@@ -92,15 +88,17 @@ def _config(data: bytes) -> dict:
     expected = {
         "schema_version": 1,
         "population": PROTOCOL_POPULATION,
-        "burn_in_days": 500,
-        "observed_days": 2000,
-        "trading_days_per_year": 252,
-        "annual_funding_rate": 0.0,
-        "initial_annualized_volatility": 0.2,
+        "burn_in_days": PROTOCOL["burn_in_days"],
+        "observed_days": PROTOCOL["observed_days"],
+        "trading_days_per_year": DAYS_PER_YEAR,
+        "annual_funding_rate": PROTOCOL["funding_rate"],
+        "initial_annualized_volatility": PROTOCOL["observation_volatility"][
+            "initial_annualized_sigma"
+        ],
     }
     if (
         any(config.get(key) != value for key, value in expected.items())
-        or config["call"]["maturity_days"] != 20
+        or config["call"]["maturity_days"] != REPLAY_HORIZON
     ):
         raise ValueError("market config differs from the baseline validation protocol")
     for value in (

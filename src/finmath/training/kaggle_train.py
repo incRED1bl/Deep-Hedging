@@ -17,16 +17,16 @@ import torch
 
 from finmath.data_release import ReplayPaths, sha256_file
 from finmath.mlp_checkpoint import MlpCheckpoint
+from finmath.research_protocol import FEES_BPS, MAX_EPOCHS
 
-from .mlp_fixture import (
-    FixturePolicy,
+from .core import (
+    HedgePolicy,
     ReplayBatch,
-    _write_json,
     fit_batch,
     mean_commission_risk,
     normalized_pnl,
     risk_by_commission,
-    run_fixture,
+    write_json,
 )
 from .preflight import (
     BATCH_SIZE,
@@ -41,7 +41,6 @@ from .preflight import (
 from .replay import COMMISSION_GRID, RISK_AVERSION, ReplayConfig
 from .tracking import offline_tracking
 
-FEES_BPS = tuple(round(rate * 10_000) for rate in COMMISSION_GRID)
 DEVICES = ("auto", "cpu", "cuda")
 
 
@@ -107,7 +106,7 @@ def _runtime(
 
 @torch.no_grad()
 def _evaluate(
-    model: FixturePolicy, batch: ReplayBatch, terms: ReplayConfig, commissions: torch.Tensor
+    model: HedgePolicy, batch: ReplayBatch, terms: ReplayConfig, commissions: torch.Tensor
 ) -> torch.Tensor:
     indices = torch.arange(len(batch.spot), device=batch.spot.device)
     pnl = torch.cat(
@@ -130,9 +129,9 @@ def run_training(
     source_commit: str,
     kernel: str,
     run_id: str | None = None,
-    width: int = 32,
-    learning_rate: float = 0.001,
-    epochs: int = 100,
+    width: int = WIDTHS[0],
+    learning_rate: float = LEARNING_RATES[-1],
+    epochs: int = MAX_EPOCHS,
     device: str = "auto",
     tracking: bool = False,
     seed: int = SEED,
@@ -183,7 +182,7 @@ def run_training(
     train = _batch(data.train, verified.train_premiums, target_device)
     validation = _batch(data.validation, verified.validation_premiums, target_device)
     commission_tensor = torch.tensor(commissions, dtype=torch.float64, device=target_device)
-    model = FixturePolicy(train, terms, commission_tensor, width=width).to(target_device)
+    model = HedgePolicy(train, terms, commission_tensor, width=width).to(target_device)
     optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate)
 
     metadata = {
@@ -276,10 +275,10 @@ def run_training(
                 directory = output / f"epoch-{epoch:03d}"
                 directory.mkdir()
                 checkpoint_path = directory / "checkpoint.json"
-                _write_json(checkpoint_path, model.checkpoint())
+                write_json(checkpoint_path, model.checkpoint())
                 MlpCheckpoint.load(checkpoint_path)
                 checkpoint_sha256 = sha256_file(checkpoint_path)
-                _write_json(
+                write_json(
                     directory / "run.json",
                     metadata
                     | {
@@ -288,7 +287,7 @@ def run_training(
                         "metrics": metrics,
                     },
                 )
-                _write_json(
+                write_json(
                     directory / "validation-pnl.json",
                     {
                         "schema_version": 1,
@@ -314,7 +313,7 @@ def run_training(
                     {"epoch": epoch, "path": directory.name, "sha256": checkpoint_sha256}
                 )
                 tracker.log_checkpoint(sha256=checkpoint_sha256, epoch=epoch)
-    _write_json(
+    write_json(
         output / "training-summary.json",
         metadata
         | {
@@ -359,6 +358,8 @@ def main() -> None:
             if name not in ("fixture", "output", "wandb_offline")
         ):
             parser.error("--fixture accepts only --output")
+        from .mlp_fixture import run_fixture
+
         run_fixture(args.output)
         return
     if not all((args.release, args.pin, args.source_commit, args.kernel)):
@@ -370,9 +371,9 @@ def main() -> None:
         source_commit=args.source_commit,
         kernel=args.kernel,
         run_id=args.run_id,
-        width=args.width or 32,
-        learning_rate=args.learning_rate or 0.001,
-        epochs=args.epochs or 100,
+        width=args.width or WIDTHS[0],
+        learning_rate=args.learning_rate or LEARNING_RATES[-1],
+        epochs=args.epochs or MAX_EPOCHS,
         device=args.device or "auto",
         tracking=args.wandb_offline,
         seed=SEED if args.seed is None else args.seed,

@@ -74,7 +74,10 @@ def committed_sources(tmp_path, monkeypatch):
     for name in (*k.COMMON, *k.RELEASE):
         destination = repository / "src/finmath" / name
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source / name, destination)
+        if (source / name).is_symlink():
+            destination.symlink_to((source / name).readlink())
+        else:
+            shutil.copyfile(source / name, destination)
     (repository / "private-input.json").write_text("outside the allowlist")
     (repository / "uv.lock").write_text("version = 1\n")
     protocol = repository / "research/protocol-v1.json"
@@ -95,6 +98,59 @@ def committed_sources(tmp_path, monkeypatch):
         "fixture",
     )
     return repository, git("rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "changed"),
+    [
+        (None, "schema_version", 2),
+        (None, "protocol_version", "2.0"),
+        (None, "funding_rate", 0.02),
+        ("dl_selection", "batch_episodes_per_cost", 128),
+        ("seed_ranges_inclusive", "validation", [30_001, 30_050]),
+    ],
+)
+def test_stage_rejects_protocol_drift(committed_sources, tmp_path, section, key, changed):
+    repository, _ = committed_sources
+    protocol = repository / "research/protocol-v1.json"
+    rules = json.loads(protocol.read_bytes())
+    (rules if section is None else rules[section])[key] = changed
+    protocol.write_text(json.dumps(rules))
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-qam",
+            "change the pinned research protocol",
+        ],
+        cwd=repository,
+        check=True,
+    )
+    commit = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=repository, text=True
+    ).strip()
+    with pytest.raises(ValueError, match="protocol"):
+        k.stage(
+            tmp_path / "stage",
+            commit=commit,
+            kernel=KERNEL,
+            title=TITLE,
+            pin=RELEASE,
+            mount=Path(MOUNT),
+            training=TRAINING,
+            runtime=RUNTIME,
+            accelerator="NvidiaL4",
+            docker_image=IMAGE,
+        )
+    assert not (tmp_path / "stage").exists()
 
 
 @pytest.fixture
@@ -149,8 +205,11 @@ def test_snapshot_imports_from_committed_archive(committed_sources, tmp_path, re
     archive_path.write_bytes(base64.b64decode(assignments["SOURCE"]))
     with ZipFile(archive_path) as archive:
         for name in archive.namelist():
+            path = (
+                "research/protocol-v1.json" if name == "finmath/protocol-v1.json" else f"src/{name}"
+            )
             committed = subprocess.check_output(
-                ["git", "--no-replace-objects", "show", f"{commit}:src/{name}"],
+                ["git", "--no-replace-objects", "show", f"{commit}:{path}"],
                 cwd=repository,
             )
             assert archive.read(name) == committed
@@ -174,10 +233,11 @@ archive, mode = sys.argv[1:]
 sys.path.insert(0, archive)
 modules = [
     "finmath.kaggle_kernel",
+    "finmath.research_protocol",
     "finmath.mlp_checkpoint",
     "finmath.training.replay",
 ]
-entrypoints = ["finmath.training.mlp_fixture"]
+entrypoints = ["finmath.training.mlp_fixture", "finmath.training.core"]
 if mode == "release":
     modules += ["finmath.training.preflight", "finmath.training.tracking"]
     entrypoints += ["finmath.training.kaggle_train"]

@@ -24,9 +24,18 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+from finmath import research_protocol
 from finmath.data_release import parse_finite_json, sha256_file
+from finmath.research_protocol import (
+    CHECKPOINT_EPOCHS,
+    RESOURCE,
+    SOURCE,
+    verify_committed_protocol,
+)
 
-COMMON = (
+RECIPE = research_protocol.RECIPE
+
+LEGACY_COMMON = (
     "__init__.py",
     "data_release.py",
     "finance/__init__.py",
@@ -39,6 +48,8 @@ COMMON = (
     "training/mlp_fixture.py",
     "training/replay.py",
 )
+PROTOCOL_FILES = ("research_protocol.py", "training/core.py", RESOURCE)
+COMMON = (*LEGACY_COMMON, *PROTOCOL_FILES)
 RELEASE = (
     "training_input.py",
     "training/kaggle_train.py",
@@ -55,7 +66,6 @@ STAGE = "stage.json"
 RESULT = "finmath-result.zip"
 PROVENANCE = "provenance.json"
 RESULT_LIMIT = 1 << 30
-CHECKPOINT_EPOCHS = tuple(range(5, 101, 5))
 KAGGLE_CLI = "2.2.5"
 # Kaggle CLI v2.2.5 documents these GPU machine shapes.
 FIXTURE_GPU_ACCELERATOR = "NvidiaTeslaT4"
@@ -78,13 +88,6 @@ TRAINING_FIELDS = (
     "risk_aversion",
     "commissions",
 )
-RECIPE = {
-    "hidden_layers": 2,
-    "activation": "tanh",
-    "loss": "entropic",
-    "cost_aggregation": "mean-of-five-per-cost-entropic-risks",
-    "checkpoint_interval_epochs": 5,
-}
 RUNTIME_FIELDS = ("python", "torch", "cuda", "numpy")
 RECORD_ONLY = {"kernel_version", "script_sha256", "metadata_sha256"}
 IDENTITY_FIELDS = {
@@ -168,17 +171,34 @@ def _git(*args: str) -> bytes:
     return process.stdout
 
 
-def _source_zip(commit: str, release: bool) -> str:
+def _source_zip(commit: str, release: bool, *, verify_protocol: bool) -> str:
     if _git("cat-file", "-t", commit).strip() != b"commit":
         raise ValueError("source SHA must identify a Git commit")
+    # Recreate byte-identical scripts for receipts staged before the shared reader existed.
+    modern = bool(
+        _git("ls-tree", commit, "--", *(f"src/finmath/{name}" for name in PROTOCOL_FILES))
+    )
+    common = COMMON if modern else LEGACY_COMMON
+    if modern or verify_protocol:
+        protocol = _git("cat-file", "blob", f"{commit}:{SOURCE}")
+        verify_committed_protocol(protocol)
     buffer = io.BytesIO()
     with ZipFile(buffer, "w") as archive:
-        for name in (*COMMON, *(RELEASE if release else ())):
+        for name in (*common, *(RELEASE if release else ())):
             path = f"src/finmath/{name}"
-            if not _git("ls-tree", commit, "--", path).startswith(b"100644 blob "):
-                raise ValueError(f"missing regular source file in {commit}: {path}")
-            entry = ZipInfo(f"finmath/{name}")
-            archive.writestr(entry, _git("cat-file", "blob", f"{commit}:{path}"))
+            tree = _git("ls-tree", commit, "--", path)
+            if name == RESOURCE:
+                if (
+                    not tree.startswith(b"120000 blob ")
+                    or _git("cat-file", "blob", f"{commit}:{path}") != f"../../{SOURCE}".encode()
+                ):
+                    raise ValueError(f"{path}: expected a link to the canonical research protocol")
+                data = protocol
+            else:
+                if not tree.startswith(b"100644 blob "):
+                    raise ValueError(f"missing regular source file in {commit}: {path}")
+                data = _git("cat-file", "blob", f"{commit}:{path}")
+            archive.writestr(ZipInfo(f"finmath/{name}"), data)
     return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
@@ -229,19 +249,8 @@ def _source_lock_hash(commit: str) -> str:
 def _render_code(identity: dict) -> str:
     commit = identity["source_commit"]
     release = identity["release"] is not None
-    if release:
-        protocol_path = "research/protocol-v1.json"
-        protocol = parse_finite_json(
-            _git("cat-file", "blob", f"{commit}:{protocol_path}"),
-            source=protocol_path,
-        )
-        selection = protocol["dl_selection"]
-        for key, expected in RECIPE.items():
-            field = "risk" if key == "loss" else key
-            if type(selection.get(field)) is not type(expected) or selection[field] != expected:
-                raise ValueError(f"{protocol_path}: {field} differs from the training recipe")
     runtime_only = not release and identity["runtime"] is not None
-    source = _source_zip(commit, release=release or runtime_only)
+    source = _source_zip(commit, release=release or runtime_only, verify_protocol=release)
     # Older commits must fail at dispatch instead of starting their ungated training fixture.
     entrypoint = (
         "run_staged(IDENTITY, runtime_only=True)" if runtime_only else "run_staged(IDENTITY)"
