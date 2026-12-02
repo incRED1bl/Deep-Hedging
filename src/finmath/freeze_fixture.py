@@ -28,7 +28,13 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 KAGGLE_SLUG = re.compile(r"[A-Za-z0-9_-]+/[a-z0-9-]+")
 FIGURE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\.(?:png|svg)")
-RESEARCH_FILES = FIXTURE_FILES | {"dataset-pin.json", "interactive-validation.json"}
+RESEARCH_FILES = FIXTURE_FILES | {
+    "dataset-pin.json",
+    "interactive-validation.json",
+    "market-config.json",
+    "market-plan.json",
+    "market-source.json",
+}
 
 
 def _sha256(data: bytes) -> str:
@@ -121,9 +127,9 @@ def _load(directory: Path, manifest_sha256: str, release: Path | None) -> MlpChe
         raise ValueError("manifest must declare the protocol's five fee levels")
     required = FIXTURE_FILES if fixture else RESEARCH_FILES
     listed = manifest["files"].keys()
-    if not required <= listed or any(
-        fixture or not FIGURE_NAME.fullmatch(name) for name in listed - required
-    ):
+    if missing := required - listed:
+        raise ValueError(f"missing {purpose} artifacts: {', '.join(sorted(missing))}")
+    if any(fixture or not FIGURE_NAME.fullmatch(name) for name in listed - required):
         raise ValueError(f"manifest payload differs from the {purpose} schema")
     if {entry.name for entry in directory.iterdir()} != listed | {"manifest.json"}:
         raise ValueError("bundle files differ from the manifest")
@@ -182,6 +188,10 @@ def _load(directory: Path, manifest_sha256: str, release: Path | None) -> MlpChe
     _verify_actions(
         json.loads(files["actions.json"]), files["checkpoint.json"], model, split, scenarios
     )
+    if release is not None:
+        from finmath.market_handoff import verify_interactive_transfer
+
+        verify_interactive_transfer(files, manifest, release)
     return model
 
 

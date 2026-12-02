@@ -31,10 +31,10 @@ def _read(path):
     return json.loads(path.read_bytes())
 
 
-def _checkpoint(width, bias):
+def _checkpoint(width, bias, normalization):
     return {
         "schema_version": 2,
-        "normalization": {"mean": [0.0] * 6, "scale": [1.0] * 6},
+        "normalization": normalization,
         "layers": [
             {"weights": [[0.0] * 6] * width, "bias": [0.0] * width},
             {"weights": [[0.0] * width] * width, "bias": [0.0] * width},
@@ -72,7 +72,6 @@ def _manifest(directory, identity):
 @pytest.fixture
 def result_files(tmp_path):
     directory = tmp_path / "raw"
-    directory.mkdir()
     receipt = tmp_path / "receipt.json"
     release = {
         "dataset": "example-owner/example-release",
@@ -82,9 +81,6 @@ def result_files(tmp_path):
         "generator_commit": "a" * 40,
     }
     runtime = {"python": "3.12.14", "torch": "2.15.0+cu128", "cuda": "12.8", "numpy": "2.5.5"}
-    runtime_values = {
-        ("pytorch" if key == "torch" else key): value for key, value in runtime.items()
-    }
     identity = {
         "schema_version": 2,
         "source_commit": "b" * 40,
@@ -107,10 +103,48 @@ def result_files(tmp_path):
         "docker_image": "gcr.io/kaggle-gpu-images/python@sha256:" + "d" * 64,
         "run_timeout_seconds": 21_600,
     }
+    episodes, evaluations = write_static_result(directory, receipt, identity)
+    selection = tmp_path / "accepted-selection.json"
+    report = select_replay(
+        split="validation",
+        episodes=episodes,
+        checkpoints=evaluations,
+        bands={
+            (fee, width): ReplayResult({fee: dict.fromkeys(episodes, -width)})
+            for fee in FEES_BPS
+            for width in BAND_WIDTHS
+        },
+    )
+    _write(selection, report)
+    return directory, receipt, selection, identity
+
+
+def write_static_result(
+    directory,
+    receipt,
+    identity,
+    *,
+    replay_terms=None,
+    replay_instrument=None,
+    validation_seeds=None,
+    normalization=None,
+    risk_offset=None,
+    kernel_version=7,
+):
+    """Write static portable weights, validation P&L, and versioned metadata."""
+    directory.mkdir()
+    release = identity["release"]
+    runtime_values = {
+        ("pytorch" if key == "torch" else key): value for key, value in identity["runtime"].items()
+    }
+    if validation_seeds is None:
+        validation_seeds = reversed(range(30_000, 30_050))
+    if normalization is None:
+        normalization = {"mean": [0.0] * 6, "scale": [1.0] * 6}
     recorded = identity | {
         "script_sha256": "e" * 64,
         "metadata_sha256": "f" * 64,
-        "kernel_version": 7,
+        "kernel_version": kernel_version,
     }
     _write(receipt, recorded)
     _write(directory / "submission.json", recorded)
@@ -123,7 +157,7 @@ def result_files(tmp_path):
         "dataset_pin": release,
         "seed": identity["seed"],
         "train_seeds": list(map(str, range(20_000, 30_000))),
-        "validation_seeds": list(map(str, reversed(range(30_000, 30_050)))),
+        "validation_seeds": list(map(str, validation_seeds)),
         "config": {
             "horizon": 20,
             "width": identity["width"],
@@ -136,7 +170,8 @@ def result_files(tmp_path):
             "normalization_split": "train",
             "optimizer": "Adam",
             "fill_model": "continuous_lot_full_fill_next_close",
-            "replay_terms": {
+            "replay_terms": replay_terms
+            or {
                 "size_shares": 10,
                 "days_per_year": 252,
                 "commission": 0.0,
@@ -144,7 +179,8 @@ def result_files(tmp_path):
                 "max_order_shares": 2.0,
                 "max_position_shares": 100.0,
             },
-            "replay_instrument": {
+            "replay_instrument": replay_instrument
+            or {
                 "cash_decimal_places": 2,
                 "tick_value_per_share": 1,
                 "lot_size_micros": 1,
@@ -175,7 +211,10 @@ def result_files(tmp_path):
     evaluations = dict.fromkeys(CHECKPOINTS, ReplayResult(failure="synthetic control"))
     episodes = {(int(seed), "0") for seed in metadata["validation_seeds"]}
     for epoch in range(1, identity["epochs"] + 1):
-        risks = {fee: 0.01 + epoch / 1000 + fee / 10_000 for fee in FEES_BPS}
+        offset = (
+            risk_offset(identity["width"], identity["learning_rate"], epoch) if risk_offset else 0
+        )
+        risks = {fee: 0.01 + epoch / 1000 + fee / 10_000 + offset for fee in FEES_BPS}
         metrics.append(
             {
                 "epoch": epoch,
@@ -184,11 +223,13 @@ def result_files(tmp_path):
                 "validation_risk_by_fee_bps": risks,
             }
         )
-        if epoch not in (5, 10):
+        if epoch not in kaggle_kernel.CHECKPOINT_EPOCHS:
             continue
         folder = directory / f"epoch-{epoch:03d}"
         folder.mkdir()
-        sha = _write(folder / "checkpoint.json", _checkpoint(identity["width"], epoch / 100))
+        sha = _write(
+            folder / "checkpoint.json", _checkpoint(identity["width"], epoch / 100, normalization)
+        )
         checkpoints.append({"epoch": epoch, "sha256": sha, "path": folder.name})
         _write(
             folder / "run.json",
@@ -222,19 +263,7 @@ def result_files(tmp_path):
         "".join(json.dumps(metric, allow_nan=False) + "\n" for metric in metrics), encoding="utf-8"
     )
     _manifest(directory, identity)
-    selection = tmp_path / "accepted-selection.json"
-    report = select_replay(
-        split="validation",
-        episodes=episodes,
-        checkpoints=evaluations,
-        bands={
-            (fee, width): ReplayResult({fee: dict.fromkeys(episodes, -width)})
-            for fee in FEES_BPS
-            for width in BAND_WIDTHS
-        },
-    )
-    _write(selection, report)
-    return directory, receipt, selection, identity
+    return episodes, evaluations
 
 
 def _snapshot(directory):

@@ -222,6 +222,15 @@ struct InferenceRow {
 }
 
 impl NeuralPolicy {
+    /// Load the portable export used for selected policies and research transfer.
+    pub fn from_portable_json(input: &str, days_per_year: TradingDays) -> Result<Self, ModelError> {
+        let policy = Self::from_json(input, days_per_year)?;
+        match policy.model {
+            Model::Portable(_) => Ok(policy),
+            Model::Prototype(_) => Err(ModelError::InvalidModel),
+        }
+    }
+
     pub fn from_json(input: &str, days_per_year: TradingDays) -> Result<Self, ModelError> {
         let NamedObject(ModelVersion { schema_version }) =
             serde_json::from_str(input).map_err(ModelError::Json)?;

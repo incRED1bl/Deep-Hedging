@@ -837,7 +837,7 @@ def read_receipt(receipt_path: Path) -> dict:
     return receipt
 
 
-def _status(handle: str, *, timeout: float = 60) -> str:
+def _status(handle: str, *, timeout: float = 60) -> dict:
     response = _kaggle("status", handle, timeout=timeout)
     match = re.search(
         rf'^{re.escape(handle)} has status "(?:KernelWorkerStatus\.)?([A-Za-z_]+)"$',
@@ -846,12 +846,18 @@ def _status(handle: str, *, timeout: float = 60) -> str:
     )
     if match is None:
         raise ValueError(f"Kaggle returned an unrecognized status for {handle}")
-    return match[1].lower()
+    result = {"kernel": handle, "status": match[1].lower()}
+    # Kaggle CLI prints the API failure message after the version-specific status.
+    detail = re.fullmatch(
+        r'Failure message: "(.+)"\s*', response[match.end() :].lstrip("\r\n"), re.DOTALL
+    )
+    if detail is not None and detail[1].strip():
+        result["failure_message"] = detail[1]
+    return result
 
 
 def status(receipt_path: Path) -> dict:
-    handle = _versioned_kernel(read_receipt(receipt_path))
-    return {"kernel": handle, "status": _status(handle)}
+    return _status(_versioned_kernel(read_receipt(receipt_path)))
 
 
 def logs(receipt_path: Path) -> str:
@@ -863,7 +869,7 @@ def _wait_for_run(handle: str, wait_seconds: int) -> None:
     delay = 5
     while (remaining := deadline - time.monotonic()) > 0:
         try:
-            state = _status(handle, timeout=min(remaining, 60))
+            state = _status(handle, timeout=min(remaining, 60))["status"]
         except _KaggleFailure as error:
             if not error.transient:
                 raise

@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from finmath.experiments.registry import Run
 
 POLICY_ARGUMENTS = {"bs": "bs", "leland": "leland", "band": "band", "dl": "neural"}
+FIXTURE_BAND_HALF_WIDTH = 0.05
 
 
 def _integer(value: object, label: str, *, minimum: int | None = None) -> int:
@@ -228,6 +229,8 @@ def summarize_journal(
                 policy = metadata["policy"]
                 if policy["method"] != POLICY_ARGUMENTS[run.policy]:
                     raise ValueError("journal policy differs from the requested run")
+                if run.policy == "band" and policy["half_width"] != FIXTURE_BAND_HALF_WIDTH:
+                    raise ValueError("journal band width differs from the requested fixture width")
                 if run.policy == "dl" and model is not None:
                     if policy["checkpoint_json"].encode("utf-8") != model:
                         raise ValueError("journal checkpoint differs from the requested model")
@@ -345,6 +348,8 @@ def run_market_fixture(
             POLICY_ARGUMENTS[run.policy],
             str(journal),
         ]
+        if run.policy == "band":
+            command.extend(["--band-width", str(FIXTURE_BAND_HALF_WIDTH)])
         if run.policy == "dl":
             weights = directory / "model.json"
             weights.write_bytes(model)
