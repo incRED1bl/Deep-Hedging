@@ -224,6 +224,18 @@ fn a_fundamental_move_without_crossing_orders_carries_the_previous_close() {
     assert!(record.fills.is_empty());
     assert_eq!(record.state.close, scenario.initial_close);
     assert_eq!(record.state.gross_return.get(), 1.0);
+    let mut market = next;
+    for day in 2..=20 {
+        let (next, record) = finish_day(&market, &FundamentalShock, &mut [NetLots::new(0)], &[]);
+        assert!(record.fills.is_empty());
+        let expected = if day < 20 {
+            scenario.initial_volatility.get()
+        } else {
+            0.0
+        };
+        assert_eq!(record.state.annualized_volatility.get(), expected);
+        market = next;
+    }
 }
 
 #[test]
