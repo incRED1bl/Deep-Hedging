@@ -211,28 +211,7 @@ pin, точного состава каталога, размеров, хеше�
 
 ## Тим: private training kernel
 
-`kaggle/templates/kernel-metadata.json.example` задаёт private Python script
-с GPU, без доступа в интернет и только с training dataset. Тим копирует его
-как `kaggle/local-kernel/kernel-metadata.json`: в `id` указывает **свой**
-username, в `dataset_sources` — **username Льва** и release slug. Также нужен
-реальный `train.py`; обучающий код в этот foundation не входит.
-
-Kaggle позволяет подключать в notebook datasets, к которым пользователь имеет
-доступ: [Adding Data Sources](https://www.kaggle.com/docs/notebooks).
-CLI передаёт их через `dataset_sources`; доступ для конкретной пары аккаунтов
-проверяется при передаче, а не считается уже настроенным. Если CLI не
-подключает доступный dataset, Тим проверяет его через **Input → Add Input**
-по ссылке. Только если private collaboration недоступна, резервный путь —
-Лев передаёт готовый пакет, Тим загружает копию в свой аккаунт и обновляет
-dataset owner/version в pin, сохраняя прежние hashes payload. Credentials
-при этом тоже не передаются.
-
-Официальная схема `dataset_sources` документирует `owner/slug`, без фиксации
-версии в этом поле. Поэтому template не обещает автоматический version pin:
-используем отдельный замороженный release slug, а в `train.py` фиксируем
-ожидаемый SHA256 manifest из внешнего `artifact-pin.json` и проверяем его
-**до первого шага оптимизатора**. Иной подключённый release должен привести
-к ошибке. [Схема kernel metadata](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels_metadata.md).
+Для #12 Тим заполняет один job-конфиг. Скрипт собирает private GPU kernel из указанного Git-коммита, добавляет единственный train/validation источник и записывает параметры запуска в stage. Перед отправкой проверяются локальный release и опубликованный manifest. Входной pin также проверяется внутри kernel. [Конфигурация, команды отправки и скачивание конкретной версии](kaggle-training-workflow.md)
 
 ### Проверка входов обучения
 
@@ -288,32 +267,6 @@ episode = ReplayEpisode(spot, sigma, strike, premium)
 проверяется у генератора. Нормализация подбирается при обучении только по train.
 Локальный smoke с синтетическим пакетом проверяет загрузку и параметры
 replay. Доступ к private dataset и точную версию проверяем после публикации.
-
-### Публикация кода kernel
-
-Подготовленный код можно сохранить на Kaggle без выполнения:
-
-```bash
-uv run --group kaggle kaggle kernels push -p kaggle/local-kernel --no-run
-```
-
-`kernels push` **без** `--no-run` запускает kernel. На этапе настройки
-репозитория этого не делаем. После отдельно выбранного запуска сохраняем
-реальный номер версии kernel, и результаты получаем именно из него:
-
-```bash
-FINMATH_KERNEL="REPLACE_WITH_TIM_KAGGLE_USERNAME/REPLACE_WITH_KERNEL_SLUG"
-FINMATH_KERNEL_VERSION="REPLACE_WITH_ACTUAL_KERNEL_VERSION"
-uv run --group kaggle kaggle kernels status "$FINMATH_KERNEL/$FINMATH_KERNEL_VERSION"
-uv run --group kaggle kaggle kernels output "$FINMATH_KERNEL/$FINMATH_KERNEL_VERSION" -p artifacts/kaggle-output
-```
-
-[Официальные команды kernels](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels.md).
-Локальный `uv.lock` не фиксирует предустановленный образ Kaggle. Перед
-обучением Тим проверяет совместимость и сохраняет фактические версии
-Python, PyTorch, CUDA и зависимостей. При `enable_internet=false` нужный код
-и отсутствующие зависимости должны быть заранее подготовлены для offline
-установки; сам metadata template этого не делает.
 
 ### Что должно выйти из обучения
 
