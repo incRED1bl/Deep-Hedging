@@ -14,9 +14,14 @@ use market_sim::infrastructure::shocks::SeededShocks;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args: Vec<_> = env::args().skip(1).collect();
-    let record_hedge_orders =
-        args.len() > 3 && args.last().is_some_and(|arg| arg == "--hedge-orders");
-    if record_hedge_orders {
+    let mut record_hedge_orders = false;
+    let mut chunked = false;
+    while args.len() > 3 {
+        match args.last().map(String::as_str) {
+            Some("--hedge-orders") if !record_hedge_orders => record_hedge_orders = true,
+            Some("--chunked-journal") if !chunked => chunked = true,
+            _ => break,
+        }
         args.pop();
     }
     let [config, method, journal, model @ ..] = args.as_slice() else {
@@ -24,7 +29,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let scenario = parse_scenario(&fs::read_to_string(config)?)?;
     let policy = parse_policy(&scenario, method, model)?;
-    let mut journal = JsonDirectoryJournal::new(journal)?;
+    let mut journal = if chunked {
+        JsonDirectoryJournal::chunked(journal)?
+    } else {
+        JsonDirectoryJournal::new(journal)?
+    };
     if record_hedge_orders {
         journal = journal.with_hedge_orders();
     }
@@ -80,6 +89,7 @@ fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
         "usage: run_scenario CONFIG.json {bs|leland|band|neural} JOURNAL_DIR \
-         [--band-width HALF_WIDTH | --checkpoint CHECKPOINT.json | FIXTURE_MODEL.json] [--hedge-orders]",
+         [--band-width HALF_WIDTH | --checkpoint CHECKPOINT.json | FIXTURE_MODEL.json] \
+         [--hedge-orders] [--chunked-journal]",
     )
 }

@@ -12,6 +12,7 @@ from operator import itemgetter
 from pathlib import Path
 
 from finmath.data_release import read_seeds, verify_release
+from finmath.market_source import CELL_DIRECTORY
 from finmath.mlp_checkpoint import FEATURES, MlpCheckpoint
 
 FIXTURE_FILES = {"actions.json", "checkpoint.json", "run.json", "selection.json"}
@@ -131,7 +132,11 @@ def _load(directory: Path, manifest_sha256: str, release: Path | None) -> MlpChe
         raise ValueError(f"missing {purpose} artifacts: {', '.join(sorted(missing))}")
     if any(fixture or not FIGURE_NAME.fullmatch(name) for name in listed - required):
         raise ValueError(f"manifest payload differs from the {purpose} schema")
-    if {entry.name for entry in directory.iterdir()} != listed | {"manifest.json"}:
+    inventory = {entry.name for entry in directory.iterdir()}
+    if not fixture:
+        # The pinned market source declares and authenticates this directory in v2.
+        inventory.discard(CELL_DIRECTORY)
+    if inventory != listed | {"manifest.json"}:
         raise ValueError("bundle files differ from the manifest")
     files = {
         name: _read_pinned(directory / name, expected)
@@ -191,7 +196,9 @@ def _load(directory: Path, manifest_sha256: str, release: Path | None) -> MlpChe
     if release is not None:
         from finmath.market_handoff import verify_interactive_transfer
 
-        verify_interactive_transfer(files, manifest, release)
+        verify_interactive_transfer(
+            files, manifest, release, cell_directory=directory / CELL_DIRECTORY
+        )
     return model
 
 

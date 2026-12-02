@@ -40,6 +40,8 @@ run_scenario "$EFFECTIVE_CONFIG" neural "$JOURNAL" --checkpoint "$HANDOFF/candid
 
 #### Исходный экспорт `market-source.json`
 
+For the chunked journal, indexed source v2 and measured resource usage, see [Market journal and source storage](market-evidence-storage.md).
+
 Профиль версии `schema_version=1` имеет поля `purpose=interactive_market_runner_source`, `split=validation`, `fixture_only=false`, `final_test_included=false`, `source_commit`, `executable_sha256`, `plan_sha256` и `runs`. Экспорт содержит ровно 1 000 строк с уникальными идентификаторами.
 
 | Поле строки | Источник и единицы |

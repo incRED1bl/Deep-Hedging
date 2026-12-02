@@ -125,6 +125,7 @@ def test_planned_training_to_market_handoff(tmp_path, monkeypatch, capsys):
         )
         assert sha256_file(Path(argv[0])) == cell["effective_config_sha256"]
         assert not Path(argv[2]).exists()
+        assert "--chunked-journal" in argv
         if policy == "dl":
             assert argv[1] == "neural"
             assert argv[3] == "--checkpoint"

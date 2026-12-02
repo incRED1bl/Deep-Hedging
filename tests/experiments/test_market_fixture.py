@@ -74,6 +74,21 @@ def test_reads_actual_volume_fees_pnl_and_burn_in(tmp_path: Path) -> None:
     ]
 
 
+def test_chunked_journal_matches_daily_and_rejects_torn_last_record(tmp_path: Path) -> None:
+    write_journal(tmp_path)
+    expected = summarize_journal(tmp_path, CONFIG)
+    chunk = tmp_path / "0000000000.jsonl"
+    with chunk.open("wb") as stream:
+        for path in sorted(tmp_path.glob("*.json")):
+            stream.write(path.read_bytes() + b"\n")
+            path.unlink()
+    assert summarize_journal(tmp_path, CONFIG) == expected
+    # Even a parseable record is uncommitted until its newline has been written.
+    chunk.write_bytes(chunk.read_bytes().rstrip(b"\n"))
+    with pytest.raises(ValueError, match="incomplete"):
+        summarize_journal(tmp_path, CONFIG)
+
+
 def test_rejects_wrong_config_missing_steps_and_invalid_volume(tmp_path: Path) -> None:
     write_journal(tmp_path)
     with pytest.raises(ValueError, match="seed differs"):

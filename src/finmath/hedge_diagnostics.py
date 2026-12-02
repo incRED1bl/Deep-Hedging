@@ -6,11 +6,11 @@ AI assistance: OpenAI Codex, 2026-11-28 (journal reconstruction and SVG renderin
 from __future__ import annotations
 
 import argparse
-import json
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
-from typing import Any
+
+from finmath.market_journal import journal_days
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,21 +30,13 @@ class HedgeTrace:
     days: tuple[HedgeDay, ...]
 
 
-def _read_day(journal: Path, step: int) -> dict[str, Any]:
-    path = journal / f"{step:010d}.json"
-    with path.open(encoding="utf-8") as source:
-        day = json.load(source)
-    if day["schema_version"] != 1 or day["step"] != step:
-        raise ValueError(f"{path}: expected journal schema 1 and step {step}")
-    return day
-
-
 def read_hedge_trace(journal: Path, *, agent: int, start: int, end: int) -> HedgeTrace:
     """Read the inclusive window, carrying in holdings from every preceding step."""
     if start < 0 or end < start:
         raise ValueError("expected 0 <= start <= end")
 
-    opening = _read_day(journal, 0)
+    records = journal_days(journal, end, complete=False)
+    opening = next(records)
     metadata = opening["metadata"]
     population = metadata["population"]
     first_hedger = population["fundamentalists"] + population["trend_traders"]
@@ -61,9 +53,9 @@ def read_hedge_trace(journal: Path, *, agent: int, start: int, end: int) -> Hedg
         raise ValueError(f"expected one opening portfolio for agent {agent}")
     position = positions[0]
     selected = [HedgeDay(0, position, 0, 0)] if start == 0 else []
-    for step in range(1, end + 1):
+    for step, day in enumerate(records, start=1):
         bought = sold = 0
-        for posting in _read_day(journal, step)["postings"]:
+        for posting in day["postings"]:
             if posting["type"] != "fill":
                 continue
             if posting["buyer"] == agent:

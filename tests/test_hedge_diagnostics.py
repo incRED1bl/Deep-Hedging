@@ -82,6 +82,18 @@ def test_svg_is_reproducible_and_reports_executed_shares(journal: Path) -> None:
     assert not any(label.startswith("Step 7: Sold") for label in labels)
 
 
+def test_chunk_trace_recovers_complete_days_before_torn_suffix(journal: Path) -> None:
+    expected = read_hedge_trace(journal, agent=160, start=6, end=8)
+    with (journal / "0000000000.jsonl").open("wb") as stream:
+        for path in sorted(journal.glob("*.json")):
+            stream.write(json.dumps(json.loads(path.read_bytes())).encode() + b"\n")
+            path.unlink()
+        stream.write(b'{"step":9')
+    assert read_hedge_trace(journal, agent=160, start=6, end=8) == expected
+    with pytest.raises(ValueError, match="incomplete"):
+        read_hedge_trace(journal, agent=160, start=6, end=9)
+
+
 def test_missing_day_before_window_fails(journal: Path) -> None:
     (journal / "0000000005.json").unlink()
     with pytest.raises(FileNotFoundError, match="0000000005.json"):
