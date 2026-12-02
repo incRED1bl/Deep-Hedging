@@ -18,6 +18,7 @@ from finmath.data_release import parse_finite_json, read_seeds, sha256_file, ver
 from finmath.experiments.market_fixture import POLICY_ARGUMENTS
 from finmath.experiments.registry import POLICIES
 from finmath.finance import Instrument
+from finmath.finance.accounting import SHARE_SCALE
 from finmath.freeze_fixture import (
     ACTION_TOLERANCE,
     CHECKPOINT_GRID,
@@ -673,6 +674,7 @@ def _source_observations(source: dict, cell: dict, config: dict) -> tuple[dict, 
                 fill["seller"],
                 fill["lots"],
                 fill["price_ticks"],
+                fill["notional"]["units"],
                 fill["fee_per_side"]["units"],
             )
             bilateral[fingerprint][record["hedger_id"]] += 1
@@ -680,7 +682,8 @@ def _source_observations(source: dict, cell: dict, config: dict) -> tuple[dict, 
         raise ValueError(f"{cell['scenario_id']}: missing original market observations")
 
     first_hedger = sum(PROTOCOL_POPULATION.values()) - PROTOCOL_POPULATION["hedgers"]
-    for (step, buyer, seller, lots, _, fee), copies in bilateral.items():
+    trade_days = set()
+    for (step, buyer, seller, lots, _, notional, fee), copies in bilateral.items():
         if (
             (step, buyer) in observations
             and (step, seller) in observations
@@ -688,6 +691,9 @@ def _source_observations(source: dict, cell: dict, config: dict) -> tuple[dict, 
         ):
             raise ValueError(f"{cell['scenario_id']}: inconsistent bilateral fill samples")
         count = max(copies.values())
+        trade_days.add(step)
+        sampled["market_filled_lots"] += lots * count
+        sampled["market_notional_units"] += notional * count
         if cell["cost_bps"]:
             sampled["positive_cost_fills"] += count
             outcome = "nonzero_booked_fee_fills" if fee else "zero_booked_fee_fills"
@@ -699,6 +705,7 @@ def _source_observations(source: dict, cell: dict, config: dict) -> tuple[dict, 
                     # An unsampled hedger counterpart necessarily submitted these filled lots.
                     sampled["hedger_requested_lots"] += lots * count
                     sampled["hedger_filled_lots"] += lots * count
+    sampled["market_trade_days"] = len(trade_days)
     return observations, sampled
 
 
@@ -833,7 +840,8 @@ def _verify_run(run: dict, source: dict, cell: dict, config: dict) -> dict:
         or (not row.cost_bps and any((commission_units, positive_fills)))
     ):
         raise ValueError(f"{scenario_id}: invalid booked ledger totals")
-    observed_shares = (requested - unfilled) * config["instrument"]["lot_size_micros"] / 1_000_000
+    lot_micros = config["instrument"]["lot_size_micros"]
+    observed_shares = (requested - unfilled) * lot_micros / SHARE_SCALE
     demand_share_matches = (
         row.unfilled_hedge_demand_share is None
         if requested == 0
@@ -896,6 +904,26 @@ def _verify_run(run: dict, source: dict, cell: dict, config: dict) -> dict:
     for field, bound in bounds.items():
         if sampled[field] > bound:
             raise ValueError(f"{scenario_id}: sampled {field} exceeds the booked ledger total")
+    lots = sampled["market_filled_lots"]
+    notional = sampled["market_notional_units"]
+    days = row.observed_days
+    # An exact integer ratio and the journal's intermediate float conversion
+    # can round differently at the same boundary.
+    min_shares = min(
+        lots * lot_micros / (SHARE_SCALE * days), lots * (lot_micros / SHARE_SCALE) / days
+    )
+    min_turnover = min(notional / (cash_scale * days), notional / cash_scale / days)
+    max_no_trade_share = (days - sampled["market_trade_days"]) / days
+    if (
+        row.executed_shares_per_day < min_shares
+        or row.dollar_volume_per_day < min_turnover
+        or row.no_trade_day_share > max_no_trade_share
+    ):
+        raise ValueError(
+            f"{scenario_id}: sampled market activity requires executed_shares_per_day >= "
+            f"{min_shares}, dollar_volume_per_day >= {min_turnover} and "
+            f"no_trade_day_share <= {max_no_trade_share}"
+        )
     if any(count and not sampled[label] for label, count in case_counts.items()):
         raise ValueError(f"{scenario_id}: observed samples do not cover the recorded fill outcomes")
     limit_hits = sum(record["limit_hit"] for record in observations.values())

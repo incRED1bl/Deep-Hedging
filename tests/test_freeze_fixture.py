@@ -1096,6 +1096,43 @@ def test_load_frozen_rechecks_large_cash_amounts_after_repinning(research_bundle
         _load_research(research_bundle)
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("executed_shares_per_day", 0.0),
+        ("dollar_volume_per_day", 0.0),
+        ("no_trade_day_share", 1.0),
+    ],
+)
+def test_load_frozen_rejects_market_activity_below_the_unchanged_source(
+    research_bundle, field, value
+):
+    directory, manifest, _ = research_bundle
+    path = directory / "interactive-validation.json"
+    report = json.loads(path.read_bytes())
+    run = next(run for run in report["runs"] if run["scenario_id"] == "validation-30000-bs-5bps")
+    run["metrics"][field] = value
+    manifest["files"][path.name] = _write_json(path, report)
+
+    with pytest.raises(ValueError, match="validation-30000-bs-5bps.*sampled market activity"):
+        _load_research(research_bundle)
+
+
+def test_load_frozen_accepts_market_activity_outside_the_sample(research_bundle):
+    directory, manifest, _ = research_bundle
+    path = directory / "interactive-validation.json"
+    report = json.loads(path.read_bytes())
+    run = next(run for run in report["runs"] if run["scenario_id"] == "validation-30000-bs-5bps")
+    run["metrics"].update(
+        executed_shares_per_day=0.03 / 2000,
+        dollar_volume_per_day=3 / 2000,
+        no_trade_day_share=1998 / 2000,
+    )
+    manifest["files"][path.name] = _write_json(path, report)
+
+    _load_research(research_bundle)
+
+
 def test_market_money_accepts_the_binary64_representation_of_large_ledger_totals(
     booked_market_cell,
 ):
@@ -1161,7 +1198,8 @@ def test_sampled_unfilled_lots_cannot_exceed_the_booked_total(booked_market_cell
         _verify_booked_cell(booked_market_cell)
 
 
-def test_bilateral_samples_preserve_distinct_fills_and_hedger_sides(booked_market_cell):
+@pytest.mark.parametrize("fill_count", [2, 7])
+def test_bilateral_samples_preserve_distinct_fills_and_hedger_sides(booked_market_cell, fill_count):
     report, source, _, _ = booked_market_cell
     buyer = source["observations"][0]
     fill = buyer["fills"][0]
@@ -1169,45 +1207,86 @@ def test_bilateral_samples_preserve_distinct_fills_and_hedger_sides(booked_marke
     fee = fill["fee_per_side"]["units"]
     notional = fill["notional"]["units"]
     buyer.update(
-        requested_lots=2,
-        submitted_lots=2,
-        closing_lots=32,
-        stock_cash_delta_units=-2 * (notional + fee),
-        fills=[fill, fill.copy()],
+        requested_lots=fill_count,
+        submitted_lots=fill_count,
+        closing_lots=30 + fill_count,
+        stock_cash_delta_units=-fill_count * (notional + fee),
+        fills=[fill.copy() for _ in range(fill_count)],
     )
     seller = {
         **buyer,
         "hedger_id": 161,
-        "requested_lots": -2,
-        "submitted_lots": -2,
-        "closing_lots": 28,
-        "stock_cash_delta_units": 2 * (notional - fee),
+        "requested_lots": -fill_count,
+        "submitted_lots": -fill_count,
+        "closing_lots": 30 - fill_count,
+        "stock_cash_delta_units": fill_count * (notional - fee),
     }
     source["observations"].append(seller)
     source["ledger_totals"].update(
-        hedger_requested_lots=4,
-        hedger_commission_cash_units=4 * fee,
+        hedger_requested_lots=2 * fill_count,
+        hedger_commission_cash_units=2 * fill_count * fee,
         full_fill_orders=2,
-        positive_cost_fills=2,
+        positive_cost_fills=fill_count,
     )
     report["metrics"].update(
-        total_commission_paid=4 * fee / 100_000_000,
-        hedger_executed_shares_per_day=0.04 / 2000,
+        total_commission_paid=2 * fill_count * fee / 100_000_000,
+        executed_shares_per_day=fill_count / 200_000,
+        hedger_executed_shares_per_day=2 * fill_count / 200_000,
+        dollar_volume_per_day=fill_count / 2000,
     )
     assert set(_verify_booked_cell(booked_market_cell)) == {(500, 160), (500, 161)}
+
+    for field in ("executed_shares_per_day", "dollar_volume_per_day"):
+        aggregate = report["metrics"][field]
+        report["metrics"][field] = aggregate / 2
+        with pytest.raises(ValueError, match="sampled market activity"):
+            _verify_booked_cell(booked_market_cell)
+        report["metrics"][field] = aggregate
 
     source["ledger_totals"]["full_fill_orders"] = 1
     with pytest.raises(ValueError, match="sampled full_fill_orders exceeds"):
         _verify_booked_cell(booked_market_cell)
     source["ledger_totals"]["full_fill_orders"] = 2
 
-    source["ledger_totals"]["positive_cost_fills"] = 1
+    source["ledger_totals"]["positive_cost_fills"] = fill_count - 1
     with pytest.raises(ValueError, match="sampled positive_cost_fills exceeds"):
         _verify_booked_cell(booked_market_cell)
-    source["ledger_totals"]["positive_cost_fills"] = 2
+    source["ledger_totals"]["positive_cost_fills"] = fill_count
 
     seller.update(fills=[fill], closing_lots=29, stock_cash_delta_units=notional - fee)
     with pytest.raises(ValueError, match="inconsistent bilateral fill samples"):
+        _verify_booked_cell(booked_market_cell)
+
+
+def test_sampled_trades_on_distinct_days_require_two_trade_days(booked_market_cell):
+    report, source, _, _ = booked_market_cell
+    [sample] = source["observations"]
+    source["observations"].append(
+        {
+            **sample,
+            "observation_step": 501,
+            "opening_lots": sample["closing_lots"],
+            "closing_lots": sample["closing_lots"] + 1,
+        }
+    )
+    fee = sample["fills"][0]["fee_per_side"]["units"]
+    source["ledger_totals"].update(
+        hedger_requested_lots=2,
+        hedger_commission_cash_units=2 * fee,
+        full_fill_orders=2,
+        positive_cost_fills=2,
+    )
+    report["metrics"].update(
+        total_commission_paid=2 * fee / 100_000_000,
+        executed_shares_per_day=0.02 / 2000,
+        hedger_executed_shares_per_day=0.02 / 2000,
+        dollar_volume_per_day=2 / 2000,
+        no_trade_day_share=1998 / 2000,
+    )
+    assert set(_verify_booked_cell(booked_market_cell)) == {(500, 160), (501, 160)}
+
+    report["metrics"]["no_trade_day_share"] = 1999 / 2000
+    with pytest.raises(ValueError, match="sampled market activity"):
         _verify_booked_cell(booked_market_cell)
 
 
