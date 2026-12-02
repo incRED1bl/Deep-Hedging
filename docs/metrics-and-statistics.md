@@ -31,7 +31,7 @@
 | `dollar_volume_per_day` | Средний дневной стоимостной оборот (переданный или `Q_t * P_t`) |
 | `total_commission_paid` | Суммарные комиссии хеджеров за observed-окно (burn-in исключён) |
 | `net_pnl_observed`, `net_pnl_per_hedger` | `equity_{B+M} - equity_B` по когорте хеджеров и среднее на хеджера (комиссии уже внутри cash/equity, повторно не вычитаются) |
-| `lifetime_net_pnl` | `equity_{B+M} - equity_0`, если передан шаг `0`, иначе `null` |
+| `lifetime_net_pnl` | `equity_{B+M} - equity_0` when step-zero equity is available, otherwise `null` |
 | `max_drawdown` | `max_t (1 - P_t / max_{u <= t} P_u)` на `[B, B + M]` |
 | `no_trade_day_share` | Доля observed-дней с `Q_t == 0` |
 | `unfilled_hedge_demand_share` | `sum(abs(submitted) - abs(filled)) / sum(abs(submitted))` или `null`, если после лимитов объём поданных заявок равен нулю |
@@ -135,6 +135,18 @@
 (3 компаратора × 5 комиссий), а полная описательная таблица — 75 строк.
 Потребители результата должны учитывать nullable `estimate` и `bootstrap_ci`;
 формат входных run metrics v2 не изменён.
+
+## Daily observations for run summaries
+
+`summarize_run` uses total hedger equity at the burn-in boundary and the last observed
+step for observed P&L. Lifetime P&L also requires a step-zero equity observation.
+When that observation is unavailable, lifetime P&L is `null`.
+
+Each observed day must report hedger executed, requested and unfilled shares, hedger
+commission, limit hits and open call shares. At positive cost it must also report both
+fee fill counts. Supply an explicit zero for a measured zero, including on quiet days.
+Missing required observations raise an error with the field name and step. Intermediate
+total equity and burn-in order diagnostics are optional.
 
 ## Rust journal v1 fixture rows
 
