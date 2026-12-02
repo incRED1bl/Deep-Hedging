@@ -2,6 +2,7 @@
 import hashlib
 import json
 import sqlite3
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -125,8 +126,9 @@ def test_limit_resumes_with_all_policies_and_costs_of_a_seed(tmp_path: Path) -> 
         )
 
 
+@pytest.mark.parametrize("record_build_info", [False, True])
 def test_market_cli_executes_the_hashed_copy_after_source_replacement(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_build_info: bool
 ) -> None:
     db = tmp_path / "market.sqlite"
     seeds = tmp_path / "seeds.json"
@@ -138,6 +140,27 @@ def test_market_cli_executes_the_hashed_copy_after_source_replacement(
     replacement = tmp_path / "rebuilt"
     replacement.write_bytes(b"rebuilt executable")
     executions = []
+    probed_executables = []
+    build_info = {
+        "rustc_version": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+        "target": "x86_64-unknown-linux-gnu",
+        "profile": {
+            "base": "release",
+            "opt_level": "2",
+            "debug_info": False,
+            "debug_assertions": True,
+        },
+    }
+
+    def probe_copy(command: list, **kwargs: object) -> subprocess.CompletedProcess:
+        executable, flag = command
+        assert flag == "--build-info"
+        assert executable != source
+        assert executable.read_bytes() == b"first executable"
+        probed_executables.append(executable)
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(build_info))
+
+    monkeypatch.setattr(subprocess, "run", probe_copy)
 
     def run_copy(
         executable: Path, model: bytes, config: dict, run: Run, *, hedge_orders: bool
@@ -172,6 +195,7 @@ def test_market_cli_executes_the_hashed_copy_after_source_replacement(
             "b" * 40,
             "--limit",
             "2",
+            *(["--record-build-info"] if record_build_info else []),
         ]
     )
     assert len(executions) == 2 and executions[0] == executions[1]
@@ -179,9 +203,10 @@ def test_market_cli_executes_the_hashed_copy_after_source_replacement(
     assert not executions[0].exists()
     with closing(sqlite3.connect(db)) as connection:
         (manifest,) = connection.execute("SELECT manifest_json FROM provenance").fetchone()
-    assert json.loads(manifest)["simulator"]["executable_sha256"] == (
-        hashlib.sha256(b"first executable").hexdigest()
-    )
+    simulator = json.loads(manifest)["simulator"]
+    assert simulator["executable_sha256"] == hashlib.sha256(b"first executable").hexdigest()
+    assert probed_executables == ([executions[0]] if record_build_info else [])
+    assert simulator.get("build") == (build_info if record_build_info else None)
 
 
 def test_legacy_market_database_is_preserved_and_requires_new_metrics_database(
