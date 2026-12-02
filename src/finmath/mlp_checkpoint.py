@@ -18,6 +18,13 @@ FEATURES = (
 )
 
 
+def _unique_object(pairs: list[tuple[str, object]]) -> dict:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("checkpoint contains a duplicate JSON field")
+    return fields
+
+
 def _fields(value: object, *names: str) -> dict:
     if not isinstance(value, dict) or value.keys() != set(names):
         raise ValueError(f"expected an object with fields {', '.join(names)}")
@@ -69,13 +76,24 @@ class MlpCheckpoint:
     scale: tuple[float, ...]
     layers: tuple[_Layer, _Layer, _Layer]
 
+    @property
+    def width(self) -> int:
+        return len(self.layers[0].bias)
+
     @classmethod
     def load(cls, path: Path) -> "MlpCheckpoint":
         return cls.loads(path.read_bytes())
 
     @classmethod
     def loads(cls, text: str | bytes) -> "MlpCheckpoint":
-        data = _fields(json.loads(text), "schema_version", "normalization", "layers")
+        if isinstance(text, bytes):
+            text = text.decode("utf-8")
+        data = _fields(
+            json.loads(text, object_pairs_hook=_unique_object),
+            "schema_version",
+            "normalization",
+            "layers",
+        )
         if type(data["schema_version"]) is not int or data["schema_version"] != 2:
             raise ValueError("expected checkpoint schema version 2")
         normalization = _fields(data["normalization"], "mean", "scale")

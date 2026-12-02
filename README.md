@@ -92,7 +92,7 @@ The study also examines executed shares per day and how the volatility differenc
 [Research protocol](docs/protocol.md) · [Machine-readable study design](research/protocol-v1.json) · [Research literature](docs/research/literature.md)
 
 Historical S&P 500 closes provide a reference for calibration. The Python pipeline splits the FRED series into a calibration period (2017–2022) and a holdout period (2023–2025).
-[S&P 500 data preparation](docs/sp500-calibration-data.md) · [Kaggle data and model artifacts](docs/data-and-kaggle.md)
+[S&P 500 data preparation](docs/sp500-calibration-data.md) · [Kaggle data and model artifacts](docs/data-and-kaggle.md) · [Prepare and submit a private GPU training job](docs/kaggle-training-workflow.md)
 
 ## Development
 

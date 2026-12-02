@@ -5,6 +5,7 @@
 import argparse
 import json
 import math
+import os
 import platform
 import random
 import statistics
@@ -47,12 +48,24 @@ class ReplayBatch:
     premium: Tensor
 
     @classmethod
-    def from_episodes(cls, episodes: Sequence[ReplayEpisode]) -> "ReplayBatch":
+    def from_episodes(
+        cls, episodes: Sequence[ReplayEpisode], *, device: str | torch.device = "cpu"
+    ) -> "ReplayBatch":
         return cls(
-            torch.tensor([episode.spot for episode in episodes], dtype=torch.float64),
-            torch.tensor([episode.vol_observed for episode in episodes], dtype=torch.float64),
-            torch.tensor([episode.strike for episode in episodes], dtype=torch.float64),
-            torch.tensor([episode.premium_per_share for episode in episodes], dtype=torch.float64),
+            torch.tensor(
+                [episode.spot for episode in episodes], dtype=torch.float64, device=device
+            ),
+            torch.tensor(
+                [episode.vol_observed for episode in episodes], dtype=torch.float64, device=device
+            ),
+            torch.tensor(
+                [episode.strike for episode in episodes], dtype=torch.float64, device=device
+            ),
+            torch.tensor(
+                [episode.premium_per_share for episode in episodes],
+                dtype=torch.float64,
+                device=device,
+            ),
         )
 
     def select(self, indices: Tensor) -> "ReplayBatch":
@@ -67,7 +80,7 @@ class ReplayBatch:
         episodes, closes = self.spot.shape
         costs = len(commissions)
         shape = (costs, episodes, closes - 1)
-        days = torch.arange(closes - 1, 0, -1, dtype=self.spot.dtype)
+        days = torch.arange(closes - 1, 0, -1, dtype=self.spot.dtype, device=self.spot.device)
         return (
             (self.spot[:, :-1] / self.strike[:, None]).log().expand(shape),
             (days / days_per_year).expand(shape),
@@ -77,22 +90,29 @@ class ReplayBatch:
 
 
 class FixturePolicy(nn.Module):
-    def __init__(self, train: ReplayBatch, terms: ReplayConfig, commissions: Tensor) -> None:
+    def __init__(
+        self, train: ReplayBatch, terms: ReplayConfig, commissions: Tensor, *, width: int = WIDTH
+    ) -> None:
         super().__init__()
+        if FEATURES != FEATURE_NAMES:
+            raise ValueError("checkpoint feature order differs from scalar replay")
         moneyness, years, vol, cost = train.feature_inputs(terms.days_per_year, commissions)
         # Position is endogenous. Keep its raw dimensionless scale and the sign convention.
         rows = torch.stack(
             (moneyness, years, vol, torch.zeros_like(vol), torch.zeros_like(vol), cost),
             dim=-1,
         ).reshape(-1, len(FEATURES))
-        self.register_buffer("mean", rows.mean(dim=0))
+        mean = rows.mean(dim=0)
         scale = rows.std(dim=0, correction=0)
+        if not (mean.isfinite().all() and scale.isfinite().all()):
+            raise ValueError("non-finite train normalization")
+        self.register_buffer("mean", mean)
         self.register_buffer("scale", torch.where(scale == 0, 1, scale))
         self.layers = nn.ModuleList(
             (
-                nn.Linear(len(FEATURES), WIDTH, dtype=torch.float64),
-                nn.Linear(WIDTH, WIDTH, dtype=torch.float64),
-                nn.Linear(WIDTH, 1, dtype=torch.float64),
+                nn.Linear(len(FEATURES), width, dtype=torch.float64),
+                nn.Linear(width, width, dtype=torch.float64),
+                nn.Linear(width, 1, dtype=torch.float64),
             )
         )
 
@@ -105,9 +125,12 @@ class FixturePolicy(nn.Module):
     def checkpoint(self) -> dict:
         return {
             "schema_version": 2,
-            "normalization": {"mean": self.mean.tolist(), "scale": self.scale.tolist()},
+            "normalization": {"mean": self.mean.cpu().tolist(), "scale": self.scale.cpu().tolist()},
             "layers": [
-                {"weights": layer.weight.tolist(), "bias": layer.bias.tolist()}
+                {
+                    "weights": layer.weight.detach().cpu().tolist(),
+                    "bias": layer.bias.detach().cpu().tolist(),
+                }
                 for layer in self.layers
             ],
         }
@@ -126,7 +149,7 @@ def normalized_pnl(
     """Differentiable short-call replay, one batched forward pass per decision."""
     moneyness, years, vol, cost = batch.feature_inputs(terms.days_per_year, commissions)
     costs, episodes, horizon = cost.shape
-    position = torch.full((costs, episodes), opening_position, dtype=batch.spot.dtype)
+    position = batch.spot.new_full((costs, episodes), opening_position)
     cash = (opening_cash + batch.premium * terms.size_shares).expand_as(position)
     opening_equity = opening_cash + opening_position * batch.spot[:, 0]
     direction = torch.ones_like(position)
@@ -155,16 +178,45 @@ def normalized_pnl(
     return pnl / (batch.spot[:, 0] * terms.size_shares)
 
 
-def _risk(pnl: Tensor) -> Tensor:
+def risk_by_commission(pnl: Tensor) -> Tensor:
     # A detached centering offset preserves the softmax gradient, including ties.
     worst = pnl.amin(dim=1, keepdim=True).detach()
     scaled_losses = -RISK_AVERSION * (pnl - worst)
-    risks = (
+    return (
         -worst.squeeze(1)
         + (torch.logsumexp(scaled_losses, dim=1) - math.log(pnl.shape[1])) / RISK_AVERSION
     )
-    # Divide before summing so finite group risks cannot overflow the mean.
-    return (risks / pnl.shape[0]).sum()
+
+
+def mean_commission_risk(risks: Tensor) -> Tensor:
+    # Keep every term in [-1, 1] so reduction order cannot overflow the mean.
+    # Detach the scale to preserve a uniform gradient, including ties.
+    scale = risks.detach().abs().amax().clamp_min(1.0)
+    return (risks / scale).mean() * scale
+
+
+def _risk(pnl: Tensor) -> Tensor:
+    return mean_commission_risk(risk_by_commission(pnl))
+
+
+def fit_batch(
+    model: FixturePolicy,
+    optimizer: torch.optim.Optimizer,
+    batch: ReplayBatch,
+    terms: ReplayConfig,
+    commissions: Tensor,
+) -> None:
+    optimizer.zero_grad(set_to_none=True)
+    loss = _risk(normalized_pnl(model, batch, terms, commissions))
+    if not torch.isfinite(loss):
+        raise ValueError("non-finite training loss")
+    loss.backward()
+    if any(
+        parameter.grad is None or not parameter.grad.isfinite().all()
+        for parameter in model.parameters()
+    ):
+        raise ValueError("missing or non-finite training gradient")
+    optimizer.step()
 
 
 def _episode(seed: int) -> ReplayEpisode:
@@ -189,8 +241,6 @@ def _verify(
     episodes: Sequence[ReplayEpisode],
     commissions: Tensor,
 ) -> dict:
-    if FEATURES != FEATURE_NAMES:
-        raise ValueError("checkpoint feature order differs from scalar replay")
     # Exercise no fill, partial fills, funding, opening position and both limits.
     terms = ReplayConfig(
         commission=0,
@@ -222,25 +272,25 @@ def _verify(
     }
     tensor = normalized_pnl(
         model,
-        ReplayBatch.from_episodes(episodes),
+        ReplayBatch.from_episodes(episodes, device=commissions.device),
         terms,
         commissions,
         opening_cash=-20,
         opening_position=2,
-        fill_fractions=torch.tensor(fractions),
+        fill_fractions=commissions.new_tensor(fractions),
     )
-    expected_pnl = torch.tensor(list(scalar.values()), dtype=torch.float64)
+    expected_pnl = commissions.new_tensor(list(scalar.values()))
     torch.testing.assert_close(tensor, expected_pnl, atol=1e-12, rtol=0)
     torch.testing.assert_close(
         _risk(tensor),
-        torch.tensor(entropic_risk(scalar), dtype=torch.float64),
+        commissions.new_tensor(entropic_risk(scalar)),
         atol=1e-12,
         rtol=0,
     )
     targets = checkpoint.target_fractions(rows)
     torch.testing.assert_close(
-        model(torch.tensor(rows, dtype=torch.float64)),
-        torch.tensor(targets, dtype=torch.float64),
+        model(commissions.new_tensor(rows)),
+        commissions.new_tensor(targets),
         atol=1e-12,
         rtol=0,
     )
@@ -263,31 +313,27 @@ def _write_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload, allow_nan=False, indent=2) + "\n", encoding="utf-8")
 
 
-def run_fixture(output: Path) -> None:
+def run_fixture(output: Path, *, device: str = "cpu") -> None:
+    if device not in ("cpu", "cuda"):
+        raise ValueError("fixture device must be cpu or cuda")
+    if device == "cuda":
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+        if not torch.cuda.is_available():
+            raise ValueError("CUDA fixture requested but no CUDA device is available")
     torch.manual_seed(SEED)
     torch.set_num_threads(1)
     torch.use_deterministic_algorithms(True)
-    train = ReplayBatch.from_episodes([_episode(seed) for seed in TRAIN_SEEDS])
+    train = ReplayBatch.from_episodes([_episode(seed) for seed in TRAIN_SEEDS], device=device)
     validation_episodes = [_episode(seed) for seed in VALIDATION_SEEDS]
-    validation = ReplayBatch.from_episodes(validation_episodes)
-    commissions = torch.tensor(COMMISSION_GRID, dtype=torch.float64)
-    model = FixturePolicy(train, TERMS, commissions)
+    validation = ReplayBatch.from_episodes(validation_episodes, device=device)
+    commissions = torch.tensor(COMMISSION_GRID, dtype=torch.float64, device=device)
+    model = FixturePolicy(train, TERMS, commissions).to(device)
     initial = tuple(parameter.detach().clone() for parameter in model.parameters())
     optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE)
     epoch_metrics = []
     for _ in range(EPOCHS):
         for indices in torch.randperm(len(TRAIN_SEEDS)).split(BATCH_SIZE):
-            optimizer.zero_grad(set_to_none=True)
-            loss = _risk(normalized_pnl(model, train.select(indices), TERMS, commissions))
-            if not torch.isfinite(loss):
-                raise ValueError("non-finite training loss")
-            loss.backward()
-            if any(
-                parameter.grad is None or not parameter.grad.isfinite().all()
-                for parameter in model.parameters()
-            ):
-                raise ValueError("missing or non-finite training gradient")
-            optimizer.step()
+            fit_batch(model, optimizer, train.select(indices.to(device)), TERMS, commissions)
         with torch.no_grad():
             epoch_metrics.append(
                 {
@@ -334,8 +380,8 @@ def run_fixture(output: Path) -> None:
             "runtime": {
                 "python": platform.python_version(),
                 "pytorch": torch.__version__,
-                "cuda": torch.version.cuda,
-                "device": "cpu",
+                "cuda": torch.version.cuda if device == "cuda" else None,
+                "device": str(next(model.parameters()).device),
             },
             "metrics": epoch_metrics,
             "checks": checks,
