@@ -136,6 +136,15 @@
 Потребители результата должны учитывать nullable `estimate` и `bootstrap_ci`;
 формат входных run metrics v2 не изменён.
 
+## Run row validation
+
+Direct construction and JSON loading enforce the same v2 rules. Matrix analysis also
+revalidates existing row objects before indexing them by policy, cost and uint64 seed.
+Drawdown, the no-trade day share, the unfilled hedge demand share and the zero-booked-fee
+share are in `[0, 1]`. Equity coverage cannot exceed the observed window. With full coverage, the sign of the minimum equity must agree with
+the number of negative-equity days. A positive completed-contract count requires all
+three error metrics, with the fixture exception described below.
+
 ## Rust journal v1 fixture rows
 
 The experiment registry writes a version 2 metrics row with `fixture_only: true` for each

@@ -57,8 +57,8 @@ def _make_row(
         no_trade_day_share=0.01,
         unfilled_hedge_demand_share=0.02,
         limit_hit_count=0,
-        negative_equity_days=0,
-        min_hedger_equity=10.0,
+        negative_equity_days=None,
+        min_hedger_equity=None,
         mean_open_calls_shares=400.0,
         zero_booked_fee_share=0.0 if cost_bps > 0 else None,
     )
@@ -419,3 +419,11 @@ def test_fixture_analysis_keeps_nonprotocol_calendars_explicit():
     assert all(
         r.n_complete_pairs == 2 and r.n_missing_pairs == 0 for r in result.descriptive_contrasts
     )
+
+
+def test_analysis_validates_preexisting_typed_rows_before_using_them():
+    row = _make_row(policy="bs", cost_bps=10, seed=7, vol=0.2, turnover=100)
+    # Restoring a legacy instance can bypass the current dataclass constructor.
+    object.__setattr__(row, "schema_version", 1)
+    with pytest.raises(ValueError, match="schema"):
+        analyze_protocol_matrix([row], mode="fixture", bootstrap_resamples=10)

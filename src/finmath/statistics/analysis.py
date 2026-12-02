@@ -731,8 +731,9 @@ def analyze_protocol_matrix(
     if c0_bps not in cost_grid:
         raise ValueError("c0_bps must be included in cost_bps_grid")
 
+    # Restored row objects may predate the current constructor checks.
     parsed: list[RunMetricsRow] = [
-        row if isinstance(row, RunMetricsRow) else RunMetricsRow.from_dict(dict(row))
+        replace(row) if isinstance(row, RunMetricsRow) else RunMetricsRow.from_dict(dict(row))
         for row in rows
     ]
 

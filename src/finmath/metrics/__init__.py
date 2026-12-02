@@ -20,9 +20,15 @@ ALLOWED_POLICIES = frozenset({"bs", "leland", "band", "dl"})
 
 
 def _check_finite(value: float, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float) or not isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, int | float):
         raise ValueError(f"{name} must be a finite real number")
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError as error:
+        raise ValueError(f"{name} must be a finite real number") from error
+    if not isfinite(number):
+        raise ValueError(f"{name} must be a finite real number")
+    return number
 
 
 def _check_nonnegative(value: float, name: str) -> float:
@@ -30,6 +36,24 @@ def _check_nonnegative(value: float, name: str) -> float:
     if val < 0.0:
         raise ValueError(f"{name} must be nonnegative")
     return val
+
+
+def _check_share(value: float, name: str) -> float:
+    val = _check_nonnegative(value, name)
+    if val > 1:
+        raise ValueError(f"{name} must be in [0, 1]")
+    return val
+
+
+def _check_schema_version(version: int) -> int:
+    if type(version) is not int or version != METRICS_SCHEMA_VERSION:
+        raise ValueError("metrics schema version 2 required; regenerate legacy summaries")
+    return version
+
+
+def _check_seed(seed: int) -> None:
+    if type(seed) is not int or not 0 <= seed < 2**64:
+        raise ValueError("seed must be a uint64 integer")
 
 
 def _check_positive(value: float, name: str) -> float:
@@ -160,6 +184,84 @@ class RunMetricsRow:
     schema_version: int = METRICS_SCHEMA_VERSION
     fixture_only: bool = False
 
+    def __post_init__(self) -> None:
+        _check_schema_version(self.schema_version)
+        if type(self.fixture_only) is not bool:
+            raise ValueError("fixture_only must be a boolean")
+        if not isinstance(self.policy, str) or self.policy not in ALLOWED_POLICIES:
+            raise ValueError(f"policy must be one of {sorted(ALLOWED_POLICIES)}")
+        _check_seed(self.seed)
+        _check_int(self.cost_bps, "cost_bps")
+        _check_int(self.burn_in_days, "burn_in_days")
+        _check_int(self.observed_days, "observed_days", minimum=2)
+        _check_int(self.days_per_year, "days_per_year", minimum=1)
+        _check_int(self.hedger_count, "hedger_count", minimum=1)
+        _check_int(self.complete_contracts_count, "complete_contracts_count")
+        _check_int(self.incomplete_contracts_excluded, "incomplete_contracts_excluded")
+        if self.limit_hit_count is not None or not self.fixture_only:
+            _check_int(self.limit_hit_count, "limit_hit_count")
+
+        # Keep v2's real-valued fields as floats even when JSON encodes an integer.
+        for name, check in (
+            ("annualized_realized_volatility", _check_nonnegative),
+            ("executed_shares_per_day", _check_nonnegative),
+            ("hedger_executed_shares_per_day", _check_nonnegative),
+            ("dollar_volume_per_day", _check_nonnegative),
+            ("total_commission_paid", _check_nonnegative),
+            ("mean_open_calls_shares", _check_nonnegative),
+            ("net_pnl_observed", _check_finite),
+            ("net_pnl_per_hedger", _check_finite),
+            ("max_drawdown", _check_share),
+            ("no_trade_day_share", _check_share),
+        ):
+            object.__setattr__(self, name, check(getattr(self, name), name))
+        for name, check in (
+            ("lifetime_net_pnl", _check_finite),
+            ("hedging_error_mean", _check_finite),
+            ("hedging_error_rmse", _check_nonnegative),
+            ("hedging_error_tail_loss", _check_finite),
+            ("min_hedger_equity", _check_finite),
+            ("unfilled_hedge_demand_share", _check_share),
+            ("zero_booked_fee_share", _check_share),
+        ):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, check(value, name))
+        if self.cost_bps == 0 and self.zero_booked_fee_share is not None:
+            raise ValueError("zero_booked_fee_share requires positive cost_bps")
+        self._validate_contract_errors()
+        self._validate_equity_coverage()
+
+    def _validate_contract_errors(self) -> None:
+        errors = (self.hedging_error_mean, self.hedging_error_rmse, self.hedging_error_tail_loss)
+        if all(value is None for value in errors):
+            # A fixture journal can identify settlements without per-contract P&L.
+            if self.complete_contracts_count and not self.fixture_only:
+                raise ValueError("complete contracts require all three hedging error metrics")
+            return
+        if not self.complete_contracts_count or any(value is None for value in errors):
+            raise ValueError(
+                "contract error metrics require complete contracts and all three values"
+            )
+
+    def _validate_equity_coverage(self) -> None:
+        _check_int(self.equity_observed_days, "equity_observed_days")
+        if self.equity_observed_days > self.observed_days:
+            raise ValueError("equity_observed_days cannot exceed observed_days")
+        if self.equity_observed_days < self.observed_days:
+            if self.negative_equity_days is not None or self.min_hedger_equity is not None:
+                raise ValueError(
+                    "equity diagnostics have incomplete or inconsistent daily coverage"
+                )
+            return
+        days = _check_int(self.negative_equity_days, "negative_equity_days")
+        if self.min_hedger_equity is None:
+            raise ValueError("full equity coverage requires min_hedger_equity")
+        if days > self.observed_days or (days > 0) != (self.min_hedger_equity < 0):
+            raise ValueError(
+                "negative_equity_days must agree with observed_days and min_hedger_equity"
+            )
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a flat JSON-safe mapping with exact uint64 decimal seed string."""
         return {
@@ -199,108 +301,41 @@ class RunMetricsRow:
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> RunMetricsRow:
         """Deserialize from a flat mapping produced by to_dict()."""
-        if payload.get("schema_version") != METRICS_SCHEMA_VERSION:
-            raise ValueError("metrics schema version 2 required; regenerate legacy summaries")
-        fixture_only = payload.get("fixture_only", False)
-        if type(fixture_only) is not bool:
-            raise ValueError("fixture_only must be a boolean")
+        version = _check_schema_version(payload.get("schema_version"))
         raw_seed = payload["seed"]
-        if isinstance(raw_seed, str):
-            seed = int(raw_seed, 10)
-        elif type(raw_seed) is int:
-            seed = raw_seed
-        else:
-            raise ValueError("seed must be an int or base-10 string")
+        seed = int(raw_seed, 10) if isinstance(raw_seed, str) else raw_seed
         return cls(
-            schema_version=int(payload.get("schema_version", METRICS_SCHEMA_VERSION)),
-            fixture_only=fixture_only,
-            policy=str(payload["policy"]),
-            cost_bps=_check_int(payload["cost_bps"], "cost_bps", minimum=0),
-            seed=_check_int(seed, "seed", minimum=0),
-            burn_in_days=_check_int(payload["burn_in_days"], "burn_in_days", minimum=0),
-            observed_days=_check_int(payload["observed_days"], "observed_days", minimum=2),
-            days_per_year=_check_int(payload["days_per_year"], "days_per_year", minimum=1),
-            hedger_count=_check_int(payload["hedger_count"], "hedger_count", minimum=1),
-            annualized_realized_volatility=_check_nonnegative(
-                payload["annualized_realized_volatility"], "annualized_realized_volatility"
-            ),
-            executed_shares_per_day=_check_nonnegative(
-                payload["executed_shares_per_day"], "executed_shares_per_day"
-            ),
-            hedger_executed_shares_per_day=_check_nonnegative(
-                payload["hedger_executed_shares_per_day"], "hedger_executed_shares_per_day"
-            ),
-            dollar_volume_per_day=_check_nonnegative(
-                payload["dollar_volume_per_day"], "dollar_volume_per_day"
-            ),
-            total_commission_paid=_check_nonnegative(
-                payload["total_commission_paid"], "total_commission_paid"
-            ),
-            net_pnl_observed=_check_finite(payload["net_pnl_observed"], "net_pnl_observed"),
-            net_pnl_per_hedger=_check_finite(payload["net_pnl_per_hedger"], "net_pnl_per_hedger"),
-            lifetime_net_pnl=(
-                None
-                if payload.get("lifetime_net_pnl") is None
-                else _check_finite(payload["lifetime_net_pnl"], "lifetime_net_pnl")
-            ),
-            complete_contracts_count=_check_int(
-                payload["complete_contracts_count"], "complete_contracts_count", minimum=0
-            ),
-            incomplete_contracts_excluded=_check_int(
-                payload["incomplete_contracts_excluded"], "incomplete_contracts_excluded", minimum=0
-            ),
-            hedging_error_mean=(
-                None
-                if payload.get("hedging_error_mean") is None
-                else _check_finite(payload["hedging_error_mean"], "hedging_error_mean")
-            ),
-            hedging_error_rmse=(
-                None
-                if payload.get("hedging_error_rmse") is None
-                else _check_nonnegative(payload["hedging_error_rmse"], "hedging_error_rmse")
-            ),
-            hedging_error_tail_loss=(
-                None
-                if payload.get("hedging_error_tail_loss") is None
-                else _check_finite(payload["hedging_error_tail_loss"], "hedging_error_tail_loss")
-            ),
-            max_drawdown=_check_nonnegative(payload["max_drawdown"], "max_drawdown"),
-            no_trade_day_share=_check_nonnegative(
-                payload["no_trade_day_share"], "no_trade_day_share"
-            ),
-            unfilled_hedge_demand_share=(
-                None
-                if payload.get("unfilled_hedge_demand_share") is None
-                else _check_nonnegative(
-                    payload["unfilled_hedge_demand_share"], "unfilled_hedge_demand_share"
-                )
-            ),
-            limit_hit_count=(
-                None
-                if fixture_only and payload["limit_hit_count"] is None
-                else _check_int(payload["limit_hit_count"], "limit_hit_count", minimum=0)
-            ),
-            negative_equity_days=(
-                None
-                if payload["negative_equity_days"] is None
-                else _check_int(payload["negative_equity_days"], "negative_equity_days", minimum=0)
-            ),
-            equity_observed_days=_check_int(
-                payload["equity_observed_days"], "equity_observed_days", minimum=0
-            ),
-            min_hedger_equity=(
-                None
-                if payload.get("min_hedger_equity") is None
-                else _check_finite(payload["min_hedger_equity"], "min_hedger_equity")
-            ),
-            mean_open_calls_shares=_check_nonnegative(
-                payload["mean_open_calls_shares"], "mean_open_calls_shares"
-            ),
-            zero_booked_fee_share=(
-                None
-                if payload.get("zero_booked_fee_share") is None
-                else _check_nonnegative(payload["zero_booked_fee_share"], "zero_booked_fee_share")
-            ),
+            schema_version=version,
+            fixture_only=payload.get("fixture_only", False),
+            policy=payload["policy"],
+            cost_bps=payload["cost_bps"],
+            seed=seed,
+            burn_in_days=payload["burn_in_days"],
+            observed_days=payload["observed_days"],
+            days_per_year=payload["days_per_year"],
+            hedger_count=payload["hedger_count"],
+            annualized_realized_volatility=payload["annualized_realized_volatility"],
+            executed_shares_per_day=payload["executed_shares_per_day"],
+            hedger_executed_shares_per_day=payload["hedger_executed_shares_per_day"],
+            dollar_volume_per_day=payload["dollar_volume_per_day"],
+            total_commission_paid=payload["total_commission_paid"],
+            net_pnl_observed=payload["net_pnl_observed"],
+            net_pnl_per_hedger=payload["net_pnl_per_hedger"],
+            lifetime_net_pnl=payload.get("lifetime_net_pnl"),
+            complete_contracts_count=payload["complete_contracts_count"],
+            incomplete_contracts_excluded=payload["incomplete_contracts_excluded"],
+            hedging_error_mean=payload.get("hedging_error_mean"),
+            hedging_error_rmse=payload.get("hedging_error_rmse"),
+            hedging_error_tail_loss=payload.get("hedging_error_tail_loss"),
+            max_drawdown=payload["max_drawdown"],
+            no_trade_day_share=payload["no_trade_day_share"],
+            unfilled_hedge_demand_share=payload.get("unfilled_hedge_demand_share"),
+            limit_hit_count=payload["limit_hit_count"],
+            negative_equity_days=payload["negative_equity_days"],
+            equity_observed_days=payload["equity_observed_days"],
+            min_hedger_equity=payload.get("min_hedger_equity"),
+            mean_open_calls_shares=payload["mean_open_calls_shares"],
+            zero_booked_fee_share=payload.get("zero_booked_fee_share"),
         )
 
 
@@ -406,7 +441,7 @@ def summarize_run(
     if policy not in ALLOWED_POLICIES:
         raise ValueError(f"policy must be one of {sorted(ALLOWED_POLICIES)}")
     _check_int(cost_bps, "cost_bps", minimum=0)
-    _check_int(seed, "seed", minimum=0)
+    _check_seed(seed)
     _check_int(burn_in_days, "burn_in_days", minimum=0)
     _check_int(observed_days, "observed_days", minimum=2)
     _check_int(days_per_year, "days_per_year", minimum=1)

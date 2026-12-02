@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from math import log, sqrt
 
 import pytest
@@ -316,3 +317,89 @@ def test_equity_diagnostics_require_daily_minimum_coverage(minima):
         assert row.negative_equity_days == 1
         assert row.min_hedger_equity == -10
     assert RunMetricsRow.from_dict(row.to_dict()) == row
+
+
+@pytest.fixture
+def measured_row() -> RunMetricsRow:
+    return summarize_run(
+        policy="bs",
+        cost_bps=5,
+        seed=7,
+        burn_in_days=0,
+        observed_days=2,
+        daily_records=[DailyMarketRecord(i, 100, 1, hedger_min_equity=1 - i) for i in range(3)],
+        contracts=[ContractOutcome(0, 2, 1, 100, 2)],
+    )
+
+
+@pytest.mark.parametrize("as_mapping", [False, True], ids=["constructor", "mapping"])
+@pytest.mark.parametrize(
+    ("updates", "field"),
+    [
+        ({"schema_version": 1}, "schema"),
+        ({"schema_version": 2.0}, "schema"),
+        ({"policy": "unregistered"}, "policy"),
+        ({"seed": 2**64}, "seed"),
+        ({"seed": -1}, "seed"),
+        ({"seed": True}, "seed"),
+        ({"fixture_only": 1}, "fixture_only"),
+        ({"observed_days": True}, "observed_days"),
+        ({"annualized_realized_volatility": -0.5}, "annualized_realized_volatility"),
+        ({"net_pnl_per_hedger": 10**400}, "net_pnl_per_hedger"),
+        ({"net_pnl_per_hedger": float("inf")}, "net_pnl_per_hedger"),
+        ({"hedging_error_mean": float("nan")}, "hedging_error_mean"),
+        ({"max_drawdown": 1.01}, "max_drawdown"),
+        ({"no_trade_day_share": 2}, "no_trade_day_share"),
+        ({"unfilled_hedge_demand_share": 1.1}, "unfilled_hedge_demand_share"),
+        ({"zero_booked_fee_share": 1.1}, "zero_booked_fee_share"),
+        ({"cost_bps": 0, "zero_booked_fee_share": 0}, "zero_booked_fee_share"),
+        ({"limit_hit_count": None}, "limit_hit_count"),
+        ({"negative_equity_days": 2200}, "negative_equity_days"),
+        ({"equity_observed_days": 3}, "equity_observed_days"),
+        ({"equity_observed_days": 1}, "equity"),
+        ({"negative_equity_days": None}, "equity"),
+        ({"min_hedger_equity": None}, "equity"),
+        ({"negative_equity_days": 0}, "equity"),
+        ({"complete_contracts_count": 0}, "contract"),
+        ({"hedging_error_rmse": None}, "contract"),
+        ({"fixture_only": True, "hedging_error_mean": None}, "contract"),
+    ],
+)
+def test_invalid_run_rows_are_rejected_at_construction(measured_row, as_mapping, updates, field):
+    with pytest.raises(ValueError, match=field):
+        if as_mapping:
+            RunMetricsRow.from_dict({**measured_row.to_dict(), **updates})
+        else:
+            replace(measured_row, **updates)
+
+
+def test_run_row_accepts_uint64_and_share_boundaries(measured_row):
+    for seed, share in ((0, 0.0), (2**64 - 1, 1.0)):
+        row = replace(
+            measured_row,
+            seed=seed,
+            no_trade_day_share=share,
+            unfilled_hedge_demand_share=share,
+            zero_booked_fee_share=share,
+        )
+        assert row.to_dict()["seed"] == str(seed)
+        assert RunMetricsRow.from_dict(row.to_dict()) == row
+    with pytest.raises(ValueError, match="seed"):
+        RunMetricsRow.from_dict({**measured_row.to_dict(), "seed": str(2**64)})
+
+
+def test_legacy_mapping_reports_the_schema_before_reading_v2_fields():
+    with pytest.raises(ValueError, match="schema"):
+        RunMetricsRow.from_dict({"schema_version": 1})
+
+
+def test_settlements_without_errors_require_a_fixture_row(measured_row):
+    unmeasured = {
+        "hedging_error_mean": None,
+        "hedging_error_rmse": None,
+        "hedging_error_tail_loss": None,
+    }
+    fixture = replace(measured_row, fixture_only=True, **unmeasured)
+    assert RunMetricsRow.from_dict(fixture.to_dict()) == fixture
+    with pytest.raises(ValueError, match="complete contracts"):
+        replace(fixture, fixture_only=False)
