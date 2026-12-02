@@ -1,5 +1,6 @@
 # AI assistance: OpenAI ChatGPT. The reference and simulated statistics are synthetic.
 import json
+import shutil
 import subprocess
 import sys
 from copy import deepcopy
@@ -260,3 +261,18 @@ def test_cli_reads_namespace_and_split_from_the_supplied_protocol(tmp_path: Path
 
 def test_exploratory_score_accepts_fixture_seeds() -> None:
     assert evaluate(snapshot(), {"42": snapshot()}, ["42"])["loss"] == 0
+
+
+def test_standalone_package_ranks_using_the_bundled_protocol(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site = tmp_path / "site"
+    package = Path(__file__).resolve().parents[2] / "src/finmath"
+    shutil.copytree(package, site / "finmath")
+    monkeypatch.setenv("PYTHONPATH", str(site))
+    monkeypatch.chdir(tmp_path)
+    meta = {"source": {"raw_sha256": "a" * 64}, "splits": {"calibration": snapshot()}}
+    grid = {"seeds": ["10000"], "candidates": {"base": {"10000": snapshot()}}}
+    result = _run_cli(tmp_path, "rank", meta, grid)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["selected"] == "base"

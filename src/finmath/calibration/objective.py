@@ -10,7 +10,7 @@ from statistics import fmean
 
 from finmath.data_release import MAX_SEED, parse_seeds
 
-DEFAULT_PROTOCOL = Path(__file__).resolve().parents[3] / "research/protocol-v1.json"
+DEFAULT_PROTOCOL = Path(__file__).resolve().parents[1] / "protocol-v1.json"
 ACF_LAGS = (1, 5, 20)
 METRICS = ("annualized_volatility", "p05", "p95", *(f"abs_return_acf_{lag}" for lag in ACF_LAGS))
 

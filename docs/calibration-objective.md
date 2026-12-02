@@ -40,9 +40,8 @@ loss разрешается по идентификатору кандидата
 
 The protocol assigns seeds `10000–10049` to fit and `10050–10099` to holdout.
 Each command accepts a nonempty subset of its range. Holdout also checks the
-fit seeds in the saved selection. Both commands use the checkout's
-`research/protocol-v1.json` by default. For a standalone installation,
-pass `--protocol /path/to/research/protocol-v1.json` to either command.
+fit seeds in the saved selection. Both commands default to the bundled copy
+of `research/protocol-v1.json`. Use `--protocol PATH` to select a study protocol explicitly.
 
 В каждом fit-run после burn-in берём 1 509 торговых доходностей, в holdout-run — 752.
 Эти длины соответствуют объёму FRED-периодов. AR/EWMA-оценка в прототипе и
