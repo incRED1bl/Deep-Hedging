@@ -1,12 +1,14 @@
 # AI assistance: OpenAI Codex, 2026-11-28 (diagnostic regression tests).
 
 import json
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
 
-from finmath.hedge_diagnostics import HedgeDay, read_hedge_trace, render_svg
+from finmath.hedge_diagnostics import HedgeDay, main, read_hedge_trace, render_svg
+from finmath.market_handoff import _verify_figures
 
 
 @pytest.fixture
@@ -27,6 +29,7 @@ def journal(tmp_path: Path) -> Path:
         [{"type": "opening", "agent": 160, "net_lots": 0}],
         metadata={
             "seed": 1702,
+            "burn_in_days": 5,
             "lot_size_micros": 10000,
             "one_way_commission": 0.001,
             "population": {
@@ -86,3 +89,70 @@ def test_missing_day_before_window_fails(journal: Path) -> None:
     (journal / "0000000005.json").unlink()
     with pytest.raises(FileNotFoundError, match="0000000005.json"):
         read_hedge_trace(journal, agent=160, start=6, end=8)
+
+
+def test_verify_separate_panels_from_the_journal_cli(journal, monkeypatch):
+    scenario = "validation-1702-dl-10bps"
+    window = {"scenario_id": scenario, "first_step": 6, "last_step": 8, "hedger_id": 160}
+    windows, files = {}, {}
+    for kind in ("positions", "trades"):
+        name = f"{kind}.svg"
+        windows[name] = window | {"measurements": [kind]}
+        path = journal / name
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "hedge_diagnostics",
+                str(journal),
+                "--agent",
+                "160",
+                "--start",
+                "6",
+                "--end",
+                "8",
+                "--label",
+                scenario,
+                "--measurements",
+                kind,
+                "--handoff",
+                "--output",
+                str(path),
+            ],
+        )
+        main()
+        files[name] = path.read_bytes()
+    assert b"Step 6: 0.61 shares" in files["positions.svg"]
+    assert b"Executed trades" not in files["positions.svg"]
+    assert b"Step 6: Sold 0.07 shares" in files["trades.svg"]
+    assert b"Step 8: Sold 0.2 shares" in files["trades.svg"]
+    assert b"Closing position" not in files["trades.svg"]
+
+    observations = {}
+    for step, opening, closing in [(5, 68, 61), (6, 61, 61), (7, 61, 41)]:
+        day = json.loads((journal / f"{step + 1:010d}.json").read_bytes())
+        observations[step, 160] = {
+            "opening_lots": opening,
+            "closing_lots": closing,
+            "fills": day["postings"],
+        }
+    args = (
+        {"figures": list(files), "figure_windows": windows},
+        files,
+        {
+            scenario: {
+                "scenario_id": scenario,
+                "seed": "1702",
+                "requested": {"one_way_commission": 0.001},
+            }
+        },
+        {"burn_in_days": 5, "observed_days": 3, "instrument": {"lot_size_micros": 10_000}},
+        {scenario: observations},
+    )
+    _verify_figures(*args)
+    observations[6, 160]["opening_lots"] = 60
+    with pytest.raises(ValueError, match="discontinuous figure position at close 6"):
+        _verify_figures(*args)
+    del observations[6, 160]
+    with pytest.raises(ValueError, match="missing figure observation"):
+        _verify_figures(*args)
