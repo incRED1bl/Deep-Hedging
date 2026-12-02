@@ -434,6 +434,35 @@ def test_default_prepares_and_validates_without_kaggle_or_trainer(
     assert calls == [(tmp_path / "local-only", RELEASE)] * 2
 
 
+def test_training_metadata_example_matches_prepared_job(committed_sources, tmp_path, monkeypatch):
+    _, commit = committed_sources
+    templates = Path(__file__).resolve().parents[1] / "kaggle/templates"
+    job = json.loads((templates / "training-job.json.example").read_bytes())
+    job["source_commit"] = commit
+    job["kernel"]["owner"] = "example"
+    job["dataset"].update(RELEASE, local_path="release", mount=MOUNT)
+    config = tmp_path / "training-job.json"
+    config.write_text(json.dumps(job))
+
+    # Use the real preparation path without requiring the full research dataset.
+    monkeypatch.setattr(k, "validate_release", lambda directory, release: None)
+    workflow.main(["--config", str(config), "prepare"])
+    staged_metadata = json.loads((tmp_path / job["paths"]["stage"] / k.METADATA).read_bytes())
+
+    example = (templates / "kernel-metadata.json.example").read_text()
+    substitutions = {
+        "REPLACE_WITH_TIM_KAGGLE_USERNAME": job["kernel"]["owner"],
+        "REPLACE_WITH_KERNEL_SLUG": job["kernel"]["slug"],
+        "REPLACE_WITH_KERNEL_TITLE_MATCHING_SLUG": job["kernel"]["title"],
+        "REPLACE_WITH_DATASET_OWNER": RELEASE["dataset"].split("/")[0],
+        "REPLACE_WITH_FROZEN_TRAIN_VALIDATION_SLUG": RELEASE["release_id"],
+        "REPLACE_WITH_DATASET_VERSION": str(RELEASE["dataset_version"]),
+    }
+    for placeholder, value in substitutions.items():
+        example = example.replace(placeholder, value)
+    assert json.loads(example) == staged_metadata
+
+
 def test_prepare_rejects_bad_config_before_local_or_remote_work(release_job, tmp_path):
     config, job = release_job
     job["training"]["epochs"] = 4

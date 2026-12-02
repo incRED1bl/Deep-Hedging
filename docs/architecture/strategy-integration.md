@@ -92,18 +92,18 @@ To reproduce the original implementation on `73df086`, copy the benchmark target
 
 The checked-in fixture covers the version 2 JSON object layout, round-trip parsing of binary64 values, and compensated summation of the products before adding the bias. The Rust tests run by default in `policy_batch` and check target shares and exact signed submitted lots, including when no order is submitted.
 
-From the Rust repository root, use CPython 3.12 and the Python source tree containing both the #48 `MlpCheckpoint` and #9 booked replay to verify the fixture.
+From the repository root, run the verifier with the repository's pinned CPython 3.12 environment. It uses the local checkpoint loader and booked replay to check the fixture.
 
 ```sh
-PYTHONPATH=/path/to/python-checkout/src python3.12 scripts/verify_checkpoint_order_parity.py
+uv run --locked python scripts/verify_checkpoint_order_parity.py
 ```
 
 ### Compare the exported checkpoint with Python
 
-With the #12 Python source on `PYTHONPATH`, point `NEURAL_CHECKPOINT` at its portable checkpoint and `NEURAL_REFERENCE` at a temporary JSON output path. The reference covers all five commission rates, no active call, both exposure signs, expiration, zero volatility, and partial positions measured in shares.
+From the repository root, export `NEURAL_CHECKPOINT` with the path to a version 2 portable checkpoint and `NEURAL_REFERENCE` with a temporary JSON output path. The reference covers all five commission rates, no active call, both exposure signs, expiration, zero volatility, and partial positions measured in shares.
 
 ```sh
-python - <<'PYTHON'
+uv run --locked python - <<'PYTHON'
 import json
 import math
 import os
