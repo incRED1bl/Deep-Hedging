@@ -6,12 +6,13 @@ Regularized incomplete beta uses the continued fraction DLMF 8.17.22
 
 from __future__ import annotations
 
-from math import exp, inf, isfinite, lgamma, log, log1p, sqrt
+from math import exp, expm1, inf, isfinite, lgamma, log, log1p, sqrt
 from sys import float_info
 
 _FPMIN = 1e-300
 _EPS = 1e-15
 _MAX_ITER = 500
+_LOG_TWO = log(2.0)
 
 
 def _betacf(a: float, b: float, x: float) -> float:
@@ -76,16 +77,27 @@ def regularized_incomplete_beta(x: float, a: float, b: float) -> float:
     return exp(_log_regularized_beta(x, log(x), a, b))
 
 
-def _student_t_log_tail(magnitude: float, df: float) -> float:
-    """Log probability above a nonnegative t, including subnormal tails."""
+def _student_t_log_twice_tail(magnitude: float, df: float) -> float:
+    """Return log(2 * P(T > magnitude)) for positive magnitude."""
+    half_df = 0.5 * df
     scaled_t = magnitude / sqrt(df)
-    ratio = 1.0 / (1.0 + scaled_t * scaled_t)
+    squared_t = scaled_t * scaled_t
+    if squared_t < 1.5 / (half_df + 1.0):
+        # Inside the direct beta branch for I_y(1/2, df/2), form y without
+        # subtracting from 1. This preserves the probability mass from -t to t.
+        ratio = squared_t / (1.0 + squared_t)
+        log_ratio = 2.0 * log(magnitude) - log(df) if ratio < float_info.min else log(ratio)
+        center_mass = exp(_log_regularized_beta(ratio, log_ratio, 0.5, half_df))
+        if center_mass < 1.0:
+            return log1p(-center_mass)
+
+    ratio = 1.0 / (1.0 + squared_t)
     # For subnormal ratios, 1 + t²/df equals t²/df to floating-point precision.
     if ratio < float_info.min:
         log_ratio = log(df) - 2.0 * log(magnitude)
     else:
         log_ratio = log(ratio)
-    return _log_regularized_beta(ratio, log_ratio, 0.5 * df, 0.5) - log(2.0)
+    return _log_regularized_beta(ratio, log_ratio, half_df, 0.5)
 
 
 def student_t_cdf(t_value: float, df: float) -> float:
@@ -100,7 +112,11 @@ def student_t_cdf(t_value: float, df: float) -> float:
         raise ValueError("t_value must not be NaN")
     if t_value == 0.0:
         return 0.5
-    tail = exp(_student_t_log_tail(abs(t_value), df))
+    log_twice_tail = _student_t_log_twice_tail(abs(t_value), df)
+    if log_twice_tail > -_LOG_TWO:
+        half_center_mass = -0.5 * expm1(log_twice_tail)
+        return 0.5 - half_center_mass if t_value < 0.0 else 0.5 + half_center_mass
+    tail = exp(log_twice_tail - _LOG_TWO)
     return tail if t_value < 0.0 else 1.0 - tail
 
 
@@ -114,10 +130,12 @@ def student_t_ppf(probability: float, df: float) -> float:
         return 0.0
 
     lower_half = probability < 0.5
-    log_target = log(probability if lower_half else 1.0 - probability)
+    tail_probability = probability if lower_half else 1.0 - probability
+    # Doubling makes the log target approach 0 with the offset from the median.
+    log_target = log(2.0 * tail_probability)
     lo = 0.0
     hi = 1.0
-    while _student_t_log_tail(hi, df) > log_target:
+    while _student_t_log_twice_tail(hi, df) > log_target:
         if hi == float_info.max:
             raise OverflowError("student_t_ppf overflowed bracket search")
         lo, hi = hi, min(2.0 * hi, float_info.max)
@@ -126,7 +144,7 @@ def student_t_ppf(probability: float, df: float) -> float:
         mid = lo + 0.5 * (hi - lo)
         if mid == lo or mid == hi:
             break
-        if _student_t_log_tail(mid, df) > log_target:
+        if _student_t_log_twice_tail(mid, df) > log_target:
             lo = mid
         else:
             hi = mid

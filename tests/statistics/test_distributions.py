@@ -70,6 +70,22 @@ def test_student_t_ppf_preserves_cauchy_tail(p: float) -> None:
     assert student_t_ppf(p, 1) == pytest.approx(expected, rel=1e-12)
 
 
+@pytest.mark.parametrize(
+    "p", [nextafter(0.5, 0.0), 0.4999999999, 0.5000000001, nextafter(0.5, 1.0)]
+)
+@pytest.mark.parametrize("df", [1, 2])
+def test_student_t_cdf_and_ppf_resolve_values_near_median(p: float, df: int) -> None:
+    # Construct the quantile independently from the closed-form inverse.
+    offset = p - 0.5
+    if df == 1:
+        expected = tan(pi * offset)
+    else:
+        mass = 2.0 * offset
+        expected = mass * sqrt(2.0 / (1.0 - mass * mass))
+    assert student_t_cdf(expected, df) == p
+    assert student_t_ppf(p, df) == pytest.approx(expected, rel=1e-12, abs=0)
+
+
 def test_boundary_and_invalid_distribution_inputs() -> None:
     assert regularized_incomplete_beta(0.0, 2.0, 3.0) == 0.0
     assert regularized_incomplete_beta(1.0, 2.0, 3.0) == 1.0
