@@ -337,3 +337,52 @@ fn cash(money: Money) -> Value {
         std::str::from_utf8(&currency).expect("currency identifiers contain uppercase ASCII");
     json!({"currency": code, "units": money.amount().get()})
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn retry_replaces_a_torn_suffix_without_repeating_the_previous_step() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("market-append-{}-{nonce}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let mut chunks = Chunks::default();
+        chunks.append(&directory, 0, b"{\"step\":0}\n").unwrap();
+        let path = directory.join("0000000000.jsonl");
+        assert!(chunks.append(&directory, 0, b"{\"step\":0}\n").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{\"step\":0}\n");
+
+        // Leave bytes from an interrupted day, then make the actual write fail
+        // through a read-only handle. The retry has to truncate and seek.
+        let mut writer = chunks.file.take().unwrap();
+        writer.write_all(b"{\"uncommitted_payload\":").unwrap();
+        chunks.file = Some(File::open(&path).unwrap());
+        assert!(chunks.append(&directory, 1, b"{\"step\":1}\n").is_err());
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            b"{\"step\":0}\n{\"uncommitted_payload\":"
+        );
+        chunks.file = Some(writer);
+        // Continue through the next rollover to check that retry kept the step count.
+        let mut expected = b"{\"step\":0}\n".to_vec();
+        for step in 1..=CHUNK_DAYS {
+            let record = format!("{{\"step\":{step}}}\n");
+            chunks.append(&directory, step, record.as_bytes()).unwrap();
+            if step < CHUNK_DAYS {
+                expected.extend_from_slice(record.as_bytes());
+            } else {
+                let next_chunk = directory.join(format!("{step:010}.jsonl"));
+                assert_eq!(fs::read(next_chunk).unwrap(), record.as_bytes());
+            }
+        }
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        drop(chunks);
+        fs::remove_dir_all(directory).unwrap();
+    }
+}
