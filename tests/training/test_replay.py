@@ -3,7 +3,9 @@
 AI assistance: ChatGPT. Expected amounts come from hand calculation and #5.
 """
 
+import json
 from math import cosh, inf, log, nextafter
+from pathlib import Path
 from sys import float_info
 
 import pytest
@@ -121,17 +123,24 @@ def test_booked_partial_fills_truncate_decimal_fraction(
 
 
 @pytest.mark.parametrize("sign", [1, -1])
-def test_directional_target_matches_market_position_cap_and_alias_boundaries(sign):
+def test_requested_lots_match_market_on_either_side_of_position_limit(sign):
+    orders = Path(__file__).resolve().parents[1] / "fixtures/position-limited-orders.json"
+    for order in json.loads(orders.read_text()):
+        target = sign * order["target_shares"]
+        requested = sign * order["requested_lots"]
+        assert _directional_target_lots(target, 0, 10_000) == requested
+        assert _directional_target_lots(nextafter(target, 0.0), 0, 10_000) == requested - sign
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_directional_target_matches_market_fractional_and_alias_boundaries(sign):
     # The binary64 image of the 0.3-share boundary lies inside the exact third lot.
-    assert _directional_target_lots(sign * 0.3, 0, 100_000, 2) == sign * 2
-    assert _directional_target_lots(sign * 0.3, 0, 100_000, 3) == sign * 3
+    assert _directional_target_lots(sign * 0.3, 0, 100_000) == sign * 3
 
     # These neighboring micro-lots share a binary64 image. Use the exact boundary.
     opening = (1 << 43) * 1_000_000
     aliased = nextafter(float(1 << 43), inf)
-    assert _directional_target_lots(sign * aliased, sign * opening, 1, 2**63 - 1) == sign * (
-        opening + 1953
-    )
+    assert _directional_target_lots(sign * aliased, sign * opening, 1) == sign * (opening + 1953)
 
 
 def test_booked_partial_fill_preserves_integer_lots_beyond_float_precision():
