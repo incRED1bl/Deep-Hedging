@@ -314,8 +314,8 @@ AI-assisted фрагменты отмечаются непосредственн
     (*Numerical Recipes*, §6.4, modified Lentz's method) и сверена с замкнутыми
     формулами `df = 1, 2` и табличными квантилями.
 - **Rust-модули (`crates/market-sim/`):**
-  - `domain/market.rs`, `domain/market/auction.rs`,
-    `domain/accounting/ledger/issued_ids.rs`, `infrastructure/neural_policy.rs`,
+  - `src/domain/market.rs`, `src/domain/market/auction.rs`,
+    `src/domain/accounting/ledger/issued_ids.rs`, `src/infrastructure/neural_policy.rs`,
     `benches/market_steps.rs` — AI-assisted фрагменты отмечены на уровне модулей и
     функций с привязкой к соответствующим unit/permutation/regression-тестам и сверке
     балансов и исполнений.
@@ -330,5 +330,6 @@ AI-assisted фрагменты отмечаются непосредственн
 - [x] По каждому источнику записаны задача, метод, результат, применение и границы переноса.
 - [x] Направления `H1/H2/H3` опираются на ссылки до начала исследовательских запусков.
 - [x] Перекрёстная проверка источников Тим (`@incRED1bl`) ↔ Федя (`@Perf0rator4`): PR #42 одобрен `@incRED1bl` (`443b7a7`), PR #44 одобрен `@Perf0rator4` и `@bani2016up` (`311e6af`).
-- [x] Перекрёстная проверка источников Даня (`@bani2016up`) ↔ Лев (`@Levonidor`): PR #35 одобрен `@bani2016up` (`46a960e`).
+- [x] Проверка источников Льва (`@Levonidor`, `[B11]`, `[B12]`) Даней (`@bani2016up`): PR #35 одобрен `@bani2016up` (`46a960e`).
+- [ ] Проверка источников Дани (`@bani2016up`) Львом (`@Levonidor`): открыто (отдельного PR с источниками от `@bani2016up` в #3 пока нет).
 - [ ] Проверка цитирования всех 16 источников в итоговом собранном отчёте (#20): `[B1]`–`[B14]` уже процитированы в черновиках разделов; `[B15]`–`[B16]` сведены в библиографию и подлежат цитированию в тексте #20.
