@@ -119,6 +119,12 @@ mod tests {
         assert_eq!(scenario.cash_decimal_places.get(), 2);
         assert_eq!(scenario.cash_decimal_places.units_per_currency(), 100);
         assert!(CashDecimalPlaces::new(10).is_err());
+        let mut invalid_shocks = scenario;
+        invalid_shocks.shock_scales.trend_private = -0.01;
+        assert_eq!(
+            invalid_shocks.validate(),
+            Err(DomainError::InvalidValue("shock_scales.trend_private"))
+        );
         let mut no_days = scenario;
         no_days.observed_days = TradingDays::new(0);
         assert_eq!(
