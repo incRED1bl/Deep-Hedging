@@ -4,7 +4,7 @@ The [architecture blueprint](blueprint.md) describes module ownership. This docu
 
 ## Configuration and units
 
-The [version 1 JSON fixture](../../crates/market-sim/tests/fixtures/simulation-config.json) is accepted by `market_sim::infrastructure::config::parse_scenario`. The reader rejects unknown fields and schema versions. Each run has one instrument and one quote currency.
+The [version 1 JSON fixture](../../crates/market-sim/tests/fixtures/simulation-config.json) is accepted by `market_sim::infrastructure::config::parse_scenario`. The scenario and its nested records must be JSON objects with named fields. Field order is arbitrary. The reader rejects unknown fields and schema versions. Each run has one instrument and one quote currency.
 
 | Input or value | Unit and fixture |
 | --- | --- |
