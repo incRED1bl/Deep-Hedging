@@ -1,6 +1,11 @@
 # AI assistance: OpenAI Codex (synthetic export fixture).
+import csv
 import json
+import math
+import shutil
+import statistics
 import subprocess
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -13,12 +18,30 @@ from finmath.training_input import load_training_release
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize("defect", [None, "final seed", "missing close", "extra close"])
+@pytest.mark.parametrize(
+    "defect",
+    [
+        None,
+        "final seed",
+        "missing close",
+        "extra close",
+        "legacy config",
+        "unknown model",
+        "stale exporter",
+    ],
+)
 def test_replay_payload_stages_verified_paths_or_rejects_bad_inputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, defect: str | None
 ) -> None:
     np = pytest.importorskip("numpy")
     config = ROOT / "crates/market-sim/tests/fixtures/integrated-scenario.json"
+    if defect in {"legacy config", "unknown model"}:
+        settings = json.loads(config.read_bytes())
+        settings.pop("observed_volatility_model", None)
+        if defect == "unknown model":
+            settings["observed_volatility_model"] = "ewma_094"
+        config = tmp_path / "config.json"
+        config.write_text(json.dumps(settings))
     calibration = tmp_path / "calibration.json"
     calibration.write_text('{"status":"uncalibrated_fixture"}', encoding="utf-8")
     card = tmp_path / "DATA_CARD.md"
@@ -32,7 +55,13 @@ def test_replay_payload_stages_verified_paths_or_rejects_bad_inputs(
 
     calls = []
 
-    def export(command, *, stdout, **kwargs):
+    def export(command, **kwargs):
+        if command[1] == "--observed-volatility-model":
+            model = (
+                "ewma_094" if defect == "stale exporter" else "rolling_sample_sd_log_returns_20_v1"
+            )
+            return subprocess.CompletedProcess(command, 0, stdout=model + "\n", stderr="")
+        stdout = kwargs["stdout"]
         executable, scenario, seeds = map(Path, command)
         assert executable != binary
         assert executable.read_bytes() == binary.read_bytes()
@@ -57,22 +86,27 @@ def test_replay_payload_stages_verified_paths_or_rejects_bad_inputs(
         train_seeds=train,
         validation_seeds=validation,
     )
-    if defect:
+    if defect and defect != "legacy config":
         message = {
             "final seed": "validation: seeds must be within",
             "missing close": "expected seed 20001, close 519",
             "extra close": "contains extra observations",
+            "stale exporter": "observed_volatility_model",
+            "unknown model": "observed_volatility_model",
         }[defect]
         with pytest.raises(ValueError, match=message):
             generate_payload(target, **options)
         assert not target.exists()
-        if defect == "final seed":
+        if defect in {"final seed", "stale exporter", "unknown model"}:
             assert not calls
         return
 
     generate_payload(target, **options)
     assert calls == ["train-seeds.json", "validation-seeds.json"]
-    assert sha256_file(binary) in (target / "DATA_CARD.md").read_text()
+    assert (target / "simulation-config.json").read_bytes() == config.read_bytes()
+    generation = (target / "DATA_CARD.md").read_text()
+    assert sha256_file(binary) in generation
+    assert "rolling_sample_sd_log_returns_20_v1" in generation
     mount, pin = tmp_path / "mount", tmp_path / "pin.json"
     stage_release(
         target,
@@ -95,3 +129,30 @@ def test_replay_payload_stages_verified_paths_or_rejects_bad_inputs(
     assert json.loads((mount / "calibration.json").read_bytes()) == {
         "status": "uncalibrated_fixture"
     }
+
+
+@pytest.mark.skipif(shutil.which("cargo") is None, reason="requires the Rust replay exporter")
+def test_rust_replay_volatility_matches_the_exported_closes(tmp_path: Path) -> None:
+    config = json.loads(
+        (ROOT / "crates/market-sim/tests/fixtures/integrated-scenario.json").read_bytes()
+    )
+    config.update(burn_in_days=0, trading_days_per_year=365, initial_annualized_volatility=0.37)
+    config["call"]["maturity_days"] = 42
+    scenario = tmp_path / "scenario.json"
+    scenario.write_text(json.dumps(config))
+    seeds = tmp_path / "seeds.json"
+    seeds.write_text('["20001"]')
+    exporter = ["cargo", "run", "--locked", "--example", "export_replay_paths", "--"]
+    output = subprocess.check_output([*exporter, scenario, seeds], cwd=ROOT, text=True)
+    rows = list(csv.DictReader(output.splitlines()))
+    assert [int(row["step"]) for row in rows] == list(range(43))
+    closes = [int(row["close_ticks"]) for row in rows]
+    returns = [math.log(current / previous) for previous, current in pairwise(closes)]
+    assert len(set(returns)) > 1
+    for step, row in enumerate(rows):
+        expected = (
+            0.37 if step < 20 else statistics.stdev(returns[step - 20 : step]) * math.sqrt(365)
+        )
+        assert float(row["annualized_volatility"]) == pytest.approx(expected, rel=1e-12, abs=1e-14)
+    model = subprocess.check_output([*exporter, "--observed-volatility-model"], cwd=ROOT, text=True)
+    assert model.strip() == config["observed_volatility_model"]
