@@ -4,6 +4,7 @@ use std::error::Error;
 use std::fs;
 use std::io::{self, Write};
 
+use market_sim::application::market_day::OBSERVED_VOLATILITY_MODEL;
 use market_sim::application::simulation::{DayRecord, JournalSink, Simulation};
 use market_sim::domain::classical::{ClassicalMethod, ClassicalPolicy};
 use market_sim::infrastructure::config::parse_scenario;
@@ -19,8 +20,17 @@ impl JournalSink for DiscardJournal {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [option] = args.as_slice()
+        && option == "--observed-volatility-model"
+    {
+        println!("{OBSERVED_VOLATILITY_MODEL}");
+        return Ok(());
+    }
     let [config, seed_file] = args.as_slice() else {
-        return Err("usage: export_replay_paths CONFIG.json SEEDS.json".into());
+        return Err(
+            "usage: export_replay_paths CONFIG.json SEEDS.json | --observed-volatility-model"
+                .into(),
+        );
     };
     let mut scenario = parse_scenario(&fs::read_to_string(config)?)?;
     let seeds: Vec<String> = serde_json::from_slice(&fs::read(seed_file)?)?;

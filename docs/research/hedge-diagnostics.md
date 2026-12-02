@@ -11,7 +11,7 @@ Both figures use the bundled 200-agent scenario, the prototype MLP checkpoint, a
 | 1701 | 160 | 6–35 | [Position and executed trades](hedge-diagnostics/seed-1701.svg) |
 | 1702 | 160 | 6–35 | [Position and executed trades](hedge-diagnostics/seed-1702.svg) |
 
-In the seed 1702 run, the hedger's position stays flat on step 7. On step 8, nine sales total 0.20 shares and reduce the position from 0.61 to 0.41 shares. These figures show fills produced by synthetic weights. Explaining a gap between the target and executed position also requires the submitted orders, available liquidity and option terms.
+In the seed 1702 run, the hedger's position stays flat on step 7. On step 8, ten sales total 0.23 shares and reduce the position from 0.61 to 0.38 shares. These figures show fills produced by synthetic weights. Explaining a gap between the target and executed position also requires the submitted orders, available liquidity and option terms.
 
 For validation, record run and model identifiers, seed, policy, commission, hedger and plot window before inspecting the results. Policies sharing a seed receive common external shocks. Their orders can still produce different prices and fills.
 
