@@ -103,6 +103,10 @@ def test_planned_training_to_market_handoff(tmp_path, monkeypatch, capsys):
         if r["policy"] == "band"
     )
     script = Path(__file__).resolve().parents[1] / "scripts/prepare_market_cell.py"
+    launch_cell_without_handoff = (
+        'import runpy, sys; sys.modules["finmath.market_handoff"] = None; '
+        'sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name="__main__")'
+    )
     for policy in ("dl", "band"):
         scenario_id = f"validation-30017-{policy}-10bps"
         cell = next(cell for cell in cells if cell["scenario_id"] == scenario_id)
@@ -111,6 +115,8 @@ def test_planned_training_to_market_handoff(tmp_path, monkeypatch, capsys):
             subprocess.check_output(
                 [
                     sys.executable,
+                    "-c",
+                    launch_cell_without_handoff,
                     str(script),
                     "--handoff",
                     str(output),

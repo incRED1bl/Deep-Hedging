@@ -11,20 +11,20 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 from finmath.data_release import parse_finite_json
-from finmath.freeze_fixture import (
-    FEE_KEYS,
-    FEES_BPS,
-    SHA256,
-    VALIDATION_SEEDS,
-    normalization_sha256,
-    verify_validation_selection,
-)
 from finmath.mlp_checkpoint import MlpCheckpoint
 from finmath.training.preflight import (
     CHECKPOINT_EPOCHS,
     DAYS_PER_YEAR,
     REPLAY_HORIZON,
     TRAIN_SEEDS,
+)
+from finmath.validation_evidence import (
+    FEE_KEYS,
+    FEES_BPS,
+    SHA256,
+    VALIDATION_SEEDS,
+    normalization_sha256,
+    verify_validation_selection,
 )
 from finmath.validation_selection import ReplayResult, _evaluate
 

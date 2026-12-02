@@ -13,9 +13,9 @@ from tempfile import TemporaryDirectory
 
 from finmath import kaggle_kernel, training_artifacts
 from finmath.data_release import parse_finite_json, sha256_file
-from finmath.freeze_fixture import normalization_sha256
 from finmath.kaggle_job import Job, read_job
 from finmath.training.preflight import REPLAY_HORIZON, TRAIN_SEEDS, VALIDATION_SEEDS
+from finmath.validation_evidence import normalization_sha256
 from finmath.validation_selection import CHECKPOINTS, FEES_BPS, Checkpoint, Episode, ReplayResult
 
 PLAN_NAME = "plan.json"

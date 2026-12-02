@@ -6,6 +6,8 @@ import json
 import math
 import platform
 import struct
+import subprocess
+import sys
 from itertools import product
 from pathlib import Path
 from zipfile import ZipFile
@@ -13,7 +15,12 @@ from zipfile import ZipFile
 import pytest
 
 from finmath.freeze_fixture import load_fixture, load_frozen
-from finmath.market_handoff import _bytes, _make_plan, _plan_provenance, _verify_run
+from finmath.market_evidence import (
+    _verify_run,
+    build_market_plan,
+    build_plan_provenance,
+    encode_evidence,
+)
 from finmath.metrics import DailyMarketRecord, summarize_run
 
 
@@ -386,7 +393,7 @@ def _mock_interactive_transfer(directory, manifest, release_files):
     files = manifest["files"]
     files["market-config.json"] = hashlib.sha256(config_data).hexdigest()
     config = json.loads(config_data)
-    provenance = _plan_provenance(
+    provenance = build_plan_provenance(
         market_commit=manifest["source_commit"],
         market_config_sha256=files["market-config.json"],
         release_provenance={
@@ -403,7 +410,9 @@ def _mock_interactive_transfer(directory, manifest, release_files):
         selection_sha256=files["selection.json"],
         normalization_sha256=manifest["normalization_sha256"],
     )
-    plan = _make_plan(config, json.loads((directory / "selection.json").read_bytes()), provenance)
+    plan = build_market_plan(
+        config, json.loads((directory / "selection.json").read_bytes()), provenance
+    )
     files["market-plan.json"] = _write_json(directory / "market-plan.json", plan)
     action_path = directory / "actions.json"
     actions = json.loads(action_path.read_bytes())
@@ -507,7 +516,7 @@ def _mock_interactive_transfer(directory, manifest, release_files):
                     "policy": policy,
                 },
             },
-            "effective_config_json": _bytes(effective).decode(),
+            "effective_config_json": encode_evidence(effective).decode(),
             "observations": [sample],
             "journal_sha256": hashlib.sha256(identifier.encode()).hexdigest(),
             "contract_outcomes": [
@@ -577,7 +586,7 @@ def _mock_interactive_transfer(directory, manifest, release_files):
                 "journal_sha256": source_row["journal_sha256"],
                 "applied": cell["requested"],
                 "metrics": metrics,
-                "source_record_sha256": hashlib.sha256(_bytes(source_row)).hexdigest(),
+                "source_record_sha256": hashlib.sha256(encode_evidence(source_row)).hexdigest(),
             }
         )
     actions["records"] = records
@@ -659,6 +668,121 @@ def test_loads_research_contract_with_mock_provenance(research_bundle):
     model = _load_research(research_bundle)
     [fraction] = model.target_fractions([[0.1, 10 / 252, 0.2, 0.3, 1, 0.004]])
     assert 0 < fraction < 1
+
+
+def test_research_freeze_cli_does_not_import_handoff(research_bundle):
+    directory, manifest, release = research_bundle
+    pin = _write_json(directory / "manifest.json", manifest)
+    code = (
+        'import runpy, sys; sys.modules["finmath.market_handoff"] = None; '
+        'runpy.run_module("finmath.freeze_fixture", run_name="__main__")'
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(directory), pin, "--release", str(release)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Verified research bundle across 0, 5, 10, 20 and 40 bps.\n"
+
+
+def test_finalize_cli_verifies_staged_evidence_without_freeze_cli(
+    research_bundle, tmp_path_factory
+):
+    directory, manifest, release = research_bundle
+    transfer = tmp_path_factory.mktemp("transfer")
+    handoff = transfer / "handoff"
+    candidate = handoff / "candidate"
+    candidate.mkdir(parents=True)
+    files = manifest["files"]
+    candidate_files = {
+        name: files[name]
+        for name in ("checkpoint.json", "dataset-pin.json", "run.json", "selection.json")
+    }
+    for name in candidate_files:
+        (candidate / name).write_bytes((directory / name).read_bytes())
+    for name in ("provenance.json", "submission.json", "validation-pnl.json"):
+        candidate_files[name] = _write_json(candidate / name, {})
+    preparation_pin = _write_json(
+        candidate / "preparation.json",
+        {
+            "schema_version": 1,
+            "purpose": "validation_selected_candidate",
+            "final_test_included": False,
+            "kaggle": manifest["kaggle"],
+            "normalization_sha256": manifest["normalization_sha256"],
+            "files": candidate_files,
+        },
+    )
+    planned_files = {name: files[name] for name in ("market-config.json", "market-plan.json")}
+    for name in planned_files:
+        (handoff / name).write_bytes((directory / name).read_bytes())
+    handoff_pin = _write_json(
+        handoff / "handoff.json",
+        {
+            "schema_version": 1,
+            "purpose": "selected_candidate_market_handoff",
+            "split": "validation",
+            "final_test_included": False,
+            "candidate_preparation_sha256": preparation_pin,
+            "files": planned_files,
+        },
+    )
+    evidence = transfer / "evidence"
+    evidence.mkdir()
+    evidence_file = evidence / "interactive-validation.json"
+    for name in (evidence_file.name, "actions.json", "positions-and-trades.svg"):
+        (evidence / name).write_bytes((directory / name).read_bytes())
+    output = transfer / "freeze"
+    code = (
+        'import runpy, sys; sys.modules["finmath.freeze_fixture"] = None; '
+        'runpy.run_module("finmath.market_handoff", run_name="__main__")'
+    )
+
+    def finalize(evidence_pin):
+        return subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                code,
+                "finalize",
+                "--handoff",
+                str(handoff),
+                "--handoff-sha256",
+                handoff_pin,
+                "--release",
+                str(release),
+                "--evidence",
+                str(evidence),
+                "--evidence-sha256",
+                evidence_pin,
+                "--market-source",
+                str(directory / "market-source.json"),
+                "--market-source-sha256",
+                files["market-source.json"],
+                "--output",
+                str(output),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    original_evidence = evidence_file.read_bytes()
+    changed_evidence = json.loads(original_evidence) | {"plan_sha256": "e" * 64}
+    rejected = finalize(_write_json(evidence_file, changed_evidence))
+    assert rejected.returncode == 1, rejected.stderr
+    assert "must come from the pinned research market and plan" in rejected.stderr
+    assert not output.exists()
+
+    evidence_file.write_bytes(original_evidence)
+    result = finalize(files[evidence_file.name])
+    assert result.returncode == 0, result.stderr
+    frozen_manifest = json.loads((output / "manifest.json").read_bytes())
+    assert frozen_manifest["files"] == files
+    assert frozen_manifest["handoff_sha256"] == handoff_pin
+    load_frozen(output, json.loads(result.stdout)["manifest_sha256"], release)
 
 
 @pytest.mark.parametrize("research_bundle", ["interactive_seeded"], indirect=True)
@@ -1000,7 +1124,7 @@ def test_market_transfer_verifies_original_runner_records(research_bundle, modif
     evidence = json.loads(evidence_path.read_bytes())
     evidence["source_sha256"] = manifest["files"][source_path.name]
     evidence["runs"][0]["source_record_sha256"] = hashlib.sha256(
-        _bytes(source["runs"][0])
+        encode_evidence(source["runs"][0])
     ).hexdigest()
     manifest["files"][evidence_path.name] = _write_json(evidence_path, evidence)
     with pytest.raises(ValueError, match=reason):
@@ -1023,7 +1147,7 @@ def booked_market_cell(research_bundle):
 
 def _verify_booked_cell(booked_market_cell):
     report, source, _, _ = booked_market_cell
-    report["source_record_sha256"] = hashlib.sha256(_bytes(source)).hexdigest()
+    report["source_record_sha256"] = hashlib.sha256(encode_evidence(source)).hexdigest()
     return _verify_run(*booked_market_cell)
 
 
@@ -1082,7 +1206,7 @@ def test_load_frozen_rechecks_large_cash_amounts_after_repinning(research_bundle
     files = manifest["files"]
     files[source_path.name] = _write_json(source_path, source)
     report["source_sha256"] = files[source_path.name]
-    run["source_record_sha256"] = hashlib.sha256(_bytes(booked)).hexdigest()
+    run["source_record_sha256"] = hashlib.sha256(encode_evidence(booked)).hexdigest()
     metrics = run["metrics"]
     metrics.update(
         net_pnl_observed=1_000_000, net_pnl_per_hedger=25_000, total_commission_paid=1_000_000
@@ -1202,7 +1326,7 @@ def test_load_frozen_accepts_runner_rounding_for_sampled_market_activity(researc
     files = manifest["files"]
     files[source_path.name] = _write_json(source_path, source)
     report["source_sha256"] = files[source_path.name]
-    run["source_record_sha256"] = hashlib.sha256(_bytes(booked)).hexdigest()
+    run["source_record_sha256"] = hashlib.sha256(encode_evidence(booked)).hexdigest()
     files[report_path.name] = _write_json(report_path, report)
     _load_research(research_bundle)
 

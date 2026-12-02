@@ -5,7 +5,7 @@ from zlib import compress, crc32
 
 import pytest
 
-from finmath.market_handoff import _valid_figure
+from finmath.market_evidence import _valid_figure
 
 _SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _PALETTE = b"\x00\x00\x00\xff\xff\xff"
