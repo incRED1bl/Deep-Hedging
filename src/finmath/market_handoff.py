@@ -15,7 +15,7 @@ from xml.etree import ElementTree
 from zipfile import BadZipFile
 
 from finmath.data_release import parse_finite_json, read_seeds, sha256_file, verify_release
-from finmath.experiments.market_fixture import POLICY_ARGUMENTS
+from finmath.experiments.market_fixture import POLICY_ARGUMENTS, effective_shock_scales
 from finmath.experiments.registry import POLICIES
 from finmath.finance import Instrument
 from finmath.finance.accounting import SHARE_SCALE
@@ -116,6 +116,8 @@ def _config(data: bytes) -> dict:
 
 def _match_release_config(config: dict, release: Path) -> None:
     released = _object(_file(release / "simulation-config.json"), "simulation-config.json")
+    if effective_shock_scales(config) != effective_shock_scales(released):
+        raise ValueError("market config shock_scales differs from the pinned release")
     for field in (
         "instrument",
         "limits",
@@ -602,6 +604,7 @@ def _opening(source: dict, cell: dict, config: dict) -> dict:
         opening["step"] != 0
         or opening["close_ticks"] != instrument["initial_close_ticks"]
         or metadata["seed"] != int(cell["seed"])
+        or effective_shock_scales(metadata) != effective_shock_scales(config)
         or any(
             metadata[field] != config[field]
             for field in (

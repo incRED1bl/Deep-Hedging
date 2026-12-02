@@ -33,6 +33,40 @@ impl HedgingPolicy for FiveShares {
 }
 
 #[test]
+fn shock_scales_require_a_complete_object_with_nonnegative_finite_coefficients() {
+    use serde_json::json;
+
+    let mut config: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    let scales = json!({
+        "public_fundamental": 0.02, "fundamentalist_private": 0.03,
+        "trend_private": 0.0, "noise_private": 0.04,
+    });
+    let assert_invalid = |config: &mut serde_json::Value, invalid| {
+        config["shock_scales"] = invalid;
+        assert!(parse_scenario(&config.to_string()).is_err());
+    };
+    assert_invalid(&mut config, json!(null));
+    assert_invalid(&mut config, json!([0.02, 0.03, 0.0, 0.04]));
+    for field in scales.as_object().unwrap().keys() {
+        let mut missing = scales.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert_invalid(&mut config, missing);
+        let mut negative = scales.clone();
+        negative[field] = json!(-0.1);
+        assert_invalid(&mut config, negative);
+    }
+    let mut unknown = scales.clone();
+    unknown["fundementalist_private"] = json!(0.02);
+    assert_invalid(&mut config, unknown);
+    config["shock_scales"] = scales;
+    let mut typed = parse_scenario(&config.to_string()).unwrap();
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        typed.shock_scales.public_fundamental = invalid;
+        assert!(typed.validate().is_err());
+    }
+}
+
+#[test]
 fn one_step_books_actual_fill_and_expiring_call_before_roll() {
     let scenario = parse_scenario(EXAMPLE).unwrap();
     let instrument = scenario.instrument;

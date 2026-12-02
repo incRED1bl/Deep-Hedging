@@ -74,6 +74,26 @@ def test_reads_actual_volume_fees_pnl_and_burn_in(tmp_path: Path) -> None:
     ]
 
 
+def test_opening_must_match_effective_shock_scales(tmp_path: Path) -> None:
+    write_journal(tmp_path)
+    scales = {
+        "public_fundamental": 0.04,
+        "fundamentalist_private": 0.008,
+        "trend_private": 0.008,
+        "noise_private": 0.012,
+    }
+    candidate = {**CONFIG, "shock_scales": scales}
+    with pytest.raises(ValueError, match="shock_scales differs"):
+        summarize_journal(tmp_path, candidate)
+    opening = tmp_path / "0000000000.json"
+    entry = json.loads(opening.read_bytes())
+    entry["metadata"]["shock_scales"] = scales
+    opening.write_text(json.dumps(entry))
+    summarize_journal(tmp_path, candidate)
+    with pytest.raises(ValueError, match="shock_scales differs"):
+        summarize_journal(tmp_path, CONFIG)
+
+
 def test_rejects_wrong_config_missing_steps_and_invalid_volume(tmp_path: Path) -> None:
     write_journal(tmp_path)
     with pytest.raises(ValueError, match="seed differs"):

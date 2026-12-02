@@ -1,3 +1,4 @@
+use crate::domain::agents::ShockScales;
 use crate::domain::market::{InstrumentSpec, OrderLimits};
 use crate::domain::units::{
     AnnualizedVolatility, ContractSize, DomainError, FundingRate, OneWayCommissionRate, PriceTicks,
@@ -51,6 +52,7 @@ pub struct CallSchedule {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scenario {
     pub seed: u64,
+    pub shock_scales: ShockScales,
     pub instrument: InstrumentSpec,
     pub cash_decimal_places: CashDecimalPlaces,
     pub initial_close: PriceTicks,
@@ -66,8 +68,22 @@ pub struct Scenario {
 }
 
 impl Scenario {
-    /// Ensure a typed configuration fits the simulator's time and agent address spaces.
+    /// Check the calibrated scales, time horizon and agent address space before a run.
     pub fn validate(&self) -> Result<(), DomainError> {
+        let scales = self.shock_scales;
+        for (field, scale) in [
+            ("shock_scales.public_fundamental", scales.public_fundamental),
+            (
+                "shock_scales.fundamentalist_private",
+                scales.fundamentalist_private,
+            ),
+            ("shock_scales.trend_private", scales.trend_private),
+            ("shock_scales.noise_private", scales.noise_private),
+        ] {
+            if !scale.is_finite() || scale < 0.0 {
+                return Err(DomainError::InvalidValue(field));
+            }
+        }
         self.burn_in
             .get()
             .checked_add(self.observed_days.get())

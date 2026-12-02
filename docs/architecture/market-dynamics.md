@@ -40,15 +40,32 @@ orders leave those addresses unchanged.
 
 The log fundamental receives a new public innovation at the opening step.
 It starts at the log initial close. Each step adds 1% of the gap to that
-initial value and 0.015 times the innovation. The fundamental supplies a
+initial value and the public innovation multiplied by its scenario amplitude (default 0.015). The fundamental supplies a
 signal to fundamentalists. The auction supplies the traded close.
 
-| Cohort | New signal |
+| Cohort | New signal at the default amplitudes |
 | --- | --- |
 | Fundamentalists | 0.60 × own previous signal + 0.40 × sensitivity × log fundamental gap + 0.008 × private innovation |
 | Trend traders | 0.70 × own previous signal + 0.30 × sensitivity × latest realized log return + 0.008 × private innovation |
 | Noise traders | 0.60 × own previous signal + 0.012 × private innovation |
 | Hedgers | Absolute target in shares, supplied in hedger ID order |
+
+Version 1 scenarios can set all four amplitudes in an optional `shock_scales` object.
+Omitting the object uses the values below. Each amplitude is a finite nonnegative number.
+Zero disables that innovation's contribution. Each run records the effective object in its opening journal metadata.
+
+```json
+"shock_scales": {
+  "public_fundamental": 0.015,
+  "fundamentalist_private": 0.008,
+  "trend_private": 0.008,
+  "noise_private": 0.012
+}
+```
+
+The public amplitude is measured in log-price units per daily draw.
+Private amplitudes use dimensionless signal units per daily draw for their respective cohorts.
+All four multiply uniform draws in `[-1, 1)` and leave shock addresses unchanged.
 
 The log fundamental gap is the log fundamental minus the log opening close.
 Sensitivity is 1 + 0.05 × (agent ID modulo 11). A background signal's sign

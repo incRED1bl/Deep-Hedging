@@ -13,8 +13,32 @@ from zipfile import ZipFile
 import pytest
 
 from finmath.freeze_fixture import load_fixture, load_frozen
-from finmath.market_handoff import _bytes, _make_plan, _plan_provenance, _verify_run
+from finmath.market_handoff import (
+    _bytes,
+    _make_plan,
+    _match_release_config,
+    _plan_provenance,
+    _verify_run,
+)
 from finmath.metrics import DailyMarketRecord, summarize_run
+
+
+def test_handoff_requires_the_pinned_replay_market_shock_scales(tmp_path):
+    fixture = Path(__file__).resolve().parents[1] / "crates/market-sim/tests/fixtures"
+    config = json.loads((fixture / "integrated-scenario.json").read_bytes())
+    original = {
+        "public_fundamental": 0.015,
+        "fundamentalist_private": 0.008,
+        "trend_private": 0.008,
+        "noise_private": 0.012,
+    }
+    (tmp_path / "simulation-config.json").write_text(json.dumps(config))
+    _match_release_config(config | {"shock_scales": original}, tmp_path)
+    candidate = config | {"shock_scales": original | {"public_fundamental": 0.04}}
+    with pytest.raises(ValueError, match="shock_scales differs"):
+        _match_release_config(candidate, tmp_path)
+    (tmp_path / "simulation-config.json").write_text(json.dumps(candidate))
+    _match_release_config(candidate, tmp_path)
 
 
 def _write_json(path, data):
@@ -953,6 +977,17 @@ def _replace_sample_with_five_lot_fill(row):
         (
             lambda row: row["opening"]["metadata"]["policy"].update(method="band"),
             "original market opening differ",
+        ),
+        (
+            lambda row: row["opening"]["metadata"].update(
+                shock_scales={
+                    "public_fundamental": 0.04,
+                    "fundamentalist_private": 0.008,
+                    "trend_private": 0.008,
+                    "noise_private": 0.012,
+                }
+            ),
+            "opening differs from the effective config",
         ),
         (lambda row: row["observations"][0].update(closing_lots=30), "booked execution sample"),
         (

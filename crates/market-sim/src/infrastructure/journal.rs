@@ -193,6 +193,12 @@ fn metadata_json(metadata: RunMetadata, policy: Option<PolicyProvenance<'_>>) ->
             "noise_traders": scenario.population.noise_traders,
             "hedgers": scenario.population.hedgers,
         },
+        "shock_scales": {
+            "public_fundamental": scenario.shock_scales.public_fundamental,
+            "fundamentalist_private": scenario.shock_scales.fundamentalist_private,
+            "trend_private": scenario.shock_scales.trend_private,
+            "noise_private": scenario.shock_scales.noise_private,
+        },
         "limits": {
             "max_order_lots": scenario.limits.max_order_lots().get(),
             "max_abs_position_lots": scenario.limits.max_abs_position_lots().get(),
