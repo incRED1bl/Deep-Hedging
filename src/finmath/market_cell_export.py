@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -53,7 +54,7 @@ def _journal_digest(directory: Path) -> str:
 
 
 class _CellEvidence:
-    def __init__(self, config: dict, cell: dict):
+    def __init__(self, config: dict, cell: dict, figure_windows: Sequence[Sequence[int]]):
         self.burn_in = config["burn_in_days"]
         self.currency = config["instrument"]["quote_currency"]
         self.cell = cell
@@ -61,11 +62,25 @@ class _CellEvidence:
         self.hedgers = range(
             sum(population.values()) - population["hedgers"], sum(population.values())
         )
+        last_close = self.burn_in + config["observed_days"]
+        self.figure_keys = set()
+        for agent, first, last in figure_windows:
+            if (
+                any(type(value) is not int for value in (agent, first, last))
+                or agent not in self.hedgers
+                or not self.burn_in <= first < last <= last_close
+            ):
+                raise ValueError(f"invalid figure window {(agent, first, last)}")
+            # Auction t+1 books the decision from close t. At burn-in the figure
+            # starts at that close's opening balance for the observed window.
+            first_observation = max(self.burn_in, first - 1)
+            self.figure_keys.update((step, agent) for step in range(first_observation, last))
         self.opening = {}
         self.initial_equity = {}
         self.active = {}
         self.contracts = []
         self.observations = {}
+        self.fill_samples = {}
         self.totals = dict.fromkeys(
             (
                 "hedger_requested_lots",
@@ -174,13 +189,14 @@ class _CellEvidence:
                     else "partial_fill_orders"
                 )
                 self.totals[case] += 1
-            if case in self.observations or (
+            key = (day["step"] - 1, agent)
+            if (case in self.fill_samples and key not in self.figure_keys) or (
                 self.cell["policy"] == "dl" and agent not in self.active
             ):
                 continue
             fills = fills_by_agent[agent]
             sample = {
-                "observation_step": day["step"] - 1,
+                "observation_step": key[0],
                 "hedger_id": agent,
                 **{
                     k: order[k]
@@ -207,15 +223,31 @@ class _CellEvidence:
                     features=order["features"],
                     target_fraction=order["target_fraction"],
                 )
-            self.observations[case] = sample
+            self.fill_samples.setdefault(case, key)
+            self.observations[key] = sample
+
+    def samples(self) -> list[dict]:
+        missing = self.figure_keys - self.observations.keys()
+        if missing:
+            raise ValueError(f"missing original figure observation {min(missing)}")
+        no_order = self.fill_samples.get(None)
+        if no_order is not None and len(self.fill_samples) > 1 and no_order not in self.figure_keys:
+            del self.observations[no_order]
+        return list(self.observations.values())
 
 
-def export_cell(config_path: Path, journal: Path, cell: dict) -> tuple[dict, dict, list[dict]]:
+def export_cell(
+    config_path: Path,
+    journal: Path,
+    cell: dict,
+    *,
+    figure_windows: Sequence[Sequence[int]] = (),
+) -> tuple[dict, dict, list[dict]]:
     """Produce and verify one source row, run row and its originally recorded DL actions."""
     config_data = _file(config_path, cell["effective_config_sha256"])
     config = _object(config_data, "effective market config")
+    evidence = _CellEvidence(config, cell, figure_windows)
     digest = _journal_digest(journal)
-    evidence = _CellEvidence(config, cell)
     metrics, _ = summarize_journal(
         journal,
         config,
@@ -225,8 +257,6 @@ def export_cell(config_path: Path, journal: Path, cell: dict) -> tuple[dict, dic
     )
     if _journal_digest(journal) != digest:
         raise ValueError("journal files changed during the export")
-    if len(evidence.observations) > 1:
-        evidence.observations.pop(None, None)
     source = {
         "scenario_id": cell["scenario_id"],
         "effective_config_json": config_data.decode("utf-8"),
@@ -234,7 +264,7 @@ def export_cell(config_path: Path, journal: Path, cell: dict) -> tuple[dict, dic
         "journal_sha256": digest,
         "contract_outcomes": evidence.contracts,
         "ledger_totals": evidence.totals,
-        "observations": list(evidence.observations.values()),
+        "observations": evidence.samples(),
     }
     tick = config["instrument"]["tick_value_per_share"]
     errors = aggregate_contract_errors(
@@ -305,6 +335,15 @@ def main() -> None:
     parser.add_argument("--handoff-sha256", required=True)
     parser.add_argument("--scenario-id", required=True)
     parser.add_argument("--cell-dir", type=Path, required=True)
+    parser.add_argument(
+        "--figure-window",
+        type=int,
+        nargs=3,
+        action="append",
+        default=[],
+        metavar=("HEDGER_ID", "FIRST_STEP", "LAST_STEP"),
+        help="Retain original observations for an inclusive figure window. Repeat as needed.",
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -316,7 +355,10 @@ def main() -> None:
         if len(cells) != 1:
             raise ValueError("expected exactly one matching validation cell")
         source, run, actions = export_cell(
-            args.cell_dir / "config.json", args.cell_dir / "journal", cells[0]
+            args.cell_dir / "config.json",
+            args.cell_dir / "journal",
+            cells[0],
+            figure_windows=args.figure_window,
         )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=args.output.parent) as temp:

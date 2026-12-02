@@ -51,6 +51,13 @@ Each action pairs the original six inputs and sigmoid output with the absolute t
 executor at close t, and the order, limits and booked fills from auction t+1.
 The exporter checks the cell against the handoff contract and replays its sampled checkpoint actions.
 
+For figures, add `--figure-window HEDGER_ID FIRST_STEP LAST_STEP` for each window in the cell.
+Use the same hedger and inclusive close bounds as `figure_windows` in the report.
+For example, `--figure-window 160 500 520` retains decisions from close 500 through close 519.
+Close 500 is the opening balance for the observed window. A later starting close also needs the
+preceding decision to account for its auction. The export keeps every decision needed by the
+windows, including closes with no fills, alongside the fill-outcome samples.
+
 Each seller holds one short call at a time. At expiry the booked payoff settles that call.
 The successor's premium equals its mark at issuance. The change in the seller's marked ledger
 P&L between the issue and expiry closes therefore includes the contract cash flows and marks

@@ -4,12 +4,14 @@
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from finmath import market_handoff
+from finmath import market_cell_export, market_handoff
 from finmath.finance import Instrument
+from finmath.hedge_diagnostics import read_hedge_trace
 from finmath.market_cell_export import export_cell
 from finmath.mlp_checkpoint import MlpCheckpoint
 
@@ -17,18 +19,21 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "crates/market-sim/tests/fixtures"
 
 
-def test_real_decision_survives_execution_and_export(tmp_path):
+@pytest.fixture
+def rust_cell(tmp_path):
+    cell_dir = tmp_path / "cell"
+    cell_dir.mkdir()
     config = json.loads((FIXTURES / "integrated-scenario.json").read_bytes())
     config.update(seed=30000, burn_in_days=20, observed_days=42)
     config["call"]["size_shares"] = 3
-    config_path = tmp_path / "config.json"
+    config_path = cell_dir / "config.json"
     config_path.write_bytes(market_handoff._bytes(config))
     checkpoint = tmp_path / "checkpoint.json"
     model = json.loads((FIXTURES / "checkpoint-order-parity.json").read_bytes())["cases"][1][
         "model"
     ]
     checkpoint.write_text(model)
-    journal = tmp_path / "journal"
+    journal = cell_dir / "journal"
     subprocess.run(
         [
             "cargo",
@@ -70,6 +75,12 @@ def test_real_decision_survives_execution_and_export(tmp_path):
             "checkpoint_sha256": market_handoff._sha(model.encode()),
         },
     }
+    return config_path, journal, cell, model
+
+
+def test_real_decision_survives_execution_and_export(rust_cell):
+    config_path, journal, cell, model = rust_cell
+    config = json.loads(config_path.read_bytes())
     source, run, actions = export_cell(config_path, journal, cell)
     samples = market_handoff._verify_run(run, source, cell, config)
     assert source["ledger_totals"]["complete_contracts_count"] == 46
@@ -130,3 +141,62 @@ def test_real_decision_survives_execution_and_export(tmp_path):
     day_path.write_bytes(market_handoff._bytes(day))
     with pytest.raises(ValueError, match="checkpoint inference"):
         export_cell(config_path, journal, cell)
+
+
+def test_export_retains_figure_windows_from_rust_journal(rust_cell, tmp_path, monkeypatch):
+    config_path, journal, cell, _ = rust_cell
+    config = json.loads(config_path.read_bytes())
+    source, _, _ = export_cell(config_path, journal, cell)
+    fill_samples = {
+        (record["observation_step"], record["hedger_id"]): record
+        for record in source["observations"]
+    }
+    output = tmp_path / "evidence"
+    monkeypatch.setattr(
+        market_cell_export,
+        "_read_handoff",
+        lambda *_: ({}, {market_handoff.PLAN_NAME: market_handoff._bytes({"cells": [cell]})}),
+    )
+    argv = [
+        "market_cell_export",
+        "--handoff",
+        str(tmp_path / "handoff"),
+        "--handoff-sha256",
+        "0" * 64,
+        "--scenario-id",
+        cell["scenario_id"],
+        "--cell-dir",
+        str(config_path.parent),
+        "--output",
+        str(output),
+    ]
+    windows = [(160, 20, 40), (160, 38, 42), (161, 24, 42)]
+    for agent, first, last in windows:
+        argv.extend(("--figure-window", str(agent), str(first), str(last)))
+    monkeypatch.setattr(sys, "argv", argv)
+    market_cell_export.main()
+    source = json.loads((output / "source.json").read_bytes())
+    run = json.loads((output / "run.json").read_bytes())
+    actions = json.loads((output / "actions.json").read_bytes())["records"]
+    samples = market_handoff._verify_run(run, source, cell, config)
+    figure_samples = {(step, 160) for step in range(20, 42)} | {
+        (step, 161) for step in range(23, 42)
+    }
+    assert samples.keys() == fill_samples.keys() | figure_samples
+    action_keys = {(action["observation_step"], action["hedger_id"]) for action in actions}
+    assert action_keys == samples.keys()
+    assert len(actions) == len(samples)
+    assert {key: samples[key] for key in fill_samples} == fill_samples
+    assert samples[21, 160]["fills"] == []
+
+    for agent, first, last in windows:
+        trace = read_hedge_trace(journal, agent=agent, start=first, end=last)
+        for day in trace.days:
+            if day.step == config["burn_in_days"]:
+                assert samples[day.step, agent]["opening_lots"] == day.closing_lots
+                continue
+            record = samples[day.step - 1, agent]
+            fills = record["fills"]
+            assert record["closing_lots"] == day.closing_lots
+            assert sum(fill["lots"] for fill in fills if fill["buyer"] == agent) == day.bought_lots
+            assert sum(fill["lots"] for fill in fills if fill["seller"] == agent) == day.sold_lots
