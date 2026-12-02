@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "protocol_version": "1.0-draft",
-  "status": "pending-team-review",
-  "date": "2026-11-27",
+  "protocol_version": "1.0",
+  "status": "approved",
+  "date": "2026-12-03",
   "population": {
     "fundamentalists": 60,
     "trend_traders": 50,
@@ -111,6 +111,7 @@
       40002
     ]
   },
+  "calibration_holdout_first_seed": 10050,
   "final_test_seed_manifest": {
     "sha256": "2957b03f05e5e11f412e1df524da70dcc7ac0cfd9b9b72fa12bb3bf1755ad7ff",
     "count": 50,
@@ -138,7 +139,7 @@
     "checkpoint_interval_epochs": 5,
     "batch_episodes_per_cost": 256,
     "training_seed": 40000,
-    "approval": "issue-9-team-review-required"
+    "approval": "approved-in-protocol-v1"
   },
   "band_width_candidates": [
     0,
@@ -154,5 +155,24 @@
     "four_person_team": true,
     "evidence": "user-confirmation-in-chat-2026-11-27"
   },
-  "team_review_completed": false
+  "team_review_completed": true,
+  "revisions": [
+    {
+      "version": "1.0-draft",
+      "date": "2026-11-27",
+      "pr": "PR #32",
+      "summary": "Initial specification of hypotheses H1-H3, commission grid, metrics, Holm correction, seed-block bootstrap, and seed ranges prior to experiments."
+    },
+    {
+      "version": "1.0-draft+vol",
+      "date": "2026-12-02",
+      "pr": "PR #67",
+      "summary": "Aligned Rust engine and replay exporter with rolling_sample_sd_log_returns_20_v1 (20-day rolling sample SD, ddof=1, warm-up 0.20)."
+    },
+    {
+      "version": "1.0",
+      "date": "2026-12-03",
+      "summary": "Ratification of baseline protocol prior to calibration fit (#11) and training release (#21); original hypotheses, metrics, N, and criteria unchanged."
+    }
+  ]
 }
