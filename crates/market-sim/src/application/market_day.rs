@@ -435,10 +435,8 @@ mod tests {
                 21..=39 => move_size * (2.0_f64 * 365.0 / 19.0).sqrt(),
                 _ => 0.0,
             };
-            assert!(
-                (sigma.get() - expected).abs() <= 1e-14 * expected,
-                "day {day}"
-            );
+            let error = (sigma.get() - expected).abs();
+            assert!(error <= 1e-14 * expected, "{day}: {error}");
         }
     }
 
