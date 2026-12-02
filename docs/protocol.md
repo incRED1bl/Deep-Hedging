@@ -98,8 +98,11 @@ round-trip ставкой и ещё раз удваивать её. В Leland к
 Цена возникает в общем пакетном аукционе. При отсутствии fills предыдущая цена
 переносится вперёд. Точный tie-break и allocation принимаются через #2/#6 и
 публикуются в описании модели; протокол не подменяет их экзогенной ценовой траекторией.
-Наблюдение close t → решение → аукцион t+1 → фактические fills → funding,
-погашение и выпуск → журнал → обновление исторической волатильности.
+Policies decide using the committed state at close `t`. The auction determines
+the proposed close at `t+1`, which supplies the latest return for the volatility estimate.
+The engine books fills, accrues funding and settles expiries. It uses the proposed
+volatility to price any new calls and mark live calls when valuation is due.
+The engine publishes the day's journal before committing this state for the next decision.
 
 Счета комиссий, funding и покупателя опционов — неторговые служебные счета,
 не дополнительные агенты сверх 200. Правило расчёта премии, номиналы, расписание контрактов,
@@ -320,14 +323,24 @@ H1_3: beta < 0
 и абсолютных returns; [Cont, 2001](https://doi.org/10.1080/713665670) мотивирует
 проверку стилизованных фактов. Одна BS-опорная калибровка принимается до
 сравнения политик; нельзя подгонять отдельные рынки под каждую стратегию.
-Историческая sigma для observation: rolling sample SD последних 20 дневных
-log returns × sqrt(252), ddof=1; до появления 20 returns используется начальная
-sigma=0.20. Zero returns no-trade дней входят в окно. Оценка обновляется после
-committed close и доступна следующему решению. Метод, lookback и initialization
-записываются в calibration manifest и одинаковы у всех политик; изменение
-этого базового решения требует amendment до training release.
+
+Policy observations use the sample standard deviation of the last 20 daily log
+returns (denominator 19), annualized by multiplying by the square root of 252.
+The research scenario starts at 0.20 and keeps that value until close 20.
+A day without trades contributes a zero return. Policies see the estimate after
+the corresponding close commits. Record the estimator, lookback and initial
+value in the calibration manifest for all four policies. A change to this
+convention requires an amendment before the training release.
+
 Реальные данные не содержат опционных котировок и не делают синтетические
 премии/комиссии эмпирическими оценками. Raw data не публикуются автоматически.
+
+**Engine decision, 2026-12-02 (#1, #11).** The market engine adopts the 20-return
+sample standard deviation specified above. The prototype used EWMA with decay 0.94.
+Using the prespecified window keeps calibration, interactive policies and exported
+training paths on the same definition. At close 20 the first estimate replaces the
+initial value, and the next auction uses it. Calibration and training releases
+must use the corrected engine. [Market dynamics](architecture/market-dynamics.md#completed-day)
 
 ### 7.1. Пространства seeds
 
