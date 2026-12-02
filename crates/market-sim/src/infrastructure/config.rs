@@ -2,6 +2,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
+use crate::application::market_day::OBSERVED_VOLATILITY_MODEL;
 use crate::application::scenario::{CallSchedule, CashDecimalPlaces, PopulationCounts, Scenario};
 use crate::domain::market::{InstrumentSpec, OrderLimits, TickValuePerShare};
 use crate::domain::units::{
@@ -44,6 +45,9 @@ pub fn parse_scenario(input: &str) -> Result<Scenario, ConfigError> {
     let raw: ScenarioJson = serde_json::from_str(input).map_err(ConfigError::Json)?;
     if raw.schema_version != 1 {
         return Err(DomainError::InvalidValue("scenario schema version").into());
+    }
+    if raw.observed_volatility_model != OBSERVED_VOLATILITY_MODEL {
+        return Err(DomainError::InvalidValue("observed_volatility_model").into());
     }
     let currency_bytes = raw
         .instrument
@@ -89,6 +93,10 @@ pub fn parse_scenario(input: &str) -> Result<Scenario, ConfigError> {
     Ok(scenario)
 }
 
+fn default_observed_volatility_model() -> String {
+    OBSERVED_VOLATILITY_MODEL.to_owned()
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScenarioJson {
@@ -96,6 +104,8 @@ struct ScenarioJson {
     seed: u64,
     instrument: InstrumentJson,
     initial_annualized_volatility: f64,
+    #[serde(default = "default_observed_volatility_model")]
+    observed_volatility_model: String,
     population: PopulationJson,
     burn_in_days: u32,
     observed_days: u32,
