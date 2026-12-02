@@ -31,9 +31,10 @@ def main() -> None:
         seed_file = work / "seeds.json"
         seed_file.write_text(json.dumps([str(seed)]), encoding="utf-8")
         export = subprocess.check_output([args.exporter.resolve(), scenario, seed_file], text=True)
-        reader = csv.DictReader(export.splitlines())
-        if reader.fieldnames != ["seed", "step", "close_ticks", "annualized_volatility"]:
-            raise SystemExit(f"Unexpected replay export columns: {reader.fieldnames}")
+        reader = csv.reader(export.splitlines())
+        columns = next(reader, None)
+        if columns != ["seed", "step", "close_ticks", "annualized_volatility"]:
+            raise SystemExit(f"Unexpected replay export columns: {columns}")
         rows = list(reader)
         if len(rows) != horizon + 1:
             raise SystemExit(f"Expected {horizon + 1} replay observations, got {len(rows)}")
@@ -41,14 +42,12 @@ def main() -> None:
         journal = work / "journal"
         subprocess.run([args.simulator.resolve(), scenario, "bs", journal], check=True)
         for step, row in enumerate(rows, burn_in):
+            if len(row) != 4:
+                raise SystemExit(f"Expected four replay fields at close {step}, got {len(row)}")
+            seed_field, step_field, close_field, volatility_field = row
             entry = json.loads((journal / f"{step:010d}.json").read_bytes())
             expected = (seed, step, entry["close_ticks"], entry["annualized_volatility"])
-            actual = (
-                int(row["seed"]),
-                int(row["step"]),
-                int(row["close_ticks"]),
-                float(row["annualized_volatility"]),
-            )
+            actual = (int(seed_field), int(step_field), int(close_field), float(volatility_field))
             if actual != expected:
                 raise SystemExit(
                     f"Replay and journal differ at close {step}: {actual} vs {expected}"
