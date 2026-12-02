@@ -50,6 +50,7 @@ def test_replay_payload_stages_verified_paths_or_rejects_bad_inputs(
     monkeypatch.setattr(subprocess, "run", export)
     target = tmp_path / "payload"
     options = dict(
+        fixture=True,
         executable=binary,
         config=config,
         calibration=calibration,
@@ -77,6 +78,7 @@ def test_replay_payload_stages_verified_paths_or_rejects_bad_inputs(
     stage_release(
         target,
         mount,
+        fixture=True,
         dataset="fixture/replay",
         title="Synthetic replay fixture",
         mode="exogenous_pretrain",
@@ -86,6 +88,7 @@ def test_replay_payload_stages_verified_paths_or_rejects_bad_inputs(
         protocol=ROOT / "research/protocol-v1.json",
         pin_output=pin,
     )
+    assert json.loads((mount / "manifest.json").read_bytes())["fixture_only"] is True
     (mount / "dataset-metadata.json").unlink()
     release = load_training_release(mount, pin)
     assert release.train.episode_seed.tolist() == [20001, 20000]

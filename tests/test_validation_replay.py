@@ -286,7 +286,7 @@ def _synthetic_release(tmp_path, *, terms=TERMS):
     np = pytest.importorskip("numpy")
     source = tmp_path / "release-inputs"
     source.mkdir()
-    (source / "calibration.json").write_text('{"purpose":"synthetic fixture"}', encoding="utf-8")
+    (source / "calibration.json").write_text('{"status":"uncalibrated_fixture"}', encoding="utf-8")
     (source / "DATA_CARD.md").write_text("# Synthetic fixture\n", encoding="utf-8")
     config_path = ROOT / "crates/market-sim/tests/fixtures/simulation-config.json"
     config = json.loads(config_path.read_bytes())
@@ -312,6 +312,7 @@ def _synthetic_release(tmp_path, *, terms=TERMS):
         dataset="example-owner/example-release",
         title="Synthetic fixture",
         mode="exogenous_pretrain",
+        fixture=True,
         created_at="2026-11-27T21:00:00Z",
         commit="a" * 40,
         lockfile=ROOT / "uv.lock",

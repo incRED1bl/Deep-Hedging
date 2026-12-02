@@ -15,7 +15,7 @@ def inputs(tmp_path: Path) -> tuple[Path, dict]:
     source = tmp_path / "source"
     source.mkdir()
     files = {
-        "calibration.json": '{"purpose":"fixture"}',
+        "calibration.json": '{"status":"uncalibrated_fixture"}',
         "simulation-config.json": '{"schema_version":1}',
         "train-seeds.json": '["20000","20001"]',
         "validation-seeds.json": '["30000"]',
@@ -139,7 +139,7 @@ def test_exogenous_checks_seed_order_before_publishing(
     tmp_path: Path, inputs: tuple[Path, dict]
 ) -> None:
     source, args = inputs
-    args["mode"] = "exogenous_pretrain"
+    args.update(mode="exogenous_pretrain", fixture=True)
     train, validation = (source / f"{name}-paths.npz" for name in ("train", "validation"))
     save_paths(validation, [30000])
     output = tmp_path / "upload"
@@ -202,7 +202,7 @@ def replay_inputs(inputs: tuple[Path, dict]) -> tuple[Path, dict]:
     config["call"]["maturity_days"] = 2
     config["instrument"]["lot_size_micros"] = 250_000
     (source / "simulation-config.json").write_text(json.dumps(config))
-    args["mode"] = "exogenous_pretrain"
+    args.update(mode="exogenous_pretrain", fixture=True)
     save_paths(source / "train-paths.npz", [20000, 20001])
     save_paths(source / "validation-paths.npz", [30000], price=105)
     return source, args

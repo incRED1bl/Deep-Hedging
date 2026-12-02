@@ -122,6 +122,11 @@ Git, metadata, notebook или логи. В обычном CI Kaggle auth и upl
 
 ### Лев: создать private training dataset
 
+Research replay uses the unchanged selected base scenario and the two scorer reports embedded in `calibration.json`.
+See [Replay configuration identity](calibration-objective.md#replay-configuration-identity) for the hash and override rules.
+For an uncalibrated smoke test, set `"status": "uncalibrated_fixture"` in `calibration.json`, omit both scorer reports, and pass `--fixture` to both commands.
+The packager records `fixture_only: true` in the fixture manifest.
+
 Для `exogenous_pretrain` собрать исходный payload из принятой конфигурации
 опорного рынка #11, её `calibration.json`, data card и двух списков seeds.
 Для основного обучения используются все 10 000 train seeds 20000–29999

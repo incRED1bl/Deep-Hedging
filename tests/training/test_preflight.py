@@ -44,7 +44,7 @@ def pinned_release(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Path
     config["trading_days_per_year"] = days
     config["annual_funding_rate"] = 0.06
     (source / "simulation-config.json").write_text(json.dumps(config))
-    (source / "calibration.json").write_text('{"purpose":"fixture"}')
+    (source / "calibration.json").write_text('{"status":"uncalibrated_fixture"}')
     (source / "DATA_CARD.md").write_text("# Synthetic checks\n")
     for split, first, count in (
         ("train", 20_000, train_count),
@@ -72,6 +72,7 @@ def pinned_release(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Path
         dataset="owner/fixture",
         title="Synthetic release verification fixture",
         mode="exogenous_pretrain",
+        fixture=True,
         created_at="2026-11-27T21:00:00Z",
         commit="a" * 40,
         lockfile=lockfile,

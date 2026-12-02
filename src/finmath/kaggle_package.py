@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from finmath.calibration.objective import verify_replay_calibration
 from finmath.data_release import (
     PAYLOADS,
     parse_finite_json,
@@ -38,6 +39,7 @@ def stage_release(
     lockfile: Path,
     protocol: Path,
     pin_output: Path | None = None,
+    fixture: bool = False,
 ) -> dict:
     """Assemble and verify payload bytes. Return metadata for the external pin."""
     if DATASET_ID.fullmatch(dataset) is None:
@@ -51,6 +53,8 @@ def stage_release(
         raise ValueError("provide the release title")
     if mode not in PAYLOADS:
         raise ValueError(f"unknown generation mode: {mode}")
+    if fixture and mode != "exogenous_pretrain":
+        raise ValueError("--fixture applies to exogenous replay packages")
     release_id = dataset.split("/")[1]
     if output.exists() or output.is_symlink():
         raise ValueError(f"release directory already exists: {output}")
@@ -95,10 +99,14 @@ def stage_release(
             text = (staging / name).read_text(encoding="utf-8")
             if not text.strip() or "REPLACE_WITH" in text:
                 raise ValueError(f"{name}: empty content or template placeholder")
-            if name.endswith(".json") and (
-                not isinstance(data := parse_finite_json(text, source=name), dict) or not data
-            ):
-                raise ValueError(f"{name}: expected a populated JSON object")
+            if name.endswith(".json"):
+                data = parse_finite_json(text, source=name)
+                if not isinstance(data, dict) or not data:
+                    raise ValueError(f"{name}: expected a populated JSON object")
+                if name == "calibration.json" and mode == "exogenous_pretrain":
+                    verify_replay_calibration(
+                        data, sha256_file(staging / "simulation-config.json"), fixture=fixture
+                    )
         manifest_path = staging / "manifest.json"
         _write_json(
             manifest_path,
@@ -107,6 +115,7 @@ def stage_release(
                 "release_id": release_id,
                 "purpose": "train_validation",
                 "generation_mode": mode,
+                **({"fixture_only": True} if fixture else {}),
                 "created_at_utc": timestamp.astimezone(UTC).isoformat(),
                 "generator_commit": commit,
                 "uv_lock_sha256": sha256_file(lockfile),
@@ -163,6 +172,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="directory with only synthetic payload files")
     parser.add_argument("output", type=Path, help="new upload staging directory")
+    parser.add_argument(
+        "--fixture", action="store_true", help="package an explicitly uncalibrated replay fixture"
+    )
     parser.add_argument("--dataset", required=True, help="Kaggle owner/slug")
     parser.add_argument("--title", required=True)
     parser.add_argument("--mode", choices=sorted(PAYLOADS), required=True)

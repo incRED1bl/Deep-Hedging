@@ -138,6 +138,43 @@ def evaluate_holdout(meta: dict, results: dict, selection: dict) -> dict:
     }
 
 
+def verify_replay_calibration(evidence: dict, config_sha256: str, *, fixture: bool) -> None:
+    """Bind the saved scorer reports to the unchanged base file supplied to Rust."""
+    fixture_marker = evidence.get("status") == "uncalibrated_fixture"
+    if fixture:
+        if not fixture_marker or "selection" in evidence or "holdout" in evidence:
+            raise ValueError("--fixture requires an uncalibrated_fixture without scorer reports")
+        return
+    if fixture_marker:
+        raise ValueError("uncalibrated_fixture requires explicit --fixture mode")
+
+    selection = evidence.get("selection")
+    holdout = evidence.get("holdout")
+    if not isinstance(selection, dict) or not isinstance(holdout, dict):
+        raise ValueError("calibration.json requires the selection and holdout reports")
+    if selection.get("selected_config_sha256") != config_sha256:
+        raise ValueError("selection.selected_config_sha256 differs from simulation-config.json")
+    if holdout.get("config_sha256") != config_sha256:
+        raise ValueError("holdout.config_sha256 differs from simulation-config.json")
+
+    candidate = selection.get("selected")
+    if not isinstance(candidate, str) or not candidate or holdout.get("candidate") != candidate:
+        raise ValueError("holdout candidate differs from the selected calibration candidate")
+    scores = selection.get("scores")
+    if (
+        not isinstance(scores, list)
+        or not scores
+        or not isinstance(scores[0], dict)
+        or scores[0].get("candidate") != candidate
+        or scores[0].get("config_sha256") != config_sha256
+    ):
+        raise ValueError(
+            "the selected score must identify the same candidate and base configuration"
+        )
+    if _reference_sha256(selection.get("reference_sha256")) != holdout.get("reference_sha256"):
+        raise ValueError("selection and holdout reference_sha256 differ")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)

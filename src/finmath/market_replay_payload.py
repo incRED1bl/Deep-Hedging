@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from finmath.calibration.objective import verify_replay_calibration
 from finmath.data_release import parse_finite_json, read_seeds, sha256_file
 from finmath.training_input import REPLAY_SEED_RANGES
 
@@ -70,6 +71,7 @@ def generate_payload(
     data_card: Path,
     train_seeds: Path,
     validation_seeds: Path,
+    fixture: bool = False,
 ) -> None:
     """Write all seven exogenous pretraining payload files into a new directory."""
     if destination.exists() or destination.is_symlink():
@@ -88,8 +90,11 @@ def generate_payload(
         payload.mkdir()
         for name, source in files.items():
             shutil.copyfile(source, payload / name)
-        _read_object(payload / "calibration.json")
-        settings = _read_object(payload / "simulation-config.json")
+        scenario = payload / "simulation-config.json"
+        settings = _read_object(scenario)
+        verify_replay_calibration(
+            _read_object(payload / "calibration.json"), sha256_file(scenario), fixture=fixture
+        )
         card = payload / "DATA_CARD.md"
         card_text = card.read_text(encoding="utf-8").rstrip()
         if not card_text or "REPLACE_WITH" in card_text:
@@ -111,7 +116,7 @@ def generate_payload(
                 result = subprocess.run(
                     [
                         str(binary.resolve()),
-                        str(payload / "simulation-config.json"),
+                        str(scenario),
                         str(payload / f"{name}-seeds.json"),
                     ],
                     stdout=stream,
@@ -147,6 +152,9 @@ def generate_payload(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
+    parser.add_argument(
+        "--fixture", action="store_true", help="generate an explicitly uncalibrated fixture"
+    )
     for name in (
         "executable",
         "config",
