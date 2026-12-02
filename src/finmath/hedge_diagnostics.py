@@ -41,6 +41,13 @@ def _read_day(journal: Path, step: int) -> dict[str, Any]:
 
 def read_hedge_trace(journal: Path, *, agent: int, start: int, end: int) -> HedgeTrace:
     """Read the inclusive window, carrying in holdings from every preceding step."""
+    trace, _ = _read_hedge_trace(journal, agent=agent, start=start, end=end)
+    return trace
+
+
+def _read_hedge_trace(
+    journal: Path, *, agent: int, start: int, end: int
+) -> tuple[HedgeTrace, dict]:
     if start < 0 or end < start:
         raise ValueError("expected 0 <= start <= end")
 
@@ -73,13 +80,14 @@ def read_hedge_trace(journal: Path, *, agent: int, start: int, end: int) -> Hedg
         position += bought - sold
         if step >= start:
             selected.append(HedgeDay(step, position, bought, sold))
-    return HedgeTrace(
+    trace = HedgeTrace(
         agent,
         metadata["seed"],
         metadata["one_way_commission"],
         metadata["lot_size_micros"],
         tuple(selected),
     )
+    return trace, metadata
 
 
 def render_svg(
@@ -246,10 +254,10 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
-        trace = read_hedge_trace(args.journal, agent=args.agent, start=args.start, end=args.end)
-        anchor = (
-            args.handoff and args.start == _read_day(args.journal, 0)["metadata"]["burn_in_days"]
+        trace, metadata = _read_hedge_trace(
+            args.journal, agent=args.agent, start=args.start, end=args.end
         )
+        anchor = args.handoff and args.start == metadata["burn_in_days"]
         args.output.write_bytes(
             render_figure(
                 trace,

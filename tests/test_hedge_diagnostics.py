@@ -91,6 +91,47 @@ def test_missing_day_before_window_fails(journal: Path) -> None:
         read_hedge_trace(journal, agent=160, start=6, end=8)
 
 
+def test_handoff_cli_uses_the_opening_record_from_the_trace(journal, monkeypatch):
+    opening = journal / "0000000000.json"
+    original_open = Path.open
+    opening_reads = 0
+
+    def open_path(path, *args, **kwargs):
+        nonlocal opening_reads
+        if path == opening:
+            opening_reads += 1
+        return original_open(path, *args, **kwargs)
+
+    output = journal / "handoff.svg"
+    monkeypatch.setattr(Path, "open", open_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "hedge_diagnostics",
+            str(journal),
+            "--agent",
+            "160",
+            "--start",
+            "5",
+            "--end",
+            "8",
+            "--label",
+            "validation-1702-dl-10bps",
+            "--handoff",
+            "--output",
+            str(output),
+        ],
+    )
+    main()
+    svg = output.read_text()
+    assert opening_reads == 1
+    assert "opening balance at close 5, executions from 6" in svg
+    assert "Step 5: 0.68 shares" in svg
+    assert "Step 5: Sold" not in svg
+    assert "Step 6: Sold 0.07 shares" in svg
+
+
 def test_verify_separate_panels_from_the_journal_cli(journal, monkeypatch):
     scenario = "validation-1702-dl-10bps"
     window = {"scenario_id": scenario, "first_step": 6, "last_step": 8, "hedger_id": 160}
