@@ -153,3 +153,17 @@ unfilled share divides the observed unfilled volume by the observed volume submi
 after limits. The limit count uses the observed window. Both fields remain null for
 journals without order diagnostics. Fixture analysis accepts these rows. Final analysis
 rejects them.
+
+## CLI для воспроизводимого статистического отчёта
+
+Модуль `finmath.statistics.cli` строит воспроизводимый отчёт по run-level метрикам из `.sqlite`/`.db` (таблица `runs`), `.jsonl`/`.ndjson` или `.json`:
+
+```bash
+uv run python -m finmath.statistics.cli \
+  --input runs.sqlite \
+  --mode fixture \
+  --output-json report.json \
+  --output-markdown report.md
+```
+
+Для `mode="final"` обязательно передавать `--expected-seeds <path>` со списком 50 закреплённых uint64-seeds (в виде десятичных строк). Существующие выходные файлы не перезаписываются; если `--output-json` и `--output-markdown` не указаны, Markdown-отчёт печатается в `stdout`.

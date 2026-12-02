@@ -1,0 +1,404 @@
+"""Reproducible CLI for confirmatory and descriptive statistical analysis.
+
+Implements the CLI runner for research protocol #1 (docs/metrics-and-statistics.md)
+and issue #13:
+- Loads run-level metric rows from `.sqlite`/`.db`, `.jsonl`/`.ndjson`, or `.json`.
+- Optionally loads pinned uint64 decimal seeds via `finmath.data_release.parse_seeds`.
+- Runs `analyze_protocol_matrix` with explicit `fixture` or `final` mode.
+- Writes non-clobbering, atomic canonical JSON (`allow_nan=False`, `sort_keys=True`)
+  and/or Markdown reports.
+"""
+
+# AI assistance: Antigravity (Google DeepMind). Protocol #1 and docs/metrics-and-statistics.md.
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sqlite3
+import sys
+from collections.abc import Mapping, Sequence
+from contextlib import closing
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import Any
+
+from finmath.data_release import parse_finite_json, parse_seeds
+from finmath.metrics import RunMetricsRow
+from finmath.statistics.analysis import (
+    DEFAULT_ALPHA,
+    DEFAULT_BOOTSTRAP_RESAMPLES,
+    DEFAULT_BOOTSTRAP_SEED,
+    DEFAULT_C0_BPS,
+    DEFAULT_CI_LEVEL,
+    ConfidenceInterval,
+    ProtocolAnalysisResult,
+    analyze_protocol_matrix,
+)
+
+_SQLITE_SUFFIXES = frozenset({".sqlite", ".db"})
+_JSONL_SUFFIXES = frozenset({".jsonl", ".ndjson"})
+_JSON_SUFFIXES = frozenset({".json"})
+
+
+def load_metric_rows(path: Path) -> list[dict[str, Any]]:
+    """Load run-level metric dictionaries from SQLite, JSONL/NDJSON, or JSON."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"input file does not exist or is not a regular file: {path}")
+
+    suffix = path.suffix.lower()
+    if suffix in _SQLITE_SUFFIXES:
+        return _load_sqlite_rows(path)
+    if suffix in _JSONL_SUFFIXES:
+        return _load_jsonl_rows(path)
+    if suffix in _JSON_SUFFIXES:
+        return _load_json_rows(path)
+    raise ValueError(
+        f"unsupported input format {path.suffix!r} for {path}; "
+        "expected .sqlite, .db, .jsonl, .ndjson, or .json"
+    )
+
+
+def _load_sqlite_rows(path: Path) -> list[dict[str, Any]]:
+    uri = path.resolve().as_uri() + "?mode=ro"
+    try:
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            cursor = conn.execute(
+                "SELECT metrics_json FROM runs WHERE status='done' ORDER BY ordinal"
+            )
+            raw_rows = cursor.fetchall()
+    except sqlite3.Error as error:
+        raise ValueError(f"{path}: failed to read runs table: {error}") from error
+
+    if not raw_rows:
+        raise ValueError(f"{path}: no completed runs (status='done') found in SQLite database")
+
+    rows: list[dict[str, Any]] = []
+    for idx, (metrics_json,) in enumerate(raw_rows):
+        if not isinstance(metrics_json, str) or not metrics_json.strip():
+            raise ValueError(f"{path}: completed run #{idx} has empty or non-text metrics_json")
+        parsed = parse_finite_json(metrics_json, source=f"{path}:runs[{idx}]")
+        if not isinstance(parsed, dict):
+            raise ValueError(f"{path}: completed run #{idx} metrics_json must be a JSON object")
+        rows.append(parsed)
+    return rows
+
+
+def _load_jsonl_rows(path: Path) -> list[dict[str, Any]]:
+    text = path.read_text(encoding="utf-8")
+    rows: list[dict[str, Any]] = []
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        parsed = parse_finite_json(line, source=f"{path}:{lineno}")
+        if not isinstance(parsed, dict):
+            raise ValueError(f"{path}:{lineno}: expected a JSON object per line")
+        rows.append(parsed)
+    if not rows:
+        raise ValueError(f"{path}: JSONL file contains no metric rows")
+    return rows
+
+
+def _load_json_rows(path: Path) -> list[dict[str, Any]]:
+    payload = parse_finite_json(path.read_text(encoding="utf-8"), source=str(path))
+    if isinstance(payload, dict):
+        if "rows" not in payload:
+            raise ValueError(f"{path}: JSON object input must contain a 'rows' array")
+        raw_rows = payload["rows"]
+    else:
+        raw_rows = payload
+
+    if not isinstance(raw_rows, list) or not raw_rows:
+        raise ValueError(f"{path}: expected a nonempty JSON array of metric objects")
+
+    rows: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_rows):
+        if not isinstance(item, dict):
+            raise ValueError(f"{path}: row #{idx} must be a JSON object")
+        rows.append(item)
+    return rows
+
+
+def load_expected_seeds(path: Path) -> list[int]:
+    """Load pinned expected seeds from a JSON array or {'seeds': [...]} object."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"expected-seeds file does not exist or is not a regular file: {path}")
+
+    payload = parse_finite_json(path.read_text(encoding="utf-8"), source=str(path))
+    if isinstance(payload, dict):
+        if "seeds" not in payload:
+            raise ValueError(f"{path}: JSON object must contain a 'seeds' array")
+        raw_seeds = payload["seeds"]
+    else:
+        raw_seeds = payload
+
+    return parse_seeds(raw_seeds, source=path.name)
+
+
+def run_analysis(
+    rows: Sequence[RunMetricsRow | Mapping[str, Any]],
+    *,
+    mode: str = "fixture",
+    expected_seeds: Sequence[int] | None = None,
+    alpha: float = DEFAULT_ALPHA,
+    ci_level: float = DEFAULT_CI_LEVEL,
+    bootstrap_resamples: int = DEFAULT_BOOTSTRAP_RESAMPLES,
+    bootstrap_seed: int = DEFAULT_BOOTSTRAP_SEED,
+    c0_bps: int = DEFAULT_C0_BPS,
+) -> ProtocolAnalysisResult:
+    """Run protocol #1 confirmatory and descriptive analysis with explicit parameters."""
+    return analyze_protocol_matrix(
+        rows,
+        mode=mode,
+        expected_seeds=expected_seeds,
+        alpha=alpha,
+        ci_level=ci_level,
+        bootstrap_resamples=bootstrap_resamples,
+        bootstrap_seed=bootstrap_seed,
+        c0_bps=c0_bps,
+    )
+
+
+def _format_float(value: float | None, *, fmt: str = ".6g") -> str:
+    if value is None:
+        return "NA"
+    return format(value, fmt)
+
+
+def _format_ci(ci: ConfidenceInterval | None) -> str:
+    if ci is None or ci.degenerate or ci.lower is None or ci.upper is None:
+        return "NA"
+    return f"[{ci.lower:.6g}, {ci.upper:.6g}]"
+
+
+def _render_markdown(result: ProtocolAnalysisResult) -> str:
+    to_markdown = getattr(result, "to_markdown", None)
+    if callable(to_markdown):
+        return str(to_markdown())
+
+    lines = [
+        "# Protocol #1 Statistical Analysis Report",
+        "",
+        f"- **Analysis mode**: `{result.analysis_mode}`",
+        f"- **Seeds (`n_seeds`)**: `{result.n_seeds}`",
+        f"- **Alpha / CI level**: `{result.alpha}` / `{result.ci_level}`",
+        f"- **Multiple testing**: `{result.multiple_testing}`",
+        f"- **Bootstrap**: `{result.bootstrap_unit}` "
+        f"({result.bootstrap_resamples} resamples, seed `{result.bootstrap_seed}`)",
+        "",
+        "## Confirmatory Hypotheses (H1-H3)",
+        "",
+        "| Hypothesis | Endpoint | Estimate | SE | Statistic | p_raw | p_adjusted | "
+        "Rejected | t-CI | Bootstrap CI |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |",
+    ]
+    for h in result.hypotheses:
+        rejected_str = "NA" if h.rejected is None else ("yes" if h.rejected else "no")
+        lines.append(
+            "| "
+            + " | ".join(
+                [
+                    h.hypothesis_id,
+                    h.endpoint,
+                    _format_float(h.estimate),
+                    _format_float(h.se),
+                    _format_float(h.statistic),
+                    _format_float(h.p_raw),
+                    _format_float(h.p_adjusted),
+                    rejected_str,
+                    _format_ci(h.t_ci),
+                    _format_ci(h.bootstrap_ci),
+                ]
+            )
+            + " |"
+        )
+
+    if result.descriptive_contrasts:
+        lines.extend(
+            [
+                "",
+                "## Descriptive Contrasts",
+                "",
+                "| Metric | Comparator | Cost (bps) | Pairs (complete/total) | "
+                "Estimate | Rel. Change | Bootstrap CI |",
+                "| --- | --- | ---: | ---: | ---: | ---: | --- |",
+            ]
+        )
+        for row in result.descriptive_contrasts:
+            lines.append(
+                "| "
+                + " | ".join(
+                    [
+                        row.metric,
+                        row.comparator,
+                        str(row.cost_bps),
+                        f"{row.n_complete_pairs}/{row.n_seeds}",
+                        _format_float(row.estimate),
+                        _format_float(row.relative_change),
+                        _format_ci(row.bootstrap_ci),
+                    ]
+                )
+                + " |"
+            )
+
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _write_text_atomic(path: Path, content: str) -> str:
+    """Write UTF-8 text atomically without overwriting an existing file; return sha256."""
+    if path.exists() or path.is_symlink():
+        raise FileExistsError(f"refusing to overwrite existing output file: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = content.encode("utf-8")
+    digest = hashlib.sha256(data).hexdigest()
+
+    tmp_path: Path | None = None
+    try:
+        with NamedTemporaryFile(
+            mode="wb",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = Path(tmp_file.name)
+            tmp_file.write(data)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        if path.exists() or path.is_symlink():
+            raise FileExistsError(f"refusing to overwrite existing output file: {path}")
+        os.link(tmp_path, path)
+        tmp_path.unlink()
+        tmp_path = None
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return digest
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m finmath.statistics.cli",
+        description="Run confirmatory and descriptive statistical analysis for protocol #1.",
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "--input",
+        type=Path,
+        required=True,
+        help="Path to run-level metrics (.json, .jsonl, .ndjson, .sqlite, or .db).",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("fixture", "final"),
+        default="fixture",
+        help="Analysis mode (default: fixture).",
+    )
+    parser.add_argument(
+        "--expected-seeds",
+        type=Path,
+        default=None,
+        help="Path to pinned expected seeds JSON (.json); required when --mode final.",
+    )
+    parser.add_argument(
+        "--bootstrap-resamples",
+        type=int,
+        default=DEFAULT_BOOTSTRAP_RESAMPLES,
+        help=f"Number of seed-block bootstrap resamples (default: {DEFAULT_BOOTSTRAP_RESAMPLES}).",
+    )
+    parser.add_argument(
+        "--bootstrap-seed",
+        type=int,
+        default=DEFAULT_BOOTSTRAP_SEED,
+        help=f"PRNG seed for bootstrap resampling (default: {DEFAULT_BOOTSTRAP_SEED}).",
+    )
+    parser.add_argument(
+        "--output-json",
+        type=Path,
+        default=None,
+        help="Optional output path for canonical JSON report (must not exist).",
+    )
+    parser.add_argument(
+        "--output-markdown",
+        type=Path,
+        default=None,
+        help="Optional output path for Markdown report (must not exist).",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point returning 0 on success and 1 on validation or I/O errors."""
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    try:
+        if args.mode == "final" and args.expected_seeds is None:
+            raise ValueError("--expected-seeds is required when --mode is 'final'")
+
+        for out_path in (args.output_json, args.output_markdown):
+            if out_path is not None and (out_path.exists() or out_path.is_symlink()):
+                raise FileExistsError(f"refusing to overwrite existing output file: {out_path}")
+
+        rows = load_metric_rows(args.input)
+        expected_seeds = (
+            load_expected_seeds(args.expected_seeds) if args.expected_seeds is not None else None
+        )
+        result = run_analysis(
+            rows,
+            mode=args.mode,
+            expected_seeds=expected_seeds,
+            bootstrap_resamples=args.bootstrap_resamples,
+            bootstrap_seed=args.bootstrap_seed,
+        )
+
+        markdown_text = _render_markdown(result)
+        if args.output_json is None and args.output_markdown is None:
+            sys.stdout.write(markdown_text)
+            if not markdown_text.endswith("\n"):
+                sys.stdout.write("\n")
+            return 0
+
+        outputs: dict[str, dict[str, str]] = {}
+        if args.output_json is not None:
+            json_text = (
+                json.dumps(result.to_dict(), allow_nan=False, indent=2, sort_keys=True) + "\n"
+            )
+            outputs["json"] = {
+                "path": str(args.output_json),
+                "sha256": _write_text_atomic(args.output_json, json_text),
+            }
+        if args.output_markdown is not None:
+            md_content = markdown_text if markdown_text.endswith("\n") else markdown_text + "\n"
+            outputs["markdown"] = {
+                "path": str(args.output_markdown),
+                "sha256": _write_text_atomic(args.output_markdown, md_content),
+            }
+
+        summary = {
+            "analysis_mode": result.analysis_mode,
+            "n_seeds": result.n_seeds,
+            "hypotheses": {
+                h.hypothesis_id: {
+                    "p_raw": h.p_raw,
+                    "p_adjusted": h.p_adjusted,
+                    "rejected": h.rejected,
+                }
+                for h in result.hypotheses
+            },
+            "outputs": outputs,
+        }
+        sys.stdout.write(json.dumps(summary, allow_nan=False, indent=2, sort_keys=True) + "\n")
+        return 0
+    except (ValueError, OSError, sqlite3.Error, json.JSONDecodeError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
