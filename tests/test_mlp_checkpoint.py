@@ -65,3 +65,12 @@ def test_rejects_nonfinite_and_malformed_features():
     for row in ([0] * 5, [float("inf")] * 6):
         with pytest.raises(ValueError):
             model.target_fractions([row])
+
+
+def test_rejects_duplicate_fields_and_non_utf8_checkpoints():
+    valid = json.dumps(_checkpoint())
+    duplicate = valid.replace('"schema_version": 2', '"schema_version": 2, "schema_version": 2')
+    with pytest.raises(ValueError, match="duplicate JSON field"):
+        MlpCheckpoint.loads(duplicate)
+    with pytest.raises(UnicodeError):
+        MlpCheckpoint.loads(valid.encode("utf-16"))

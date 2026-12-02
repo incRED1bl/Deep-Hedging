@@ -35,6 +35,12 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def normalization_sha256(normalization: dict) -> str:
+    """Hash the embedded normalization in the canonical freeze representation."""
+    canonical = json.dumps(normalization, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return _sha256(canonical.encode("utf-8"))
+
+
 def _read_pinned(path: Path, expected_sha256: str) -> bytes:
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"{path.name}: expected a regular file")
@@ -127,10 +133,7 @@ def _load(directory: Path, manifest_sha256: str, release: Path | None) -> MlpChe
     }
 
     checkpoint = json.loads(files["checkpoint.json"])
-    normalization = json.dumps(
-        checkpoint["normalization"], sort_keys=True, separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
-    if _sha256(normalization) != manifest["normalization_sha256"]:
+    if normalization_sha256(checkpoint["normalization"]) != manifest["normalization_sha256"]:
         raise ValueError("normalization SHA256 differs from the manifest")
 
     run = json.loads(files["run.json"])
@@ -171,7 +174,7 @@ def _load(directory: Path, manifest_sha256: str, release: Path | None) -> MlpChe
 
     scenarios = set()
     if release is not None:
-        _verify_selection_scope(selection, run)
+        verify_validation_selection(selection, run)
         _verify_provenance(directory, release, manifest, files, run, selection)
         scenarios = _interactive_scenarios(files, manifest, checkpoint_sha256)
 
@@ -248,8 +251,43 @@ def _selection_winner(ordered_rows: list[dict], fee_keys: tuple[str, ...]) -> di
     return next(row for row, mean_risk in recomputed if mean_risk - minimum <= RISK_TIE_TOLERANCE)
 
 
-def _verify_selection_scope(selection: dict, run: dict) -> None:
-    selected = selection["model"]
+def verify_validation_selection(selection: dict, run: dict) -> dict:
+    """Return the #16 winning row after checking its full audit and checkpoint binding."""
+    selected = selection.get("model")
+    config = run["config"]
+    band_widths = selection.get("band_width_by_fee_bps")
+    if (
+        type(selection.get("schema_version")) is not int
+        or selection["schema_version"] != 1
+        or selection.get("split") != "validation"
+        or selection.get("status") != "selected"
+        or selection.get("criterion") != CRITERION
+        or not isinstance(selected, dict)
+        or selected.keys()
+        != {
+            "training_seed",
+            "width",
+            "learning_rate",
+            "epoch",
+            "checkpoint_sha256",
+            "risk",
+        }
+        or selected["training_seed"] != run["seed"]
+        or selected["width"] != config["width"]
+        or selected["learning_rate"] != config["learning_rate"]
+        or type(selected["epoch"]) is not int
+        or selected["epoch"] != run["checkpoint_epoch"]
+        or not 0 < selected["epoch"] <= config["epochs"]
+        or selected["checkpoint_sha256"] != run["checkpoint_sha256"]
+        or not _finite_number(selected["risk"])
+        or not isinstance(band_widths, dict)
+        or band_widths.keys() != set(FEE_KEYS)
+        or any(
+            type(width) not in (int, float) or width not in BAND_WIDTHS
+            for width in band_widths.values()
+        )
+    ):
+        raise ValueError("run metadata and selection must match the checkpoint and protocol")
     if (
         selection["validation_seeds"] != list(VALIDATION_SEEDS)
         or selection["blockers"] != []
@@ -275,8 +313,7 @@ def _verify_selection_scope(selection: dict, run: dict) -> None:
         raise ValueError("selected checkpoint does not match the complete #16 model audit")
 
     bands = selection["band_candidates_by_fee_bps"]
-    selected_bands = selection["band_width_by_fee_bps"]
-    if bands.keys() != selected_bands.keys():
+    if bands.keys() != band_widths.keys():
         raise ValueError("band audit does not cover all five fee levels")
     for fee, rows in bands.items():
         winners = [row for row in rows if row.get("decision") == "selected"]
@@ -286,9 +323,10 @@ def _verify_selection_scope(selection: dict, run: dict) -> None:
             or any(row["status"] not in {"eligible", "failed"} for row in rows)
             or len(winners) != 1
             or winners[0] is not _selection_winner(sorted(rows, key=itemgetter("width")), (fee,))
-            or winners[0]["width"] != selected_bands[fee]
+            or winners[0]["width"] != band_widths[fee]
         ):
             raise ValueError(f"selected band at {fee} bps does not match the complete #16 audit")
+    return model_winners[0]
 
 
 def _interactive_scenarios(files: dict, manifest: dict, checkpoint_sha256: str) -> set[str]:

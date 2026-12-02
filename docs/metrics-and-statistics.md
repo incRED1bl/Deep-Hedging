@@ -34,7 +34,7 @@
 | `lifetime_net_pnl` | `equity_{B+M} - equity_0`, если передан шаг `0`, иначе `null` |
 | `max_drawdown` | `max_t (1 - P_t / max_{u <= t} P_u)` на `[B, B + M]` |
 | `no_trade_day_share` | Доля observed-дней с `Q_t == 0` |
-| `unfilled_hedge_demand_share` | `sum(unfilled) / sum(requested)` или `null`, если спрос равен `0` |
+| `unfilled_hedge_demand_share` | `sum(abs(submitted) - abs(filled)) / sum(abs(submitted))` или `null`, если после лимитов объём поданных заявок равен нулю |
 | `limit_hit_count` | Число попаданий в лимиты за observed-окно |
 | `negative_equity_days`, `min_hedger_equity` | Диагностика отрицательного equity (убытки сохраняются, seed не исключается) |
 | `mean_open_calls_shares` | Средний объём открытых коротких call за observed-окно |
@@ -145,7 +145,11 @@ field includes fees from both sides of every trade. Terminal P&L comes from post
 valuations. Open call shares are measured after the day's settlements and issues.
 
 The journal records contract lifetimes, so complete and excluded counts are available.
-It does not assign a self-financing P&L to each contract. All three contract error measures
-remain null even when complete contracts exist. Submitted demand, limit decisions and daily
-individual equity levels are unavailable. Those diagnostics are null and `equity_observed_days`
-is zero. Fixture analysis accepts these rows. Final analysis rejects them.
+All three contract error measures and daily individual equity diagnostics remain null.
+`equity_observed_days` is zero. When a journal includes
+[`hedge_orders`](architecture/strategy-integration.md#run-and-inspect-a-scenario),
+the adapter reconciles each signed order and position with the auction postings. The
+unfilled share divides the observed unfilled volume by the observed volume submitted
+after limits. The limit count uses the observed window. Both fields remain null for
+journals without order diagnostics. Fixture analysis accepts these rows. Final analysis
+rejects them.
