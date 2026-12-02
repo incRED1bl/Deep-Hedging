@@ -1,7 +1,7 @@
 """Four static result bundles exercise the real verifier without running a trainer."""
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from hashlib import sha256
 from pathlib import Path
 from shutil import rmtree
@@ -85,9 +85,10 @@ def make_planned_bundles(
 ):
     """Provide one plan and four verifier-compatible synthetic result archives on disk."""
     if dataset_pin is None:
-        _, pin, instrument = _synthetic_release(tmp_path)
+        research_terms = replace(TERMS, annual_funding_rate=0.0)
+        _, pin, instrument = _synthetic_release(tmp_path, terms=research_terms)
         dataset_pin = json.loads(pin.read_bytes())
-        replay_terms = asdict(TERMS)
+        replay_terms = asdict(research_terms)
         replay_instrument = {
             key: instrument[key]
             for key in ("cash_decimal_places", "tick_value_per_share", "lot_size_micros")
@@ -359,7 +360,11 @@ def test_collect_rejects_incompatible_individually_verified_bundles(tmp_path, ch
     [_, job, *_] = _job_configs(plan)
     original = json.loads((job.results / "training-summary.json").read_bytes())
     rmtree(job.results)
-    fields = {"replay_instrument": original["config"]["replay_instrument"], change: value}
+    fields = {
+        "replay_instrument": original["config"]["replay_instrument"],
+        "replay_terms": original["config"]["replay_terms"],
+        change: value,
+    }
     write_static_result(job.results, job.receipt, _identity(job, 2), kernel_version=2, **fields)
     with pytest.raises(ValueError, match=error):
         validation_jobs.collect_results(plan, tmp_path / "registry.json")
