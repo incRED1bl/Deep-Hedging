@@ -103,7 +103,10 @@ def test_rejects_a_different_funding_rate(tmp_path: Path) -> None:
         summarize_journal(tmp_path, {**CONFIG, "annual_funding_rate": 0.0600000004})
 
 
-def test_protocol_row_uses_booked_fills_and_counts_actual_contracts(tmp_path: Path) -> None:
+@pytest.mark.parametrize("hedge_orders", [False, True])
+def test_protocol_row_uses_booked_fills_and_counts_actual_contracts(
+    tmp_path: Path, hedge_orders: bool
+) -> None:
     config = {**CONFIG, "population": {"noise_traders": 2, "hedgers": 2}}
     run = Run(0, "bs", 5, config["seed"])
     write_journal(tmp_path)
@@ -121,6 +124,22 @@ def test_protocol_row_uses_booked_fills_and_counts_actual_contracts(tmp_path: Pa
             "fee_per_side": cash(fee),
         }
 
+    def order(agent: int, opening: int, requested: int, submitted: int, filled: int) -> dict:
+        return {
+            "agent": agent,
+            "opening_lots": opening,
+            "closing_lots": opening + filled,
+            "requested_lots": str(requested),
+            "submitted_lots": str(submitted),
+            "filled_lots": str(filled),
+            "limit_hit": requested != submitted,
+        }
+
+    orders = {
+        1: [order(2, 0, 20, 10, 10), order(3, 0, -20, -10, -10)],
+        2: [order(2, 10, 4, 3, 2), order(3, -10, -3, -3, -2)],
+        3: [order(2, 12, 3, 3, 3), order(3, -12, -8, 0, 0)],
+    }
     for step in range(4):
         path = tmp_path / f"{step:010d}.json"
         entry = json.loads(path.read_bytes())
@@ -161,6 +180,8 @@ def test_protocol_row_uses_booked_fills_and_counts_actual_contracts(tmp_path: Pa
                     ],
                 },
             )
+        if hedge_orders and step:
+            entry["hedge_orders"] = orders[step]
         path.write_text(json.dumps(entry))
 
     metrics, _ = summarize_journal(tmp_path, config, run=run)
@@ -179,7 +200,23 @@ def test_protocol_row_uses_booked_fills_and_counts_actual_contracts(tmp_path: Pa
     assert row.mean_open_calls_shares == pytest.approx((5 + 2) / 2)
     assert (row.complete_contracts_count, row.incomplete_contracts_excluded) == (1, 2)
     assert row.hedging_error_mean is row.hedging_error_rmse is row.hedging_error_tail_loss is None
-    assert row.limit_hit_count is row.unfilled_hedge_demand_share is None
+    if hedge_orders:
+        assert row.limit_hit_count == 2
+        assert row.unfilled_hedge_demand_share == pytest.approx(2 / 9)
+        path = tmp_path / "0000000002.json"
+        original = path.read_text()
+        entry = json.loads(original)
+        entry["hedge_orders"][0].update(filled_lots="1", closing_lots=11)
+        path.write_text(json.dumps(entry))
+        with pytest.raises(ValueError, match="hedge order does not reconcile"):
+            summarize_journal(tmp_path, config, run=run)
+        del entry["hedge_orders"]
+        path.write_text(json.dumps(entry))
+        with pytest.raises(ValueError, match="inconsistent hedge order records"):
+            summarize_journal(tmp_path, config, run=run)
+        path.write_text(original)
+    else:
+        assert row.limit_hit_count is row.unfilled_hedge_demand_share is None
     assert (
         row.negative_equity_days is row.min_hedger_equity is None and row.equity_observed_days == 0
     )
@@ -187,8 +224,9 @@ def test_protocol_row_uses_booked_fills_and_counts_actual_contracts(tmp_path: Pa
         analyze_protocol_matrix([metrics], expected_seeds=list(range(1000, 1050)))
     with pytest.raises(ValueError, match="fixture-only"):
         analyze_protocol_matrix([row], expected_seeds=list(range(1000, 1050)))
-    with pytest.raises(ValueError, match="limit_hit_count"):
-        RunMetricsRow.from_dict({**metrics, "fixture_only": False})
+    if not hedge_orders:
+        with pytest.raises(ValueError, match="limit_hit_count"):
+            RunMetricsRow.from_dict({**metrics, "fixture_only": False})
     with pytest.raises(ValueError, match="journal policy"):
         summarize_journal(tmp_path, config, run=Run(0, "dl", 5, 1000))
     opening = tmp_path / "0000000000.json"

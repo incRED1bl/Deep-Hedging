@@ -24,6 +24,18 @@ def _integer(value: object, label: str, *, minimum: int | None = None) -> int:
     return value
 
 
+def _decimal_lots(value: object) -> int:
+    if isinstance(value, str) and len(value) <= 40:
+        try:
+            lots = int(value)
+        except ValueError:
+            pass
+        else:
+            if str(lots) == value:
+                return lots
+    raise ValueError(f"invalid signed decimal hedge lots: {value!r}")
+
+
 def _funding_rate_units(value: float) -> int:
     # FundingRate in Rust rounds the scaled f64 halfway away from zero.
     fraction, whole = math.modf(value * 1_000_000_000)
@@ -57,6 +69,11 @@ class _JournalDiagnostics:
     turnover_units: int = 0
     fills: int = 0
     zero_fee_fills: int = 0
+    submitted_lots: int = 0
+    unfilled_lots: int = 0
+    limit_hits: int = 0
+    has_hedge_orders: bool = False
+    hedge_positions: dict[int, int] = field(default_factory=dict)
 
     def record(self, step: int, postings: list[dict]) -> None:
         observed = step > self.burn_in
@@ -78,6 +95,59 @@ class _JournalDiagnostics:
                 self.zero_fee_fills += fee == 0
         if observed:
             self.observed_open_shares += self.open_shares
+
+    def record_hedge_orders(self, step: int, entry: dict) -> None:
+        present = "hedge_orders" in entry
+        if step == 1:
+            self.has_hedge_orders = present
+        if present != (step > 0 and self.has_hedge_orders):
+            raise ValueError(f"journal {step}: inconsistent hedge order records")
+        if not present:
+            return
+
+        bought = dict.fromkeys(self.hedgers, 0)
+        sold = dict.fromkeys(self.hedgers, 0)
+        for posting in entry["postings"]:
+            if posting["type"] != "fill":
+                continue
+            lots = _integer(posting["lots"], "filled lots", minimum=1)
+            buyer = _integer(posting["buyer"], "fill buyer", minimum=0)
+            seller = _integer(posting["seller"], "fill seller", minimum=0)
+            if buyer in bought:
+                bought[buyer] += lots
+            if seller in sold:
+                sold[seller] += lots
+
+        orders = entry["hedge_orders"]
+        if not isinstance(orders, list) or sorted(
+            _integer(row["agent"], "hedger ID") for row in orders
+        ) != list(self.hedgers):
+            raise ValueError(f"journal {step}: hedge orders must include every hedger exactly once")
+        for order in orders:
+            agent = order["agent"]
+            opening = _integer(order["opening_lots"], "hedge opening position")
+            closing = _integer(order["closing_lots"], "hedge closing position")
+            requested = _decimal_lots(order["requested_lots"])
+            submitted = _decimal_lots(order["submitted_lots"])
+            filled = _decimal_lots(order["filled_lots"])
+            limit_hit = requested != submitted
+            if (
+                opening != self.hedge_positions.get(agent, 0)
+                or closing - opening != filled
+                or bought[agent] != max(filled, 0)
+                or sold[agent] != max(-filled, 0)
+                or not min(0, requested) <= submitted <= max(0, requested)
+                or not min(0, submitted) <= filled <= max(0, submitted)
+                or order["limit_hit"] is not limit_hit
+            ):
+                raise ValueError(
+                    f"journal {step}: hedge order does not reconcile for agent {agent}"
+                )
+            self.hedge_positions[agent] = closing
+            if step > self.burn_in:
+                self.submitted_lots += abs(submitted)
+                self.unfilled_lots += abs(submitted) - abs(filled)
+                self.limit_hits += limit_hit
 
     def update_call(self, step: int, kind: str, contract: dict) -> None:
         contract_id = _integer(contract["id"], "contract id", minimum=0)
@@ -180,6 +250,7 @@ def summarize_journal(
                 raise ValueError("journal opening instrument differs from the scenario")
         if diagnostics is not None:
             diagnostics.record(step, entry["postings"])
+            diagnostics.record_hedge_orders(step, entry)
         if step >= burn_in:
             closes.append(close)
         if not included:
@@ -242,9 +313,12 @@ def summarize_journal(
             "hedging_error_tail_loss": None,
             "max_drawdown": max_drawdown,
             "no_trade_day_share": metrics["no_trade_share"],
-            # Submitted demand, limit decisions and individual daily equities are absent from v1.
-            "unfilled_hedge_demand_share": None,
-            "limit_hit_count": None,
+            "unfilled_hedge_demand_share": (
+                diagnostics.unfilled_lots / diagnostics.submitted_lots
+                if diagnostics.submitted_lots
+                else None
+            ),
+            "limit_hit_count": diagnostics.limit_hits if diagnostics.has_hedge_orders else None,
             "negative_equity_days": None,
             "equity_observed_days": 0,
             "min_hedger_equity": None,
@@ -260,7 +334,7 @@ def summarize_journal(
 
 
 def run_market_fixture(
-    executable: Path, model: bytes, config: dict, run: "Run"
+    executable: Path, model: bytes, config: dict, run: "Run", *, hedge_orders: bool = False
 ) -> tuple[dict, list[dict]]:
     effective = {**config, "seed": run.seed, "one_way_commission": run.cost_bps / 10_000}
     with TemporaryDirectory(prefix="hedging-run-") as temp:
@@ -280,9 +354,14 @@ def run_market_fixture(
             weights = directory / "model.json"
             weights.write_bytes(model)
             command.append(str(weights))
+        if hedge_orders:
+            command.append("--hedge-orders")
         process = subprocess.run(command, capture_output=True, text=True, check=False, timeout=120)
         if process.returncode:
             raise RuntimeError(
                 f"Rust fixture exited {process.returncode}: {process.stderr.strip()}"
             )
-        return summarize_journal(journal, effective, run=run, model=model)
+        metrics, daily = summarize_journal(journal, effective, run=run, model=model)
+        if hedge_orders and metrics["limit_hit_count"] is None:
+            raise ValueError("Rust fixture did not publish requested hedge order diagnostics")
+        return metrics, daily

@@ -42,6 +42,8 @@ The first invocation reports `{"done":2,"pending":998}`. Run `run_cells --limit 
 
 The registry copies the simulator binary before running cells and records its SHA256. Resuming checks that digest, the scenario, both Git revisions, ordered seed list and data and model digests. Use a fresh database when these inputs change.
 
+Pass `--hedge-orders` with a Rust executable that supports it to collect the unfilled submitted demand share and limit hit count. The registry records this option in its provenance, so all resumed runs in that database use the same diagnostics.
+
 For a registry bookkeeping test, omit both simulator flags and choose a separate database. That mode generates synthetic arithmetic values directly.
 
 ## Inspect completed cells
@@ -66,6 +68,6 @@ PY
 
 The fixture runner checks the opening metadata, journal continuity, fills and terminal P&L. It removes each temporary journal after collecting the aggregates. The CLI accepts only fixture seeds in the range 1000–1999.
 
-Each simulator-backed row has `schema_version: 2` and `fixture_only: true`. Journal v1 records issues and settlements, so the registry can count completed contracts. It lacks per-contract P&L, submitted demand, limit decisions and daily individual equity. Corresponding diagnostics are null, with `equity_observed_days` equal to zero. Use `mode="fixture"` to analyze these rows. [Metrics and statistics](metrics-and-statistics.md#rust-journal-v1-fixture-rows) · [Research protocol](protocol.md)
+Each simulator-backed row has `schema_version: 2` and `fixture_only: true`. The registry counts completed contracts from issues and settlements. Per-contract P&L and daily individual equity diagnostics remain null, with `equity_observed_days` equal to zero. Use `mode="fixture"` to analyze these rows. [Metrics and statistics](metrics-and-statistics.md#rust-journal-v1-fixture-rows) · [Research protocol](protocol.md)
 
 <!-- AI assistance: OpenAI Codex. Commands use the simulator, scenario and synthetic weights in the same checkout. -->

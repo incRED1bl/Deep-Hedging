@@ -13,13 +13,21 @@ use market_sim::infrastructure::neural_policy::NeuralPolicy;
 use market_sim::infrastructure::shocks::SeededShocks;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<_> = env::args().skip(1).collect();
+    let mut args: Vec<_> = env::args().skip(1).collect();
+    let record_hedge_orders =
+        args.len() > 3 && args.last().is_some_and(|arg| arg == "--hedge-orders");
+    if record_hedge_orders {
+        args.pop();
+    }
     let [config, method, journal, model @ ..] = args.as_slice() else {
         return Err(usage().into());
     };
     let scenario = parse_scenario(&fs::read_to_string(config)?)?;
     let policy = parse_policy(&scenario, method, model)?;
     let mut journal = JsonDirectoryJournal::new(journal)?;
+    if record_hedge_orders {
+        journal = journal.with_hedge_orders();
+    }
     let mut simulation = Simulation::streaming(scenario, &*policy, &SeededShocks, &mut journal)?;
     simulation.run()?;
     let state = simulation.state();
@@ -72,6 +80,6 @@ fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
         "usage: run_scenario CONFIG.json {bs|leland|band|neural} JOURNAL_DIR \
-         [--band-width HALF_WIDTH | --checkpoint CHECKPOINT.json | FIXTURE_MODEL.json]",
+         [--band-width HALF_WIDTH | --checkpoint CHECKPOINT.json | FIXTURE_MODEL.json] [--hedge-orders]",
     )
 }
