@@ -167,6 +167,7 @@ fn scenario_and_nested_records_require_named_json_objects() {
             1701,
             named["instrument"],
             0.20,
+            named["observed_volatility_model"],
             named["population"],
             500,
             2000,
@@ -245,4 +246,31 @@ fn booked_fee_rounds_half_cash_unit_up() {
         scenario.commission.apply(notional).unwrap().amount().get(),
         1
     );
+}
+
+#[test]
+fn scenario_declares_the_versioned_volatility_model_and_accepts_legacy_inputs() {
+    let protocol: serde_json::Value =
+        serde_json::from_str(include_str!("../../../research/protocol-v1.json")).unwrap();
+    let model = protocol["observation_volatility"]["model_id"]
+        .as_str()
+        .unwrap();
+    for fixture in [EXAMPLE, include_str!("fixtures/integrated-scenario.json")] {
+        let mut settings: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        assert_eq!(settings["observed_volatility_model"], model);
+        let explicit = parse_scenario(fixture).unwrap();
+        settings
+            .as_object_mut()
+            .unwrap()
+            .remove("observed_volatility_model");
+        assert_eq!(parse_scenario(&settings.to_string()).unwrap(), explicit);
+        for invalid in [
+            serde_json::json!("ewma_094"),
+            serde_json::json!({model: null}),
+            serde_json::Value::Null,
+        ] {
+            settings["observed_volatility_model"] = invalid;
+            assert!(parse_scenario(&settings.to_string()).is_err());
+        }
+    }
 }
