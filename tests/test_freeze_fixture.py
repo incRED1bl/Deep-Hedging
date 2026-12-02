@@ -14,6 +14,7 @@ import pytest
 
 from finmath.freeze_fixture import load_fixture, load_frozen
 from finmath.market_handoff import _bytes, _make_plan, _plan_provenance, _verify_run
+from finmath.metrics import DailyMarketRecord, summarize_run
 
 
 def _write_json(path, data):
@@ -1116,6 +1117,101 @@ def test_load_frozen_rejects_market_activity_below_the_unchanged_source(
 
     with pytest.raises(ValueError, match="validation-30000-bs-5bps.*sampled market activity"):
         _load_research(research_bundle)
+
+
+def test_load_frozen_accepts_runner_rounding_for_sampled_market_activity(research_bundle):
+    directory, manifest, _ = research_bundle
+    source_path = directory / "market-source.json"
+    report_path = directory / "interactive-validation.json"
+    source = json.loads(source_path.read_bytes())
+    report = json.loads(report_path.read_bytes())
+    identifier = "validation-30000-bs-5bps"
+    booked = next(row for row in source["runs"] if row["scenario_id"] == identifier)
+    run = next(row for row in report["runs"] if row["scenario_id"] == identifier)
+    [first] = booked["observations"]
+    [fill] = first["fills"]
+    second_fill = {
+        **fill,
+        "lots": 9,
+        "notional": {**fill["notional"], "units": 9 * fill["notional"]["units"]},
+        "fee_per_side": {**fill["fee_per_side"], "units": 9 * fill["fee_per_side"]["units"]},
+    }
+    booked["observations"].append(
+        {
+            **first,
+            "observation_step": first["observation_step"] + 1,
+            "opening_lots": first["closing_lots"],
+            "closing_lots": first["closing_lots"] + 9,
+            "requested_lots": 9,
+            "submitted_lots": 9,
+            "stock_cash_delta_units": 9 * first["stock_cash_delta_units"],
+            "fills": [second_fill],
+        }
+    )
+    booked["ledger_totals"].update(
+        hedger_requested_lots=10,
+        hedger_commission_cash_units=10 * fill["fee_per_side"]["units"],
+        full_fill_orders=2,
+        positive_cost_fills=2,
+    )
+
+    daily = {
+        observation["observation_step"] + 1: observation["fills"][0]
+        for observation in booked["observations"]
+    }
+    burn_in = run["metrics"]["burn_in_days"]
+    observed_days = run["metrics"]["observed_days"]
+    daily_records = []
+    for step in range(burn_in, burn_in + observed_days + 1):
+        if step not in daily:
+            daily_records.append(
+                DailyMarketRecord(step=step, close_price=100.0, bilateral_executed_shares=0.0)
+            )
+            continue
+        sampled_fill = daily[step]
+        shares = sampled_fill["lots"] * 10_000 / 1_000_000
+        daily_records.append(
+            DailyMarketRecord(
+                step=step,
+                close_price=100.0,
+                bilateral_executed_shares=shares,
+                hedger_executed_shares=shares,
+                hedger_requested_shares=shares,
+                dollar_volume=sampled_fill["notional"]["units"] / 100_000_000,
+                hedger_commission_paid=sampled_fill["fee_per_side"]["units"] / 100_000_000,
+                positive_cost_fills=1,
+            )
+        )
+    metrics = summarize_run(
+        policy="bs",
+        cost_bps=5,
+        seed=30000,
+        daily_records=daily_records,
+        burn_in_days=burn_in,
+        observed_days=observed_days,
+    )
+    assert metrics.executed_shares_per_day == 4.9999999999999996e-05
+    assert metrics.dollar_volume_per_day == 10 / observed_days
+    run["metrics"].update(
+        executed_shares_per_day=metrics.executed_shares_per_day,
+        hedger_executed_shares_per_day=metrics.hedger_executed_shares_per_day,
+        dollar_volume_per_day=metrics.dollar_volume_per_day,
+        total_commission_paid=metrics.total_commission_paid,
+        no_trade_day_share=metrics.no_trade_day_share,
+    )
+    files = manifest["files"]
+    files[source_path.name] = _write_json(source_path, source)
+    report["source_sha256"] = files[source_path.name]
+    run["source_record_sha256"] = hashlib.sha256(_bytes(booked)).hexdigest()
+    files[report_path.name] = _write_json(report_path, report)
+    _load_research(research_bundle)
+
+    exact_bound = 0.1 / observed_days
+    for understated_volume in (0.0, math.nextafter(exact_bound, 0.0, steps=9)):
+        run["metrics"]["executed_shares_per_day"] = understated_volume
+        files[report_path.name] = _write_json(report_path, report)
+        with pytest.raises(ValueError, match="validation-30000-bs-5bps.*sampled market activity"):
+            _load_research(research_bundle)
 
 
 def test_load_frozen_accepts_market_activity_outside_the_sample(research_bundle):

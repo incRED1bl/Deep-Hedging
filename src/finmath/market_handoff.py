@@ -778,6 +778,13 @@ def _cash_matches(value: float, units: int, scale: int) -> bool:
     return 2 * abs(numerator * scale - units * denominator) < denominator
 
 
+def _daily_volume_floor(units: int, units_per_whole: int, days: int) -> float:
+    # summarize_run aggregates rounded daily shares and notionals (sometimes shares
+    # times price), then rounds fsum and the division by days. Allow eight binary64
+    # steps below the integer-derived mean for those operations on nonnegative values.
+    return math.nextafter(units / (units_per_whole * days), 0.0, steps=8)
+
+
 def _verify_run(run: dict, source: dict, cell: dict, config: dict) -> dict:
     scenario_id = cell["scenario_id"]
     if (
@@ -907,12 +914,8 @@ def _verify_run(run: dict, source: dict, cell: dict, config: dict) -> dict:
     lots = sampled["market_filled_lots"]
     notional = sampled["market_notional_units"]
     days = row.observed_days
-    # An exact integer ratio and the journal's intermediate float conversion
-    # can round differently at the same boundary.
-    min_shares = min(
-        lots * lot_micros / (SHARE_SCALE * days), lots * (lot_micros / SHARE_SCALE) / days
-    )
-    min_turnover = min(notional / (cash_scale * days), notional / cash_scale / days)
+    min_shares = _daily_volume_floor(lots * lot_micros, SHARE_SCALE, days)
+    min_turnover = _daily_volume_floor(notional, cash_scale, days)
     max_no_trade_share = (days - sampled["market_trade_days"]) / days
     if (
         row.executed_shares_per_day < min_shares
