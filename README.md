@@ -30,10 +30,10 @@ The table shows the mean across these two synthetic markets at a 10 bp one-way c
 
 | Policy | Annualized volatility | Executed shares/day | Observed hedger P&L (USD) |
 | --- | ---: | ---: | ---: |
-| Black–Scholes | 43.07% | 21.36 | -525.31 |
-| Leland | 43.47% | 21.30 | -515.47 |
-| Band | 42.00% | 20.76 | -416.53 |
-| Neural | 39.96% | 20.40 | -332.75 |
+| Black–Scholes | 40.52% | 21.83 | -506.65 |
+| Leland | 43.06% | 21.32 | -561.95 |
+| Band | 43.36% | 20.94 | -495.03 |
+| Neural | 39.91% | 20.31 | -338.20 |
 
 The short run exercises the research pipeline. Evaluating the hypotheses requires the trained checkpoint and 50 paired seeds defined in the [research protocol](docs/protocol.md).
 
@@ -41,7 +41,7 @@ The short run exercises the research pipeline. Evaluating the hypotheses require
 
 ![Closing position and daily executed buys and sells for the prototype neural hedger, agent 160, seed 1702.](docs/research/hedge-diagnostics/seed-1702.svg)
 
-This separate fixture uses synthetic neural weights and a 10 bp commission. On step 8, nine executed sales move the hedger from 0.61 to 0.41 shares. [Read and reproduce this figure](docs/research/hedge-diagnostics.md)
+This separate fixture uses synthetic neural weights and a 10 bp commission. On step 8, ten executed sales move the hedger from 0.61 to 0.38 shares. [Read and reproduce this figure](docs/research/hedge-diagnostics.md)
 
 ## Inspect the full-length journals
 
