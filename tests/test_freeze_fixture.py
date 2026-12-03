@@ -13,7 +13,14 @@ from zipfile import ZipFile
 import pytest
 
 from finmath.freeze_fixture import load_fixture, load_frozen
-from finmath.market_handoff import _bytes, _make_plan, _plan_provenance, _verify_run
+from finmath.market_handoff import (
+    _bytes,
+    _execution_orders,
+    _make_plan,
+    _plan_provenance,
+    _verify_execution,
+    _verify_run,
+)
 from finmath.metrics import DailyMarketRecord, summarize_run
 
 
@@ -1025,6 +1032,52 @@ def _verify_booked_cell(booked_market_cell):
     report, source, _, _ = booked_market_cell
     report["source_record_sha256"] = hashlib.sha256(_bytes(source)).hexdigest()
     return _verify_run(*booked_market_cell)
+
+
+@pytest.mark.parametrize(
+    "order",
+    json.loads((Path(__file__).parent / "fixtures/position-limited-orders.json").read_text()),
+)
+def test_handoff_reconciles_position_limited_orders(order):
+    root = Path(__file__).resolve().parents[1]
+    config = json.loads(
+        (root / "crates/market-sim/tests/fixtures/integrated-scenario.json").read_text()
+    )
+    config["limits"].update(
+        max_order_lots=100_000, max_abs_position_lots=order["max_abs_position_lots"]
+    )
+    config["call"]["size_shares"] = 1000
+    step = config["burn_in_days"]
+    action = {
+        "scenario_id": "position-limited",
+        "observation_step": step,
+        "hedger_id": 160,
+        "fee_bps": 0,
+        "target_fraction": order["target_shares"] / config["call"]["size_shares"],
+        "features": [0.0, 1 / 252, 0.2, 0.0, 1.0, 0.0],
+    }
+    execution = {
+        **action,
+        "observation": {
+            "close_ticks": 100,
+            "strike_ticks": 100,
+            "expires_at": step + 1,
+            "annualized_volatility": 0.2,
+        },
+        "opening_lots": 0,
+        "closing_lots": 0,
+        "target_shares": order["target_shares"],
+        "requested_lots": order["requested_lots"],
+        "submitted_lots": order["submitted_lots"],
+        "limit_hit": True,
+        "fills": [],
+        "stock_cash_delta_units": 0,
+    }
+    cell = {"scenario_id": action["scenario_id"]}
+    assert _verify_execution(execution, config, cell, {}) == (0, "unfilled_orders")
+    _execution_orders(action, execution, config)
+    with pytest.raises(ValueError, match="action target differs from the requested order"):
+        _execution_orders(action, execution | {"requested_lots": order["submitted_lots"]}, config)
 
 
 @pytest.mark.parametrize(
