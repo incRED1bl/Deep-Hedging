@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from finmath.data_release import sha256_file, verify_release
 from finmath.finance import Instrument
 from finmath.kaggle_package import stage_release
 from finmath.training.preflight import (
@@ -127,6 +128,36 @@ def test_research_preflight_rejects_complete_fixture_release(
     assert len(fixture_data.train.episode_seed) == 10_000
     assert len(fixture_data.validation.episode_seed) == 50
     with pytest.raises(ValueError, match="fixture_only"):
+        preflight_training_release(mount, pin)
+
+
+@pytest.mark.parametrize(
+    ("filename", "replacement", "message"),
+    [
+        ("calibration.json", '{"status":"synthetic"}', "selection and holdout reports"),
+        ("simulation-config.json", None, "selected_config_sha256 differs"),
+    ],
+)
+def test_research_preflight_checks_calibration_after_repinning(
+    pinned_release, filename, replacement, message
+):
+    mount, pin = pinned_release
+    changed = mount / filename
+    changed.write_text(replacement if replacement is not None else changed.read_text() + "\n")
+    manifest = mount / "manifest.json"
+    payload = json.loads(manifest.read_bytes())
+    for entry in payload["files"]:
+        if entry["path"] == filename:
+            entry.update(size_bytes=changed.stat().st_size, sha256=sha256_file(changed))
+    manifest.write_text(json.dumps(payload))
+    pin.write_text(
+        json.dumps(json.loads(pin.read_bytes()) | {"manifest_sha256": sha256_file(manifest)})
+    )
+
+    verify_release(mount, pin)
+    with pytest.raises(ValueError, match=message):
+        verify_release(mount, pin, allow_fixture=False)
+    with pytest.raises(ValueError, match=message):
         preflight_training_release(mount, pin)
 
 

@@ -88,8 +88,51 @@ def parse_finite_json(data: str | bytes, *, source: str) -> object:
         raise ValueError(f"{source}: {error}") from error
 
 
+def _reference_sha256(value: object) -> str:
+    if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
+        raise ValueError("expected a valid FRED snapshot SHA256")
+    return value
+
+
+def verify_replay_calibration(evidence: dict, config_sha256: str, *, fixture: bool) -> None:
+    """Bind the saved scorer reports to the unchanged base file supplied to Rust."""
+    fixture_marker = evidence.get("status") == "uncalibrated_fixture"
+    if fixture:
+        if not fixture_marker or "selection" in evidence or "holdout" in evidence:
+            raise ValueError("--fixture requires an uncalibrated_fixture without scorer reports")
+        return
+    if fixture_marker:
+        raise ValueError("uncalibrated_fixture requires explicit --fixture mode")
+
+    selection = evidence.get("selection")
+    holdout = evidence.get("holdout")
+    if not isinstance(selection, dict) or not isinstance(holdout, dict):
+        raise ValueError("calibration.json requires the selection and holdout reports")
+    if selection.get("selected_config_sha256") != config_sha256:
+        raise ValueError("selection.selected_config_sha256 differs from simulation-config.json")
+    if holdout.get("config_sha256") != config_sha256:
+        raise ValueError("holdout.config_sha256 differs from simulation-config.json")
+
+    candidate = selection.get("selected")
+    if not isinstance(candidate, str) or not candidate or holdout.get("candidate") != candidate:
+        raise ValueError("holdout candidate differs from the selected calibration candidate")
+    scores = selection.get("scores")
+    if (
+        not isinstance(scores, list)
+        or not scores
+        or not isinstance(scores[0], dict)
+        or scores[0].get("candidate") != candidate
+        or scores[0].get("config_sha256") != config_sha256
+    ):
+        raise ValueError(
+            "the selected score must identify the same candidate and base configuration"
+        )
+    if _reference_sha256(selection.get("reference_sha256")) != holdout.get("reference_sha256"):
+        raise ValueError("selection and holdout reference_sha256 differ")
+
+
 def verify_release(directory: Path, pin_path: Path, *, allow_fixture: bool = True) -> None:
-    """Verify a pinned release, optionally rejecting explicit fixture provenance."""
+    """Verify a pinned release, optionally requiring research calibration."""
     _verify_release(directory, pin_path, allow_fixture=allow_fixture)
 
 
@@ -151,6 +194,12 @@ def _verify_release(
         and calibration.get("status") == "uncalibrated_fixture"
     ):
         raise ValueError("uncalibrated_fixture calibration cannot be used for research")
+    if not allow_fixture and mode == "exogenous_pretrain":
+        if not isinstance(calibration, dict):
+            raise ValueError("calibration.json must contain a calibration object")
+        verify_replay_calibration(
+            calibration, listed["simulation-config.json"]["sha256"], fixture=False
+        )
     parse_finite_json(
         entries["simulation-config.json"].read_bytes(), source="simulation-config.json"
     )

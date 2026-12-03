@@ -239,21 +239,17 @@ def _replay_paths(seeds):
 
 
 @pytest.fixture
-def research_bundle(bundle, tmp_path_factory, request):
+def research_bundle(bundle, tmp_path_factory, request, write_synthetic_calibration):
     directory, manifest = bundle
     release = tmp_path_factory.mktemp("release")
     options = getattr(request, "param", {})
     generation_mode = options.get("generation_mode", "exogenous_pretrain")
-    calibration = (
-        b'{"status":"uncalibrated_fixture"}' if options.get("uncalibrated_fixture") else b"{}"
-    )
     validation_seeds = list(reversed(range(30000, 30050)))
     config_fixture = (
         Path(__file__).resolve().parents[1]
         / "crates/market-sim/tests/fixtures/integrated-scenario.json"
     )
     payloads = {
-        "calibration.json": calibration,
         "simulation-config.json": config_fixture.read_bytes(),
         "train-seeds.json": b'["20000","20001"]',
         "validation-seeds.json": json.dumps(list(map(str, validation_seeds))).encode(),
@@ -264,6 +260,11 @@ def research_bundle(bundle, tmp_path_factory, request):
         payloads["validation-paths.npz"] = _replay_paths(validation_seeds)
     for name, payload in payloads.items():
         (release / name).write_bytes(payload)
+    if options.get("uncalibrated_fixture"):
+        (release / "calibration.json").write_text('{"status":"uncalibrated_fixture"}')
+    else:
+        write_synthetic_calibration(release / "simulation-config.json")
+    payloads["calibration.json"] = (release / "calibration.json").read_bytes()
     release_manifest = _write_json(
         release / "manifest.json",
         {

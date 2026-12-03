@@ -8,16 +8,11 @@ import re
 from pathlib import Path
 from statistics import fmean
 
-from finmath.data_release import parse_seeds
+from finmath.data_release import _reference_sha256, parse_seeds
+from finmath.data_release import verify_replay_calibration as verify_replay_calibration
 
 ACF_LAGS = (1, 5, 20)
 METRICS = ("annualized_volatility", "p05", "p95", *(f"abs_return_acf_{lag}" for lag in ACF_LAGS))
-
-
-def _reference_sha256(value: object) -> str:
-    if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
-        raise ValueError("expected a valid FRED snapshot SHA256")
-    return value
 
 
 def _moments(snapshot: dict, count: int) -> dict[str, float]:
@@ -136,43 +131,6 @@ def evaluate_holdout(meta: dict, results: dict, selection: dict) -> dict:
         "seeds": results["seeds"],
         **score,
     }
-
-
-def verify_replay_calibration(evidence: dict, config_sha256: str, *, fixture: bool) -> None:
-    """Bind the saved scorer reports to the unchanged base file supplied to Rust."""
-    fixture_marker = evidence.get("status") == "uncalibrated_fixture"
-    if fixture:
-        if not fixture_marker or "selection" in evidence or "holdout" in evidence:
-            raise ValueError("--fixture requires an uncalibrated_fixture without scorer reports")
-        return
-    if fixture_marker:
-        raise ValueError("uncalibrated_fixture requires explicit --fixture mode")
-
-    selection = evidence.get("selection")
-    holdout = evidence.get("holdout")
-    if not isinstance(selection, dict) or not isinstance(holdout, dict):
-        raise ValueError("calibration.json requires the selection and holdout reports")
-    if selection.get("selected_config_sha256") != config_sha256:
-        raise ValueError("selection.selected_config_sha256 differs from simulation-config.json")
-    if holdout.get("config_sha256") != config_sha256:
-        raise ValueError("holdout.config_sha256 differs from simulation-config.json")
-
-    candidate = selection.get("selected")
-    if not isinstance(candidate, str) or not candidate or holdout.get("candidate") != candidate:
-        raise ValueError("holdout candidate differs from the selected calibration candidate")
-    scores = selection.get("scores")
-    if (
-        not isinstance(scores, list)
-        or not scores
-        or not isinstance(scores[0], dict)
-        or scores[0].get("candidate") != candidate
-        or scores[0].get("config_sha256") != config_sha256
-    ):
-        raise ValueError(
-            "the selected score must identify the same candidate and base configuration"
-        )
-    if _reference_sha256(selection.get("reference_sha256")) != holdout.get("reference_sha256"):
-        raise ValueError("selection and holdout reference_sha256 differ")
 
 
 def main() -> None:
