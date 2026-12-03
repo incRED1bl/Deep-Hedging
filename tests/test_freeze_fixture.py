@@ -257,7 +257,7 @@ def research_bundle(bundle, tmp_path_factory, request, monkeypatch):
         / "crates/market-sim/tests/fixtures/integrated-scenario.json"
     )
     payloads = {
-        "calibration.json": b"{}",
+        "calibration.json": b'{"purpose":"fixture"}',
         "simulation-config.json": config_fixture.read_bytes(),
         "train-seeds.json": b'["20000","20001"]',
         "validation-seeds.json": json.dumps(list(map(str, validation_seeds))).encode(),
@@ -278,6 +278,8 @@ def research_bundle(bundle, tmp_path_factory, request, monkeypatch):
             "release_id": "synthetic-test",
             "generator_commit": "b" * 40,
             "generation_mode": generation_mode,
+            "created_at_utc": "2026-11-27T21:00:00Z",
+            "uv_lock_sha256": "a" * 64,
             "calibration_file": "calibration.json",
             "simulation_config_file": "simulation-config.json",
             "splits": {
