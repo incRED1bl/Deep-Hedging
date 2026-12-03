@@ -373,21 +373,57 @@ def test_invalid_run_rows_are_rejected_at_construction(measured_row, as_mapping,
             replace(measured_row, **updates)
 
 
+NO_TRADES = {
+    "no_trade_day_share": 1.0,
+    "executed_shares_per_day": 0.0,
+    "hedger_executed_shares_per_day": 0.0,
+    "dollar_volume_per_day": 0.0,
+    "total_commission_paid": 0.0,
+    "annualized_realized_volatility": 0.0,
+    "max_drawdown": 0.0,
+}
+
+
 @pytest.mark.parametrize("as_json", [False, True], ids=["constructor", "json"])
 @pytest.mark.parametrize(
     ("updates", "field"),
     [
+        ({**NO_TRADES, "executed_shares_per_day": 1.0}, "executed_shares_per_day"),
+        ({**NO_TRADES, "annualized_realized_volatility": 0.1}, "annualized_realized_volatility"),
+        ({**NO_TRADES, "hedger_executed_shares_per_day": 1.0}, "hedger_executed_shares_per_day"),
+        ({**NO_TRADES, "dollar_volume_per_day": 1.0}, "dollar_volume_per_day"),
+        ({**NO_TRADES, "total_commission_paid": 0.01}, "total_commission_paid"),
+        ({**NO_TRADES, "max_drawdown": 0.1}, "max_drawdown"),
         (
-            {"no_trade_day_share": 1.0, "annualized_realized_volatility": 0.0},
-            "executed_shares_per_day",
+            {"executed_shares_per_day": 0.0, "annualized_realized_volatility": 0.25},
+            "no_trade_day_share",
+        ),
+        ({"hedger_executed_shares_per_day": 2.01}, "hedger_executed_shares_per_day"),
+        ({"net_pnl_observed": 100.0, "net_pnl_per_hedger": -50.0}, "net_pnl_per_hedger"),
+        (
+            {
+                "complete_contracts_count": 100,
+                "hedging_error_mean": 0.01,
+                "hedging_error_tail_loss": -0.5,
+            },
+            "hedging_error_tail_loss",
+        ),
+        ({"hedging_error_tail_loss": 0.2}, "hedging_error_tail_loss"),
+        (
+            {
+                "hedging_error_rmse": 0.0,
+                "hedging_error_mean": 1e-15,
+                "hedging_error_tail_loss": 0.0,
+            },
+            "zero hedging_error_rmse",
         ),
         (
             {
-                "no_trade_day_share": 1.0,
-                "executed_shares_per_day": 0.0,
-                "annualized_realized_volatility": 0.1,
+                "hedging_error_rmse": 0.0,
+                "hedging_error_mean": 0.0,
+                "hedging_error_tail_loss": 1e-15,
             },
-            "annualized_realized_volatility",
+            "zero hedging_error_rmse",
         ),
         ({"hedging_error_mean": -0.5}, "hedging_error_mean"),
         ({"hedging_error_mean": 0.5}, "hedging_error_mean"),
@@ -402,14 +438,16 @@ def test_inconsistent_market_and_error_aggregates(measured_row, as_json, updates
 
 
 def test_run_row_accepts_rounded_error_boundary_and_exempts_fixture_market(measured_row):
-    for fixture_only, volume, volatility in ((False, 0.0, 0.0), (True, 1.0, 0.1)):
+    boundary = measured_row.hedging_error_rmse + 1e-16
+    for market in (
+        NO_TRADES,
+        {"fixture_only": True, "no_trade_day_share": 1.0, "annualized_realized_volatility": 0.1},
+    ):
         row = replace(
             measured_row,
-            fixture_only=fixture_only,
-            no_trade_day_share=1.0,
-            executed_shares_per_day=volume,
-            annualized_realized_volatility=volatility,
-            hedging_error_mean=measured_row.hedging_error_rmse + 1e-16,
+            **market,
+            hedging_error_mean=boundary,
+            hedging_error_tail_loss=boundary,
         )
         assert RunMetricsRow.from_dict(json.loads(json.dumps(row.to_dict()))) == row
 
@@ -419,8 +457,7 @@ def test_run_row_accepts_uint64_and_share_boundaries(measured_row):
         row = replace(
             measured_row,
             seed=seed,
-            no_trade_day_share=share,
-            executed_shares_per_day=0.0 if share == 1.0 else measured_row.executed_shares_per_day,
+            **(NO_TRADES if share == 1.0 else {"no_trade_day_share": share}),
             unfilled_hedge_demand_share=share,
             zero_booked_fee_share=share,
         )

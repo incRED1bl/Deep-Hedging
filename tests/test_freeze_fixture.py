@@ -559,7 +559,7 @@ def _mock_interactive_transfer(directory, manifest, release_files):
             "hedging_error_mean": 0.0,
             "hedging_error_rmse": 0.1,
             "hedging_error_tail_loss": 0.1,
-            "max_drawdown": 0.25,
+            "max_drawdown": 0.25 if filled else 0.0,
             "no_trade_day_share": (2000 - filled) / 2000,
             "unfilled_hedge_demand_share": (demand - filled) / demand,
             "limit_hit_count": 0,
@@ -1056,7 +1056,12 @@ def test_market_money_uses_exact_ledger_cash_units(booked_market_cell, field, di
 
     for changed_units in (1, 50_000):
         report["metrics"][field] = (million_cash_units + changed_units) / (100_000_000 * divisor)
-        with pytest.raises(ValueError, match="inconsistent research market metrics"):
+        message = (
+            "net_pnl_per_hedger"
+            if changed_units == 50_000 and field.startswith("net_pnl")
+            else "inconsistent research market metrics"
+        )
+        with pytest.raises(ValueError, match=message):
             _verify_booked_cell(booked_market_cell)
 
 
@@ -1098,27 +1103,24 @@ def test_load_frozen_rechecks_large_cash_amounts_after_repinning(research_bundle
 
 
 @pytest.mark.parametrize(
-    ("field", "value"),
+    ("field", "value", "message"),
     [
-        ("executed_shares_per_day", 0.0),
-        ("dollar_volume_per_day", 0.0),
-        ("no_trade_day_share", 1.0),
+        ("executed_shares_per_day", 0.005 / 2000, "sampled market activity"),
+        ("dollar_volume_per_day", 0.0, "sampled market activity"),
+        ("no_trade_day_share", 1.0, "executed_shares_per_day must be zero"),
     ],
 )
 def test_load_frozen_rejects_market_activity_below_the_unchanged_source(
-    research_bundle, field, value
+    research_bundle, field, value, message
 ):
     directory, manifest, _ = research_bundle
     path = directory / "interactive-validation.json"
     report = json.loads(path.read_bytes())
     run = next(run for run in report["runs"] if run["scenario_id"] == "validation-30000-bs-5bps")
     run["metrics"][field] = value
-    if field == "no_trade_day_share":
-        # Keep the row internally valid; it must still disagree with sampled fills.
-        run["metrics"].update(executed_shares_per_day=0.0, annualized_realized_volatility=0.0)
     manifest["files"][path.name] = _write_json(path, report)
 
-    with pytest.raises(ValueError, match="validation-30000-bs-5bps.*sampled market activity"):
+    with pytest.raises(ValueError, match=message):
         _load_research(research_bundle)
 
 
@@ -1210,10 +1212,13 @@ def test_load_frozen_accepts_runner_rounding_for_sampled_market_activity(researc
     _load_research(research_bundle)
 
     exact_bound = 0.1 / observed_days
-    for understated_volume in (0.0, math.nextafter(exact_bound, 0.0, steps=9)):
+    for understated_volume, message in (
+        (0.0, "no_trade_day_share must be 1"),
+        (math.nextafter(exact_bound, 0.0, steps=9), "sampled market activity"),
+    ):
         run["metrics"]["executed_shares_per_day"] = understated_volume
         files[report_path.name] = _write_json(report_path, report)
-        with pytest.raises(ValueError, match="validation-30000-bs-5bps.*sampled market activity"):
+        with pytest.raises(ValueError, match=message):
             _load_research(research_bundle)
 
 
@@ -1335,10 +1340,13 @@ def test_bilateral_samples_preserve_distinct_fills_and_hedger_sides(booked_marke
     )
     assert set(_verify_booked_cell(booked_market_cell)) == {(500, 160), (500, 161)}
 
-    for field in ("executed_shares_per_day", "dollar_volume_per_day"):
+    for field, message in (
+        ("executed_shares_per_day", "cannot exceed both sides of market fills"),
+        ("dollar_volume_per_day", "sampled market activity"),
+    ):
         aggregate = report["metrics"][field]
         report["metrics"][field] = aggregate / 2
-        with pytest.raises(ValueError, match="sampled market activity"):
+        with pytest.raises(ValueError, match=message):
             _verify_booked_cell(booked_market_cell)
         report["metrics"][field] = aggregate
 

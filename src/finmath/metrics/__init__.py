@@ -229,12 +229,38 @@ class RunMetricsRow:
                 object.__setattr__(self, name, check(value, name))
         if self.cost_bps == 0 and self.zero_booked_fee_share is not None:
             raise ValueError("zero_booked_fee_share requires positive cost_bps")
-        if not self.fixture_only and self.no_trade_day_share == 1.0:
-            for name in ("executed_shares_per_day", "annualized_realized_volatility"):
-                if getattr(self, name) != 0.0:
-                    raise ValueError(f"{name} must be zero when no_trade_day_share is 1")
+        if not self.fixture_only:
+            self._validate_market_aggregates()
         self._validate_contract_errors()
         self._validate_equity_coverage()
+
+    def _validate_market_aggregates(self) -> None:
+        if self.no_trade_day_share == 1.0:
+            for name in (
+                "executed_shares_per_day",
+                "hedger_executed_shares_per_day",
+                "dollar_volume_per_day",
+                "total_commission_paid",
+                "annualized_realized_volatility",
+                "max_drawdown",
+            ):
+                if getattr(self, name) != 0.0:
+                    raise ValueError(f"{name} must be zero when no_trade_day_share is 1")
+        elif self.executed_shares_per_day == 0.0:
+            raise ValueError("no_trade_day_share must be 1 when executed_shares_per_day is zero")
+
+        hedger_volume = self.hedger_executed_shares_per_day
+        both_sides = 2 * self.executed_shares_per_day
+        if hedger_volume > both_sides and not isclose(hedger_volume, both_sides, rel_tol=1e-12):
+            raise ValueError(
+                "hedger_executed_shares_per_day cannot exceed both sides of market fills"
+            )
+        if not isclose(
+            self.net_pnl_per_hedger, self.net_pnl_observed / self.hedger_count, rel_tol=1e-12
+        ):
+            raise ValueError(
+                "net_pnl_per_hedger must match net_pnl_observed divided by hedger_count"
+            )
 
     def _validate_contract_errors(self) -> None:
         mean, rmse, tail_loss = (
@@ -251,7 +277,15 @@ class RunMetricsRow:
             raise ValueError(
                 "contract error metrics require complete contracts and all three values"
             )
-        # Mean and RMSE are rounded independently; allow tiny numerical disagreement.
+        if rmse == 0.0 and (mean != 0.0 or tail_loss != 0.0):
+            raise ValueError("zero hedging_error_rmse requires zero mean and tail loss")
+        # These aggregates are rounded independently.
+        mean_matches_tail = isclose(mean, tail_loss, rel_tol=1e-12, abs_tol=1e-15)
+        if not mean_matches_tail and (tail_loss < mean or self.complete_contracts_count == 1):
+            raise ValueError(
+                "hedging_error_tail_loss must be at least hedging_error_mean "
+                "and equal it for a single contract"
+            )
         if abs(mean) > rmse and not isclose(abs(mean), rmse, rel_tol=1e-12, abs_tol=1e-15):
             raise ValueError("absolute hedging_error_mean cannot exceed hedging_error_rmse")
 
