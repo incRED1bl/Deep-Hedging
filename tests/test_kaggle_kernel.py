@@ -900,6 +900,7 @@ def test_staged_fixture_runs_when_torch_is_available(staged, tmp_path):
             payload = archive.read(name)
             assert hashlib.sha256(payload).hexdigest() == provenance["files"][name]["sha256"]
             (output / name).write_bytes(payload)
+    assert json.loads((output / "run.json").read_bytes())["runtime"]["device"] == "cpu"
     report = audit_fixture(output)
     assert (report["split"], report["status"]) == ("fixture", "blocked")
     assert sum(row["status"] == "eligible" for row in report["model_candidates"]) == 1
