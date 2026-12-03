@@ -427,9 +427,9 @@ AI-assisted фрагменты отмечаются непосредственн
   - `strategies/classical/__init__.py` — классические стратегии (`bs`, `leland`, `band`, #10)
     со ссылками на Black & Scholes (1973), Nguyen & Pergamenshchikov (2015, ур. (5)–(7))
     и Imaki et al. (2021, ур. (12)–(13)).
-  - `data/sp500.py`, `data_release.py`, `calibration/objective.py` — загрузка и
-    релиз данных FRED S&P 500 и калибровка ABM (#4, #11, #21) с указанием
-    Ding–Granger–Engle DOI и проверкой воспроизводимости манифестов.
+  - `data/sp500.py`, `calibration/objective.py` — загрузка данных FRED S&P 500
+    и калибровка ABM (#4, #11) с указанием Ding–Granger–Engle DOI и проверкой
+    воспроизводимости манифестов.
   - `experiments/registry.py`, `experiments/market_fixture.py`, `kaggle_package.py`,
     `kaggle_kernel.py`, `training_input.py`, `training_artifacts.py`,
     `training/replay.py`, `training/mlp_fixture.py`, `training/kaggle_train.py`,
