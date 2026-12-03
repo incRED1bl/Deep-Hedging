@@ -61,7 +61,7 @@ inference после повторной загрузки тех же байто�
 Доступ к final-test для этой команды не нужен.
 
 ```bash
-uv run --no-sync python -m finmath.freeze_fixture /path/to/bundle "$MANIFEST_SHA256" \
+uv run --locked --group release python -m finmath.freeze_fixture /path/to/bundle "$MANIFEST_SHA256" \
   --release /path/to/train-validation-release
 ```
 
