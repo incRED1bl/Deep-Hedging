@@ -42,6 +42,10 @@ _SQLITE_SUFFIXES = frozenset({".sqlite", ".db"})
 _JSONL_SUFFIXES = frozenset({".jsonl", ".ndjson"})
 _JSON_SUFFIXES = frozenset({".json"})
 
+REGISTERED_PROTOCOL_PATH = Path(__file__).resolve().parents[3] / "research" / "protocol-v1.json"
+_PACKAGED_PROTOCOL_PATH = Path(__file__).resolve().parents[1] / "protocol-v1.json"
+_FINAL_SEED_COUNT = 50
+
 
 def load_metric_rows(path: Path) -> list[dict[str, Any]]:
     """Load run-level metric dictionaries from SQLite, JSONL/NDJSON, or JSON."""
@@ -136,6 +140,91 @@ def load_expected_seeds(path: Path) -> list[int]:
         raw_seeds = payload
 
     return parse_seeds(raw_seeds, source=path.name)
+
+
+def _resolve_registered_protocol_path() -> Path:
+    if REGISTERED_PROTOCOL_PATH.is_symlink():
+        raise ValueError(
+            f"registered protocol path must not be a symlink: {REGISTERED_PROTOCOL_PATH}"
+        )
+    if REGISTERED_PROTOCOL_PATH.is_file():
+        return REGISTERED_PROTOCOL_PATH
+    if _PACKAGED_PROTOCOL_PATH.is_symlink():
+        raise ValueError(
+            f"registered protocol path must not be a symlink: {_PACKAGED_PROTOCOL_PATH}"
+        )
+    if _PACKAGED_PROTOCOL_PATH.is_file():
+        return _PACKAGED_PROTOCOL_PATH
+    raise ValueError(f"registered protocol file not found: {REGISTERED_PROTOCOL_PATH}")
+
+
+def _is_exact_int(value: object, expected: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value == expected
+
+
+def _verify_and_load_final_manifest(manifest_path: Path) -> tuple[list[int], dict[str, Any]]:
+    """Verify the registered protocol and SHA256-pinned 50-seed manifest for final analysis."""
+    protocol_path = _resolve_registered_protocol_path()
+    protocol_bytes = protocol_path.read_bytes()
+    _ = hashlib.sha256(protocol_bytes).hexdigest()
+    protocol = parse_finite_json(protocol_bytes.decode("utf-8"), source=str(protocol_path))
+    if not isinstance(protocol, dict):
+        raise ValueError(f"{protocol_path}: registered protocol must be a JSON object")
+
+    if protocol.get("status") != "approved" or protocol.get("team_review_completed") is not True:
+        raise ValueError("final analysis requires team approval of the registered protocol")
+
+    bootstrap = protocol.get("bootstrap")
+    manifest_spec = protocol.get("final_test_seed_manifest")
+    if (
+        not _is_exact_int(protocol.get("schema_version"), 1)
+        or protocol.get("multiple_testing") != "holm-3-hypotheses"
+        or protocol.get("ci_coverage") != "marginal"
+        or not isinstance(bootstrap, dict)
+        or bootstrap.get("unit") != "whole-market-seed-block"
+        or not _is_exact_int(bootstrap.get("resamples"), DEFAULT_BOOTSTRAP_RESAMPLES)
+        or not _is_exact_int(bootstrap.get("seed"), DEFAULT_BOOTSTRAP_SEED)
+        or not isinstance(manifest_spec, dict)
+        or manifest_spec.get("seed_encoding") != "uint64-decimal-string"
+        or not _is_exact_int(manifest_spec.get("count"), _FINAL_SEED_COUNT)
+    ):
+        raise ValueError(f"{protocol_path}: registered protocol violates final-mode contract")
+
+    expected_sha256 = manifest_spec.get("sha256")
+    if not isinstance(expected_sha256, str) or not expected_sha256.strip():
+        raise ValueError(f"{protocol_path}: registered protocol is missing manifest sha256")
+
+    for key in ("alpha", "ci_level"):
+        val = protocol.get(key)
+        if isinstance(val, bool) or not isinstance(val, int | float):
+            raise ValueError(f"{protocol_path}: registered protocol field {key!r} must be numeric")
+
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError(
+            f"expected-seeds file does not exist or is not a regular file: {manifest_path}"
+        )
+
+    manifest_bytes = manifest_path.read_bytes()
+    manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+    if manifest_sha256 != expected_sha256:
+        raise ValueError("seed manifest SHA256 differs from the registered protocol")
+
+    payload = parse_finite_json(manifest_bytes.decode("utf-8"), source=str(manifest_path))
+    if isinstance(payload, dict):
+        if set(payload.keys()) != {"seeds"}:
+            raise ValueError(
+                f"{manifest_path}: final seed manifest object must contain only 'seeds'"
+            )
+        raw_seeds = payload["seeds"]
+    else:
+        raw_seeds = payload
+
+    seeds = parse_seeds(raw_seeds, source=manifest_path.name)
+    if len(seeds) != _FINAL_SEED_COUNT:
+        raise ValueError(
+            f"{manifest_path}: final seed manifest must contain exactly {_FINAL_SEED_COUNT} seeds"
+        )
+    return seeds, protocol
 
 
 def run_analysis(
@@ -308,14 +397,20 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--bootstrap-resamples",
         type=int,
-        default=DEFAULT_BOOTSTRAP_RESAMPLES,
-        help=f"Number of seed-block bootstrap resamples (default: {DEFAULT_BOOTSTRAP_RESAMPLES}).",
+        default=None,
+        help=(
+            f"Number of seed-block bootstrap resamples (default: {DEFAULT_BOOTSTRAP_RESAMPLES}; "
+            "overrides permitted only in --mode fixture)."
+        ),
     )
     parser.add_argument(
         "--bootstrap-seed",
         type=int,
-        default=DEFAULT_BOOTSTRAP_SEED,
-        help=f"PRNG seed for bootstrap resampling (default: {DEFAULT_BOOTSTRAP_SEED}).",
+        default=None,
+        help=(
+            f"PRNG seed for bootstrap resampling (default: {DEFAULT_BOOTSTRAP_SEED}; "
+            "overrides permitted only in --mode fixture)."
+        ),
     )
     parser.add_argument(
         "--output-json",
@@ -345,17 +440,52 @@ def main(argv: list[str] | None = None) -> int:
             if out_path is not None and (out_path.exists() or out_path.is_symlink()):
                 raise FileExistsError(f"refusing to overwrite existing output file: {out_path}")
 
-        rows = load_metric_rows(args.input)
-        expected_seeds = (
-            load_expected_seeds(args.expected_seeds) if args.expected_seeds is not None else None
-        )
-        result = run_analysis(
-            rows,
-            mode=args.mode,
-            expected_seeds=expected_seeds,
-            bootstrap_resamples=args.bootstrap_resamples,
-            bootstrap_seed=args.bootstrap_seed,
-        )
+        if args.mode == "final":
+            expected_seeds, protocol = _verify_and_load_final_manifest(args.expected_seeds)
+            protocol_resamples = protocol["bootstrap"]["resamples"]
+            protocol_seed = protocol["bootstrap"]["seed"]
+            if args.bootstrap_resamples not in (None, protocol_resamples):
+                raise ValueError(
+                    f"--bootstrap-resamples cannot differ from protocol value "
+                    f"{protocol_resamples} in final mode"
+                )
+            if args.bootstrap_seed not in (None, protocol_seed):
+                raise ValueError(
+                    f"--bootstrap-seed cannot differ from protocol value "
+                    f"{protocol_seed} in final mode"
+                )
+            rows = load_metric_rows(args.input)
+            result = run_analysis(
+                rows,
+                mode="final",
+                expected_seeds=expected_seeds,
+                alpha=float(protocol["alpha"]),
+                ci_level=float(protocol["ci_level"]),
+                bootstrap_resamples=protocol_resamples,
+                bootstrap_seed=protocol_seed,
+            )
+        else:
+            rows = load_metric_rows(args.input)
+            expected_seeds = (
+                load_expected_seeds(args.expected_seeds)
+                if args.expected_seeds is not None
+                else None
+            )
+            bootstrap_resamples = (
+                DEFAULT_BOOTSTRAP_RESAMPLES
+                if args.bootstrap_resamples is None
+                else args.bootstrap_resamples
+            )
+            bootstrap_seed = (
+                DEFAULT_BOOTSTRAP_SEED if args.bootstrap_seed is None else args.bootstrap_seed
+            )
+            result = run_analysis(
+                rows,
+                mode=args.mode,
+                expected_seeds=expected_seeds,
+                bootstrap_resamples=bootstrap_resamples,
+                bootstrap_seed=bootstrap_seed,
+            )
 
         markdown_text = _render_markdown(result)
         if args.output_json is None and args.output_markdown is None:

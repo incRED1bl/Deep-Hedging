@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import sqlite3
@@ -18,6 +19,7 @@ from finmath.statistics import (
     DEFAULT_COMPARATORS,
     DEFAULT_COST_BPS_GRID,
     analyze_protocol_matrix,
+    cli,
     holm_adjust,
     paired_t_test,
     seed_block_bootstrap,
@@ -210,7 +212,17 @@ def test_load_metric_rows_formats_and_cli_modes(
     md_stdout = capsys.readouterr().out
     assert "## Confirmatory Hypotheses (H1-H3)" in md_stdout
 
-    # Final mode with 50 pinned seeds including > 2**53 uint64 decimal strings
+    # Fixture mode with pinned seeds including > 2**53 uint64 decimal strings
+    uint64_seeds = [2**63 + i for i in range(6)]
+    seeds_path = tmp_path / "fixture_seeds.json"
+    seeds_path.write_text(json.dumps({"seeds": [str(s) for s in uint64_seeds]}), encoding="utf-8")
+    assert load_expected_seeds(seeds_path) == uint64_seeds
+
+
+def test_final_mode_protocol_and_manifest_enforcement(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rng = random.Random(2027)
     final_seeds = [2**63 + i for i in range(50)]
     final_rows = _build_synthetic_matrix(
         final_seeds, rng=rng, v_effect=-0.02, u_effect=-5.0, slope_effect=-0.01
@@ -218,10 +230,96 @@ def test_load_metric_rows_formats_and_cli_modes(
     final_json = tmp_path / "final_rows.json"
     final_json.write_text(json.dumps(final_rows), encoding="utf-8")
 
+    manifest_bytes = json.dumps({"seeds": [str(s) for s in final_seeds]}).encode("utf-8")
     seeds_path = tmp_path / "final_seeds.json"
-    seeds_path.write_text(json.dumps({"seeds": [str(s) for s in final_seeds]}), encoding="utf-8")
-    assert load_expected_seeds(seeds_path) == final_seeds
+    seeds_path.write_bytes(manifest_bytes)
+    manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
 
+    # (a) Real repository protocol-v1.json has status="pending-team-review" -> rejected
+    assert (
+        main(
+            [
+                "--input",
+                str(final_json),
+                "--mode",
+                "final",
+                "--expected-seeds",
+                str(seeds_path),
+            ]
+        )
+        == 1
+    )
+    assert "team approval" in capsys.readouterr().err.lower()
+
+    # Build an approved protocol copy in tmp_path
+    repo_protocol = json.loads(cli.REGISTERED_PROTOCOL_PATH.read_text(encoding="utf-8"))
+    approved_protocol = dict(repo_protocol)
+    approved_protocol["status"] = "approved"
+    approved_protocol["team_review_completed"] = True
+    approved_protocol["final_test_seed_manifest"] = dict(repo_protocol["final_test_seed_manifest"])
+    approved_protocol["final_test_seed_manifest"]["sha256"] = manifest_sha256
+
+    approved_protocol_path = tmp_path / "approved-protocol-v1.json"
+    approved_protocol_path.write_text(json.dumps(approved_protocol), encoding="utf-8")
+    monkeypatch.setattr(cli, "REGISTERED_PROTOCOL_PATH", approved_protocol_path)
+
+    # (b) SHA256 mismatch on manifest -> rejected
+    mismatched_seeds_path = tmp_path / "mismatched_seeds.json"
+    mismatched_seeds_path.write_text(
+        json.dumps({"seeds": [str(2**63 + 100 + i) for i in range(50)]}),
+        encoding="utf-8",
+    )
+    assert (
+        main(
+            [
+                "--input",
+                str(final_json),
+                "--mode",
+                "final",
+                "--expected-seeds",
+                str(mismatched_seeds_path),
+            ]
+        )
+        == 1
+    )
+    assert "sha256" in capsys.readouterr().err.lower()
+
+    # (c) Bootstrap overrides in final mode -> rejected
+    assert (
+        main(
+            [
+                "--input",
+                str(final_json),
+                "--mode",
+                "final",
+                "--expected-seeds",
+                str(seeds_path),
+                "--bootstrap-resamples",
+                "100",
+            ]
+        )
+        == 1
+    )
+    assert "--bootstrap-resamples" in capsys.readouterr().err
+
+    assert (
+        main(
+            [
+                "--input",
+                str(final_json),
+                "--mode",
+                "final",
+                "--expected-seeds",
+                str(seeds_path),
+                "--bootstrap-seed",
+                "42",
+            ]
+        )
+        == 1
+    )
+    assert "--bootstrap-seed" in capsys.readouterr().err
+
+    # (d) Approved protocol + matching manifest + no bootstrap override -> succeeds with 20000/71001
     final_out_json = tmp_path / "final_report.json"
     exit_code_final = main(
         [
@@ -231,8 +329,6 @@ def test_load_metric_rows_formats_and_cli_modes(
             "final",
             "--expected-seeds",
             str(seeds_path),
-            "--bootstrap-resamples",
-            "100",
             "--output-json",
             str(final_out_json),
         ]
@@ -241,6 +337,10 @@ def test_load_metric_rows_formats_and_cli_modes(
     final_summary = json.loads(capsys.readouterr().out)
     assert final_summary["analysis_mode"] == "final"
     assert final_summary["n_seeds"] == 50
+    final_report = json.loads(final_out_json.read_text(encoding="utf-8"))
+    assert final_report["analysis_mode"] == "final"
+    assert final_report["bootstrap_resamples"] == 20_000
+    assert final_report["bootstrap_seed"] == 71_001
 
 
 def test_cli_validation_errors(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
