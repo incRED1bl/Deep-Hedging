@@ -250,6 +250,7 @@ def test_independent_python_hedge_account_reconciles_all_four_policies(
             for entry in days[BURN_IN_DAYS]["burn_in_marks"]
         }
 
+        total_settlements = 0
         for agent_id in AUDITED_HEDGERS:
             opening = next(
                 p for p in day0["postings"] if p["type"] == "opening" and p["agent"] == agent_id
@@ -266,17 +267,20 @@ def test_independent_python_hedge_account_reconciles_all_four_policies(
                 net_lots=opening_lots,
                 step=0,
             )
-            active_contract_id: int | None = None
+            active_contract: dict | None = None
+            settlement_count = 0
             for posting in day0["postings"]:
                 if posting["type"] == "call_issue" and posting["contract"]["seller"] == agent_id:
+                    assert active_contract is None, (method, agent_id, 0)
                     contract = posting["contract"]
                     account = account.issue(_make_short_call(contract))
-                    active_contract_id = contract["id"]
+                    active_contract = contract
 
             burn_in_pnl: int | None = None
             for step in range(1, TOTAL_DAYS + 1):
                 day = days[step]
                 fills: list[Fill] = []
+                settlements: list[dict] = []
                 for posting in day["postings"]:
                     if posting["type"] == "fill":
                         if posting["buyer"] == agent_id:
@@ -293,6 +297,32 @@ def test_independent_python_hedge_account_reconciles_all_four_policies(
                                     price_ticks=posting["price_ticks"],
                                 )
                             )
+                    elif (
+                        posting["type"] == "call_settlement"
+                        and posting["contract"]["seller"] == agent_id
+                    ):
+                        settlements.append(posting)
+
+                if active_contract is not None and active_contract["expires_at"] == step:
+                    assert len(settlements) == 1, (method, agent_id, step)
+                    settlement = settlements[0]
+                    settled_contract = settlement["contract"]
+                    assert settled_contract["id"] == active_contract["id"]
+                    assert settled_contract["expires_at"] == step
+                    assert settled_contract["strike_ticks"] == active_contract["strike_ticks"]
+                    assert settled_contract["size_shares"] == active_contract["size_shares"]
+                    assert settlement["close_ticks"] == day["close_ticks"]
+                    expected_payoff = (
+                        max(day["close_ticks"] - active_contract["strike_ticks"], 0)
+                        * instrument.tick_value_per_share
+                        * active_contract["size_shares"]
+                    )
+                    assert settlement["payoff"]["units"] == expected_payoff
+                    settlement_count += 1
+                    active_contract = None
+                else:
+                    assert not settlements, (method, agent_id, step)
+
                 account = account.advance_day(
                     day["close_ticks"],
                     tuple(fills),
@@ -301,20 +331,21 @@ def test_independent_python_hedge_account_reconciles_all_four_policies(
                     days_per_year=days_per_year,
                 )
                 if account.call is None:
-                    active_contract_id = None
+                    assert active_contract is None, (method, agent_id, step)
                 for posting in day["postings"]:
                     if (
                         posting["type"] == "call_issue"
                         and posting["contract"]["seller"] == agent_id
                     ):
+                        assert active_contract is None, (method, agent_id, step)
                         contract = posting["contract"]
                         account = account.issue(_make_short_call(contract))
-                        active_contract_id = contract["id"]
+                        active_contract = contract
 
                 if step == BURN_IN_DAYS:
                     mark = (
-                        burn_in_marks[active_contract_id]
-                        if active_contract_id is not None
+                        burn_in_marks[active_contract["id"]]
+                        if active_contract is not None
                         else None
                     )
                     burn_in_pnl = account.pnl(
@@ -323,9 +354,10 @@ def test_independent_python_hedge_account_reconciles_all_four_policies(
                         call_mark_per_share_units=mark,
                     )
 
+            total_settlements += settlement_count
             assert burn_in_pnl is not None
             final_mark = (
-                terminal_marks[active_contract_id] if active_contract_id is not None else None
+                terminal_marks[active_contract["id"]] if active_contract is not None else None
             )
             lifetime_pnl = account.pnl(
                 opening_equity,
@@ -335,6 +367,8 @@ def test_independent_python_hedge_account_reconciles_all_four_policies(
             observed_pnl = lifetime_pnl - burn_in_pnl
             assert lifetime_pnl == expected_lifetime[agent_id], (method, agent_id)
             assert observed_pnl == expected_observed[agent_id], (method, agent_id)
+
+        assert total_settlements > 0, method
 
 
 def test_distinct_seeds_diverge_and_repeat_runs_are_byte_identical(
@@ -372,22 +406,20 @@ def test_distinct_seeds_diverge_and_repeat_runs_are_byte_identical(
             assert path_a.read_bytes() == path_b.read_bytes(), (method, path_a.name)
 
 
-def test_paired_zero_cost_policies_share_exogenous_shocks_and_full_trajectory(
+def test_paired_zero_cost_policies_match_full_trajectory_and_opening_state(
     run_scenario_bin: Path, tmp_path: Path
 ) -> None:
-    """Verify paired runs share exogenous shocks via zero-cost policy equivalence.
+    """Verify zero-cost policy equivalence across full 30-day journals and opening state.
 
-    ``SeededShocks`` in ``market-sim`` addresses exogenous shocks by
-    ``(seed, step, agent, shock_kind, draw_index)``. At ``one_way_commission = 0.0``,
-    ``bs``, ``leland`` (where ``sigma_L == sigma`` at ``c = 0``), and
-    ``band --band-width 0`` produce identical target positions at every step,
-    so they must emit byte-for-byte identical journals across all 30 simulated
-    days (``0000000001.json``..``0000000030.json``) and identical
-    ``0000000000.json`` state (modulo ``metadata["policy"]`` provenance) if and
-    only if background-trader shocks and option issuance draws are identical
-    across runs. On ``0000000000.json``, ``neural`` also shares the exact same
-    opening portfolios and staggered call issuance. Direct ``ShockAddress``
-    stream equality when hedger orders diverge is verified in Rust:
+    At ``one_way_commission = 0.0``, ``bs``, ``leland`` (where ``sigma_L == sigma``
+    at ``c = 0``), and ``band --band-width 0`` produce identical target positions
+    at every step, so they emit byte-for-byte identical journals across all 30
+    simulated days (``0000000001.json``..``0000000030.json``) and identical
+    ``0000000000.json`` state (modulo ``metadata["policy"]`` provenance),
+    consistent with shared exogenous shocks. On ``0000000000.json``, ``neural``
+    also shares the exact same opening portfolios and staggered call issuance.
+    Direct ``ShockAddress`` stream equality (including when hedger orders
+    diverge) is proved by the Rust test
     ``crates/market-sim/tests/simulation.rs::``
     ``all_four_policies_share_opening_state_and_shocks_and_replay_actual_holdings``.
     """
