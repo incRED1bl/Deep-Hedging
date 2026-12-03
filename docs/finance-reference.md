@@ -66,6 +66,18 @@ normal and bounded, without evaluating price or Greek products.
 The independent fixtures in `tests/fixtures/black-scholes-finite-extremes.json`
 use an integral of vega, verified at 80 and 130 decimal digits.
 
+From the repository root, recompute price, delta, gamma and vega for every
+fixture case with the standalone oracle.
+
+```bash
+uv run --no-project --with mpmath==1.3.0 python scripts/regenerate_option_reference.py
+```
+
+The command checks agreement after binary64 rounding and compares the
+regenerated JSON with the checked-in fixture. Append `--write` to update it
+after the precision check passes. The temporary environment leaves the
+project and its test dependencies untouched.
+
 Искусственного sigma floor нет. Неопределённая gamma не подменяется нулём.
 При некорректных входах или непредставимых цене/греках возвращается ValueError,
 включая переполнение правой vega при sigma=0. В момент экспирации vega=0.
