@@ -22,9 +22,13 @@ from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from finmath.data_release import parse_finite_json, sha256_file
+
+if TYPE_CHECKING:
+    from finmath.training.preflight import VerifiedTrainingRelease
 
 COMMON = (
     "__init__.py",
@@ -325,13 +329,13 @@ def _training_settings(record: dict) -> dict:
     return {key: record[key] for key in TRAINING_FIELDS}
 
 
-def validate_release(directory: Path, release: dict) -> None:
+def validate_release(directory: Path, release: dict) -> "VerifiedTrainingRelease":
     from finmath.training.preflight import preflight_training_release
 
     with TemporaryDirectory() as temporary:
         pin = Path(temporary) / "artifact-pin.json"
         _write(pin, release)
-        preflight_training_release(
+        return preflight_training_release(
             directory,
             pin,
             expected_dataset=release["dataset"],

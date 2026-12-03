@@ -1,0 +1,5 @@
+[
+  {"target_shares": 0.06, "max_abs_position_lots": 5, "requested_lots": 6, "submitted_lots": 5},
+  {"target_shares": 0.09, "max_abs_position_lots": 5, "requested_lots": 9, "submitted_lots": 5},
+  {"target_shares": 500.01, "max_abs_position_lots": 50000, "requested_lots": 50001, "submitted_lots": 50000}
+]
