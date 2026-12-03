@@ -83,6 +83,9 @@ pyr scripts/prepare_market_cell.py --handoff "$work/handoff" --handoff-sha256 "$
   --scenario-id validation-30017-band-10bps --output-dir "$work/cell-30017-band-10bps"
 ```
 
+After running the generated command, use the [cell evidence exporter](market-handoff.md#export-a-completed-validation-cell)
+to check the original actions, executions, contract outcomes and daily equity.
+
 ## Отдельно воспроизвести обучающий smoke
 
 ```bash

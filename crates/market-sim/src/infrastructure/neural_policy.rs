@@ -1,13 +1,11 @@
 use std::cell::RefCell;
-use std::fmt;
-use std::marker::PhantomData;
 
-use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 
+use super::named_object::NamedObject;
 use crate::domain::classical::hedge_exposure;
 use crate::domain::hedging::{
-    HedgingPolicy, Observation, PolicyError, PolicyProvenance, TargetPosition,
+    HedgingPolicy, NeuralDecision, Observation, PolicyError, PolicyProvenance, TargetPosition,
 };
 use crate::domain::units::{Shares, TradingDays};
 
@@ -52,31 +50,6 @@ struct PrototypeModel {
 #[derive(Deserialize)]
 struct ModelVersion {
     schema_version: u32,
-}
-
-// Serde's derived struct visitors also accept positional sequences. Restrict
-// these checkpoint fields to named objects while retaining derived field checks.
-#[derive(Clone, Debug)]
-struct NamedObject<T>(T);
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for NamedObject<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ObjectVisitor<T>(PhantomData<T>);
-
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
-            type Value = NamedObject<T>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("an object with named fields")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                T::deserialize(MapAccessDeserializer::new(map)).map(NamedObject)
-            }
-        }
-
-        deserializer.deserialize_map(ObjectVisitor(PhantomData))
-    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -277,6 +250,30 @@ impl HedgingPolicy for NeuralPolicy {
         observations: &[Observation],
         targets: &mut [TargetPosition],
     ) -> Result<(), PolicyError> {
+        self.evaluate(observations, targets, None)
+    }
+
+    fn targets_with_decisions(
+        &self,
+        observations: &[Observation],
+        targets: &mut [TargetPosition],
+        decisions: &mut [Option<NeuralDecision>],
+    ) -> Result<(), PolicyError> {
+        if decisions.len() != observations.len() {
+            return Err(PolicyError::BatchLengthMismatch);
+        }
+        decisions.fill(None);
+        self.evaluate(observations, targets, Some(decisions))
+    }
+}
+
+impl NeuralPolicy {
+    fn evaluate(
+        &self,
+        observations: &[Observation],
+        targets: &mut [TargetPosition],
+        mut decisions: Option<&mut [Option<NeuralDecision>]>,
+    ) -> Result<(), PolicyError> {
         if observations.len() != targets.len() {
             return Err(PolicyError::BatchLengthMismatch);
         }
@@ -321,6 +318,12 @@ impl HedgingPolicy for NeuralPolicy {
                 // Match the checkpoint exporter's sigmoid at whole-lot boundaries.
                 Model::Portable(_) => 0.5 + 0.5 * (row.logit / 2.0).tanh(),
             };
+            if let Some(decisions) = decisions.as_deref_mut() {
+                decisions[row.index] = Some(NeuralDecision {
+                    features: row.features,
+                    target_fraction: fraction,
+                });
+            }
             let shares = row.exposure * fraction;
             targets[row.index].target_shares =
                 Shares::new(shares).expect("sigmoid exposure is finite");
