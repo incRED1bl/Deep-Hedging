@@ -72,6 +72,7 @@ Python, Rust and fixture integration checks run on pull requests. Run these comm
 | --- | --- | --- |
 | `lint` | `uv run --locked ruff format --check .` and `uv run --locked ruff check .` | Python formatting and lint rules |
 | `test` | `uv run --locked pytest` | CPU unit and fixture tests |
+| `neural-training-cpu` | `uv run --locked --group training bash scripts/check_neural_training.sh` | Fits the synthetic checkpoint on CPU, checks replay and risk gradients, and verifies the shared checkpoint/order fixture. |
 | `rust-checks` | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` | Formatting, Clippy lints and simulator tests. CI also measures line and function coverage. |
 | `research-smoke` | `uv run --locked python scripts/run_research_demo.py` | Runs the Rust simulator on synthetic fixtures, checks the registry and computes study statistics in fixture mode. |
 

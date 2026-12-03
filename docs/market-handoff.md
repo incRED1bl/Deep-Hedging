@@ -28,11 +28,41 @@ uv run --locked --group release python -m finmath.market_handoff prepare \
 Узкие точки входа примера Rust принимают значения явно.
 
 ```bash
-run_scenario "$EFFECTIVE_CONFIG" band "$JOURNAL" --band-width 0.025
-run_scenario "$EFFECTIVE_CONFIG" neural "$JOURNAL" --checkpoint "$HANDOFF/candidate/checkpoint.json"
+run_scenario "$EFFECTIVE_CONFIG" band "$JOURNAL" --band-width 0.025 --hedge-orders
+run_scenario "$EFFECTIVE_CONFIG" neural "$JOURNAL" --checkpoint "$HANDOFF/candidate/checkpoint.json" --hedge-orders
 ```
 
 Укажите полуширину из конкретной ячейки. В opening journal проверяются `metadata.policy.half_width` и точный `metadata.policy.checkpoint_json`. `--checkpoint` принимает переносимый checkpoint v2. Для старого режима fixture остаётся явный позиционный путь к синтетической модели.
+
+### Export a completed validation cell
+
+Run the exact `run_scenario` arguments emitted by `scripts/prepare_market_cell.py`.
+The generated command enables `--hedge-orders`. Use the completed journal as the input to the exporter.
+
+```bash
+uv run --locked --group release python -m finmath.market_cell_export \
+  --handoff "$HANDOFF" --handoff-sha256 "$HANDOFF_SHA256" \
+  --scenario-id "$SCENARIO_ID" --cell-dir "$CELL_DIR" --output "$CELL_EVIDENCE"
+```
+
+The exporter writes one source row in `source.json`, one completed report row in `run.json`,
+and the corresponding `records` array in `actions.json`. These feed the matrix artifacts below.
+Each action pairs the original six inputs and sigmoid output with the absolute target sent to the
+executor at close t, and the order, limits and booked fills from auction t+1.
+The exporter checks the cell against the handoff contract and replays its sampled checkpoint actions.
+
+For figures, add `--figure-window HEDGER_ID FIRST_STEP LAST_STEP` for each window in the cell.
+Use the same hedger and inclusive close bounds as `figure_windows` in the report.
+For example, `--figure-window 160 500 520` retains decisions from close 500 through close 519.
+Close 500 is the opening balance for the observed window. A later starting close also needs the
+preceding decision to account for its auction. The export keeps every decision needed by the
+windows, including closes with no fills, alongside the fill-outcome samples.
+
+Each seller holds one short call at a time. At expiry the booked payoff settles that call.
+The successor's premium equals its mark at issuance. The change in the seller's marked ledger
+P&L between the issue and expiry closes therefore includes the contract cash flows and marks
+carried stock at both boundaries. This supplies every eligible contract row on the validation
+protocol's zero-funding baseline. Daily marked equity also supplies the individual equity diagnostics.
 
 ### Входы интерактивной проверки
 

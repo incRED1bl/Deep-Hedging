@@ -579,10 +579,7 @@ def _execution_orders(action: dict, execution: dict, config: dict) -> None:
         not math.isclose(
             target, action["target_fraction"] * exposure, rel_tol=0, abs_tol=ACTION_TOLERANCE
         )
-        or _directional_target_lots(
-            target, opening, lot_micros, config["limits"]["max_abs_position_lots"]
-        )
-        - opening
+        or _directional_target_lots(target, opening, lot_micros) - opening
         != execution["requested_lots"]
     ):
         raise ValueError(f"{scenario_id}: action target differs from the requested order")
@@ -710,13 +707,27 @@ def _source_observations(source: dict, cell: dict, config: dict) -> tuple[dict, 
     return observations, sampled
 
 
+def _completed_contract_rotation(config: dict) -> set[tuple[int, int, int]]:
+    """Return (contract ID, issue step, expiry step) for the observed window."""
+    hedgers = config["population"]["hedgers"]
+    tenor = config["call"]["maturity_days"]
+    first_issue = config["burn_in_days"]
+    last_issue = first_issue + config["observed_days"] - tenor
+    # Rust Rotation::issue_due_with assigns seller i to phase i % tenor.
+    return {
+        (issue * hedgers + seller_index, issue, issue + tenor)
+        for issue in range(first_issue, last_issue + 1)
+        for seller_index in range(issue % tenor, hedgers, tenor)
+    }
+
+
 def _verify_contract_errors(source: dict, row: RunMetricsRow, config: dict) -> None:
     scenario_id = source["scenario_id"]
     message = f"{scenario_id}: missing or inconsistent completed contract accounting"
     records = source.get("contract_outcomes")
     if not isinstance(records, list) or len(records) != row.complete_contracts_count:
         raise ValueError(message)
-    contract_ids = set()
+    remaining = _completed_contract_rotation(config)
     outcomes = []
     fields = (
         "id",
@@ -732,20 +743,19 @@ def _verify_contract_errors(source: dict, row: RunMetricsRow, config: dict) -> N
         if not isinstance(record, dict) or any(type(record.get(key)) is not int for key in fields):
             raise ValueError(message)
         identifier, issue, expiry, size, close, pnl = (record[key] for key in fields)
-        if (
-            identifier < 0
-            or identifier in contract_ids
-            or issue < config["burn_in_days"]
-            or expiry != issue + call["maturity_days"]
-            or expiry > config["burn_in_days"] + config["observed_days"]
-            or size != call["size_shares"]
-            or close <= 0
-            or record.get("settled") is not True
-        ):
+        if size != call["size_shares"] or close <= 0 or record.get("settled") is not True:
             raise ValueError(message)
-        contract_ids.add(identifier)
+        contract = (identifier, issue, expiry)
+        if contract not in remaining:
+            raise ValueError(
+                f"{message}: unexpected or repeated contract {identifier} at steps {issue}–{expiry}"
+            )
+        remaining.remove(contract)
         # Net P&L and issuance spot use the same exact cash units, so scale cancels.
         outcomes.append(ContractOutcome(issue, expiry, size, close * tick_value, pnl))
+    if remaining:
+        identifier, issue, expiry = min(remaining)
+        raise ValueError(f"{message}: missing contract {identifier} at steps {issue}–{expiry}")
     expected = aggregate_contract_errors(
         outcomes,
         burn_in_days=config["burn_in_days"],

@@ -15,7 +15,9 @@ To run the first comparison, start with the [repository quickstart](../README.md
 
 ## Inside the simulator
 
-The architecture guides describe how trading decisions reach the daily auction and how fills change holdings and cash. [Architecture blueprint (EN)](architecture/blueprint.md) · [Market dynamics (EN)](architecture/market-dynamics.md) · [Batch auction (EN)](architecture/batch-auction.md) · [Portfolio accounting (EN)](architecture/accounting.md)
+Start with the [current simulator entry points (EN)](architecture/blueprint.md#current-simulator-entry-points) to find the runner, library API and integration tests. The [original architecture proposal (EN)](architecture/blueprint.md#1-project-structure) records the design from issue #2.
+
+Follow trading decisions, order execution and booked cash flows in [Market dynamics (EN)](architecture/market-dynamics.md), [Batch auction (EN)](architecture/batch-auction.md) and [Portfolio accounting (EN)](architecture/accounting.md).
 
 ## Research background
 
