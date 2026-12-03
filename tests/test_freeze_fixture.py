@@ -7,6 +7,7 @@ import math
 import platform
 import shutil
 import struct
+from dataclasses import replace
 from itertools import product
 from pathlib import Path
 from zipfile import ZipFile
@@ -16,8 +17,10 @@ import pytest
 from finmath.freeze_fixture import load_fixture, load_frozen
 from finmath.market_handoff import (
     _bytes,
+    _execution_orders,
     _make_plan,
     _plan_provenance,
+    _verify_execution,
     _verify_run,
     finalize_freeze,
 )
@@ -246,7 +249,9 @@ def _replay_paths(seeds):
 
 
 @pytest.fixture
-def research_bundle(bundle, tmp_path_factory, request):
+def research_bundle(bundle, tmp_path_factory, request, monkeypatch):
+    # Exercise every policy and fee for one interactive seed. The planner tests cover all 50.
+    monkeypatch.setattr("finmath.market_handoff.VALIDATION_SEEDS", (30000,))
     directory, manifest = bundle
     release = tmp_path_factory.mktemp("release")
     generation_mode = getattr(request, "param", "exogenous_pretrain")
@@ -256,7 +261,7 @@ def research_bundle(bundle, tmp_path_factory, request):
         / "crates/market-sim/tests/fixtures/integrated-scenario.json"
     )
     payloads = {
-        "calibration.json": b"{}",
+        "calibration.json": b'{"purpose":"fixture"}',
         "simulation-config.json": config_fixture.read_bytes(),
         "train-seeds.json": b'["20000","20001"]',
         "validation-seeds.json": json.dumps(list(map(str, validation_seeds))).encode(),
@@ -277,6 +282,8 @@ def research_bundle(bundle, tmp_path_factory, request):
             "release_id": "synthetic-test",
             "generator_commit": "b" * 40,
             "generation_mode": generation_mode,
+            "created_at_utc": "2026-11-27T21:00:00Z",
+            "uv_lock_sha256": "a" * 64,
             "calibration_file": "calibration.json",
             "simulation_config_file": "simulation-config.json",
             "splits": {
@@ -420,6 +427,21 @@ def _mock_interactive_transfer(directory, manifest, release_files):
     runs = []
     source_rows = []
     checkpoint_text = (directory / "checkpoint.json").read_text()
+    # Each seller writes a fresh 20-day call at its own phase in the rotation.
+    contracts = [
+        {
+            "id": 40 * issue + seller_index,
+            "issued_at": issue,
+            "expires_at": issue + 20,
+            "size_shares": 1,
+            "issue_close_ticks": 10_000,
+            "settled": True,
+            "net_pnl_cash_units": (1 if seller_index < 20 else -1) * 1_000_000_000,
+        }
+        for seller_index in range(40)
+        for issue in range(500 + seller_index % 20, 2481, 20)
+    ]
+    assert len(contracts) == 3962
     for cell in plan["cells"]:
         identifier = cell["scenario_id"]
         fee = cell["cost_bps"]
@@ -518,25 +540,14 @@ def _mock_interactive_transfer(directory, manifest, release_files):
             "effective_config_json": _bytes(effective).decode(),
             "observations": [sample],
             "journal_sha256": hashlib.sha256(identifier.encode()).hexdigest(),
-            "contract_outcomes": [
-                {
-                    "id": index,
-                    "issued_at": 500 if index < 9 else 2480,
-                    "expires_at": 520 if index < 9 else 2500,
-                    "size_shares": 1,
-                    "issue_close_ticks": 10_000,
-                    "settled": True,
-                    "net_pnl_cash_units": (1 if index < 5 else -1) * 1_000_000_000,
-                }
-                for index in range(10)
-            ],
+            "contract_outcomes": contracts,
             "ledger_totals": {
                 "hedger_requested_lots": demand,
                 "hedger_unfilled_lots": demand - filled,
                 "hedger_commission_cash_units": booked_fee,
                 "hedger_equity_burn_in_cash_units": 0,
                 "hedger_equity_terminal_cash_units": 500_000_000,
-                "complete_contracts_count": 10,
+                "complete_contracts_count": len(contracts),
                 "positive_cost_fills": int(fee > 0) * filled,
                 "zero_booked_fee_fills": 0,
                 "full_fill_orders": int(filled == demand),
@@ -562,8 +573,8 @@ def _mock_interactive_transfer(directory, manifest, release_files):
             "net_pnl_observed": 5.0,
             "net_pnl_per_hedger": 0.125,
             "lifetime_net_pnl": 5.5,
-            "complete_contracts_count": 10,
-            "incomplete_contracts_excluded": 2,
+            "complete_contracts_count": len(contracts),
+            "incomplete_contracts_excluded": 1038,  # 1000 pre-window and 38 still open.
             "hedging_error_mean": 0.0,
             "hedging_error_rmse": 0.1,
             "hedging_error_tail_loss": 0.1,
@@ -1089,7 +1100,7 @@ def _replace_sample_with_five_lot_fill(row):
             "duplicate original observation",
         ),
         (
-            lambda row: row["contract_outcomes"][1].update(id=0),
+            lambda row: row["contract_outcomes"][1].update(id=row["contract_outcomes"][0]["id"]),
             "inconsistent completed contract accounting",
         ),
         (
@@ -1123,6 +1134,39 @@ def test_market_transfer_verifies_original_runner_records(research_bundle, modif
         _load_research(research_bundle)
 
 
+@pytest.mark.parametrize("defect", ["missing", "foreign_id", "swapped_dates"])
+def test_freeze_rejects_repinned_contract_rotation_defects(research_bundle, defect):
+    directory, manifest, _ = research_bundle
+    source_path = directory / "market-source.json"
+    report_path = directory / "interactive-validation.json"
+    source = json.loads(source_path.read_bytes())
+    report = json.loads(report_path.read_bytes())
+    booked, run = source["runs"][0], report["runs"][0]
+    assert booked["scenario_id"] == run["scenario_id"]
+    contracts = booked["contract_outcomes"]
+    if defect == "missing":
+        # Drop a call settling on the terminal close and reconcile every reported aggregate.
+        contracts.remove(next(record for record in contracts if record["id"] == 99_200))
+        booked["ledger_totals"]["complete_contracts_count"] = len(contracts)
+        run["metrics"].update(
+            complete_contracts_count=len(contracts), hedging_error_mean=0.1 / 3961
+        )
+    elif defect == "foreign_id":
+        contracts[0]["id"] = 20_001  # Seller 1 is due on step 501, not 500.
+    else:
+        first, second = contracts[:2]
+        for field in ("issued_at", "expires_at"):
+            first[field], second[field] = second[field], first[field]
+
+    files = manifest["files"]
+    files[source_path.name] = _write_json(source_path, source)
+    report["source_sha256"] = files[source_path.name]
+    run["source_record_sha256"] = hashlib.sha256(_bytes(booked)).hexdigest()
+    files[report_path.name] = _write_json(report_path, report)
+    with pytest.raises(ValueError, match="missing or inconsistent completed contract accounting"):
+        _load_research(research_bundle)
+
+
 @pytest.fixture
 def booked_market_cell(research_bundle):
     directory, _, _ = research_bundle
@@ -1141,6 +1185,52 @@ def _verify_booked_cell(booked_market_cell):
     report, source, _, _ = booked_market_cell
     report["source_record_sha256"] = hashlib.sha256(_bytes(source)).hexdigest()
     return _verify_run(*booked_market_cell)
+
+
+@pytest.mark.parametrize(
+    "order",
+    json.loads((Path(__file__).parent / "fixtures/position-limited-orders.json").read_text()),
+)
+def test_handoff_reconciles_position_limited_orders(order):
+    root = Path(__file__).resolve().parents[1]
+    config = json.loads(
+        (root / "crates/market-sim/tests/fixtures/integrated-scenario.json").read_text()
+    )
+    config["limits"].update(
+        max_order_lots=100_000, max_abs_position_lots=order["max_abs_position_lots"]
+    )
+    config["call"]["size_shares"] = 1000
+    step = config["burn_in_days"]
+    action = {
+        "scenario_id": "position-limited",
+        "observation_step": step,
+        "hedger_id": 160,
+        "fee_bps": 0,
+        "target_fraction": order["target_shares"] / config["call"]["size_shares"],
+        "features": [0.0, 1 / 252, 0.2, 0.0, 1.0, 0.0],
+    }
+    execution = {
+        **action,
+        "observation": {
+            "close_ticks": 100,
+            "strike_ticks": 100,
+            "expires_at": step + 1,
+            "annualized_volatility": 0.2,
+        },
+        "opening_lots": 0,
+        "closing_lots": 0,
+        "target_shares": order["target_shares"],
+        "requested_lots": order["requested_lots"],
+        "submitted_lots": order["submitted_lots"],
+        "limit_hit": True,
+        "fills": [],
+        "stock_cash_delta_units": 0,
+    }
+    cell = {"scenario_id": action["scenario_id"]}
+    assert _verify_execution(execution, config, cell, {}) == (0, "unfilled_orders")
+    _execution_orders(action, execution, config)
+    with pytest.raises(ValueError, match="action target differs from the requested order"):
+        _execution_orders(action, execution | {"requested_lots": order["submitted_lots"]}, config)
 
 
 @pytest.mark.parametrize(
@@ -1277,19 +1367,31 @@ def test_load_frozen_accepts_runner_rounding_for_sampled_market_activity(researc
     }
     burn_in = run["metrics"]["burn_in_days"]
     observed_days = run["metrics"]["observed_days"]
+    quiet_day = DailyMarketRecord(
+        step=burn_in,
+        close_price=100.0,
+        bilateral_executed_shares=0.0,
+        hedger_executed_shares=0.0,
+        hedger_commission_paid=0.0,
+        hedger_total_equity=0.0,
+        hedger_requested_shares=0.0,
+        hedger_unfilled_shares=0.0,
+        limit_hits=0,
+        open_calls_shares=0.0,
+        positive_cost_fills=0,
+        zero_booked_fee_fills=0,
+    )
     daily_records = []
     for step in range(burn_in, burn_in + observed_days + 1):
         if step not in daily:
-            daily_records.append(
-                DailyMarketRecord(step=step, close_price=100.0, bilateral_executed_shares=0.0)
-            )
+            daily_records.append(replace(quiet_day, step=step))
             continue
         sampled_fill = daily[step]
         shares = sampled_fill["lots"] * 10_000 / 1_000_000
         daily_records.append(
-            DailyMarketRecord(
+            replace(
+                quiet_day,
                 step=step,
-                close_price=100.0,
                 bilateral_executed_shares=shares,
                 hedger_executed_shares=shares,
                 hedger_requested_shares=shares,
