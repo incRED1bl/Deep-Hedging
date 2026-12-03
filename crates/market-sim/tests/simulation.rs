@@ -514,6 +514,25 @@ fn fresh_directory_journal_persists_ledger_postings_and_terminal_mark() {
             .iter()
             .any(|posting| posting["type"] == "call_settlement")
     );
+    let diagnostic_path = path.join("decisions");
+    let mut diagnostic = JsonDirectoryJournal::new(&diagnostic_path)
+        .unwrap()
+        .with_hedge_orders();
+    Simulation::streaming(scenario, &policy, &SeededShocks, &mut diagnostic)
+        .unwrap()
+        .advance()
+        .unwrap();
+    let auction: serde_json::Value =
+        serde_json::from_slice(&fs::read(diagnostic_path.join("0000000001.json")).unwrap())
+            .unwrap();
+    let order = &auction["hedge_orders"][0];
+    assert_eq!(order["features"].as_array().unwrap().len(), 6);
+    let fraction = order["target_fraction"].as_f64().unwrap();
+    assert_eq!(
+        order["target_shares"].as_f64().unwrap(),
+        fraction * f64::from(scenario.call.size.get())
+    );
+    assert!(auction["hedge_orders"][1].get("target_fraction").is_none());
     fs::remove_dir_all(path).unwrap();
 }
 
