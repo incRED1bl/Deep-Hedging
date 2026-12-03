@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::application::market_day::{HedgeOrderRecord, PositionAggregate};
+use crate::application::market_day::{
+    HedgeOrderRecord, OBSERVED_VOLATILITY_MODEL, PositionAggregate,
+};
 use crate::application::simulation::{DayRecord, JournalSink, RunMetadata};
 use crate::domain::accounting::ledger::{Posting, PostingKind};
 use crate::domain::accounting::{OptionContract, PremiumPerShare};
@@ -86,15 +88,22 @@ impl JournalSink for JsonDirectoryJournal {
 fn hedge_order_json(order: &HedgeOrderRecord) -> Value {
     let opening = order.opening_lots.get();
     let closing = order.closing_lots.get();
-    json!({
+    let mut record = json!({
         "agent": order.agent.get(),
+        "target_shares": order.target_shares.get(),
+        "closing_lifetime_pnl": order.closing_lifetime_pnl.map(cash),
         "opening_lots": opening,
         "closing_lots": closing,
         "requested_lots": order.requested_lots.to_string(),
         "submitted_lots": order.submitted_lots.to_string(),
         "filled_lots": (i128::from(closing) - i128::from(opening)).to_string(),
         "limit_hit": order.requested_lots != order.submitted_lots,
-    })
+    });
+    if let Some(decision) = order.neural_decision {
+        record["features"] = json!(decision.features);
+        record["target_fraction"] = json!(decision.target_fraction);
+    }
+    record
 }
 
 fn day_json(day: &DayRecord, policy: Option<PolicyProvenance<'_>>) -> Value {
@@ -179,6 +188,7 @@ fn metadata_json(metadata: RunMetadata, policy: Option<PolicyProvenance<'_>>) ->
     json!({
         "seed": scenario.seed,
         "policy": policy.map(policy_json),
+        "observed_volatility_model": OBSERVED_VOLATILITY_MODEL,
         "burn_in_days": scenario.burn_in.get(),
         "observed_days": scenario.observed_days.get(),
         "one_way_commission": scenario.commission.get(),

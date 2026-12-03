@@ -11,8 +11,8 @@ use crate::domain::accounting::ledger::{AccountingError, Ledger, Posting, Rotati
 use crate::domain::accounting::{Portfolio, PremiumPerShare};
 use crate::domain::classical::CallPricing;
 use crate::domain::hedging::{
-    CallExposure, CallObservation, HedgingPolicy, Moneyness, Observation, PolicyError,
-    PolicyProvenance, TargetPosition,
+    CallExposure, CallObservation, HedgingPolicy, Moneyness, NeuralDecision, Observation,
+    PolicyError, PolicyProvenance, TargetPosition,
 };
 use crate::domain::units::{
     AgentId, CashUnits, ContractId, DomainError, Money, NetLots, PriceTicks, TradingDays,
@@ -126,6 +126,7 @@ pub struct Simulation<'a> {
     opening: Vec<Portfolio>,
     observations: Vec<Observation>,
     targets: Vec<TargetPosition>,
+    decisions: Vec<Option<NeuralDecision>>,
 }
 
 impl<'a> Simulation<'a> {
@@ -202,6 +203,7 @@ impl<'a> Simulation<'a> {
             opening,
             observations: Vec::with_capacity(hedgers.len()),
             targets: Vec::with_capacity(hedgers.len()),
+            decisions: Vec::new(),
             pnl_baseline: vec![Money::new(currency, CashUnits::new(0)); hedgers.len()],
             hedgers,
         })
@@ -265,11 +267,20 @@ impl<'a> Simulation<'a> {
                 target_shares: shares_held,
             });
         }
-        self.policy
-            .targets(&self.observations, &mut self.targets)
-            .map_err(SimulationError::Policy)?;
+        let diagnostics = self.journal.records_hedge_orders();
+        if diagnostics {
+            self.decisions.resize(self.hedgers.len(), None);
+            self.policy.targets_with_decisions(
+                &self.observations,
+                &mut self.targets,
+                &mut self.decisions,
+            )
+        } else {
+            self.policy.targets(&self.observations, &mut self.targets)
+        }
+        .map_err(SimulationError::Policy)?;
         collect_positions(&self.opening, &mut self.positions);
-        let mut prepared = if self.journal.records_hedge_orders() {
+        let mut prepared = if diagnostics {
             self.market
                 .prepare_with_hedge_orders(self.shocks, &self.positions, &self.targets, true)
         } else {
@@ -293,30 +304,36 @@ impl<'a> Simulation<'a> {
                         scenario.trading_days_per_year,
                     )?;
                     ledger.settle_expiring(next.step, next.close)?;
-                    let value_at_close = |ledger| {
-                        value_hedgers(scenario, next, ledger, &self.hedgers, &self.pnl_baseline)
-                    };
-                    let terminal = if last {
-                        Some(value_at_close(ledger)?)
-                    } else {
+                    if !last {
                         self.rotation
                             .issue_due_with(ledger, next.step, next.close, || {
                                 quote_call(scenario, next, next.close, scenario.call.maturity)
                                     .map_err(SimulationError::from)
                             })?;
+                    }
+                    let at_cutoff = next.step.get() == scenario.burn_in.get();
+                    let valuation = if last || at_cutoff || diagnostics {
+                        Some(value_hedgers(
+                            scenario,
+                            next,
+                            ledger,
+                            &self.hedgers,
+                            &self.pnl_baseline,
+                        )?)
+                    } else {
                         None
                     };
-                    let (baseline, burn_in_marks) = if next.step.get() == scenario.burn_in.get() {
-                        let cutoff = value_at_close(ledger)?;
+                    let (baseline, burn_in_marks) = if at_cutoff {
+                        let cutoff = valuation.as_ref().expect("burn-in valuation");
                         (
                             Some(
                                 cutoff
                                     .lifetime_hedger_pnl
-                                    .into_iter()
-                                    .map(|(_, pnl)| pnl)
+                                    .iter()
+                                    .map(|(_, pnl)| *pnl)
                                     .collect(),
                             ),
-                            Some(cutoff.live_call_marks),
+                            Some(cutoff.live_call_marks.clone()),
                         )
                     } else {
                         (None, None)
@@ -325,8 +342,19 @@ impl<'a> Simulation<'a> {
                     collect_positions(ledger.portfolios(), &mut self.positions);
                     let mut hedge_orders = std::mem::take(&mut prepared.hedge_orders);
                     let (market, record) = prepared.finish(&self.positions)?;
-                    for order in &mut hedge_orders {
-                        order.closing_lots = self.positions[order.agent.get() as usize];
+                    if diagnostics {
+                        let pnl = &valuation
+                            .as_ref()
+                            .expect("diagnostic valuation")
+                            .lifetime_hedger_pnl;
+                        for ((order, decision), &(agent, pnl)) in
+                            hedge_orders.iter_mut().zip(&self.decisions).zip(pnl)
+                        {
+                            debug_assert_eq!(order.agent, agent);
+                            order.neural_decision = *decision;
+                            order.closing_lifetime_pnl = Some(pnl);
+                            order.closing_lots = self.positions[agent.get() as usize];
+                        }
                     }
                     self.journal
                         .publish_with_hedge_orders(
@@ -336,7 +364,7 @@ impl<'a> Simulation<'a> {
                                 metadata: None,
                                 postings: ledger.postings()[posting_start..].to_vec(),
                                 burn_in_marks,
-                                terminal,
+                                terminal: valuation.filter(|_| last),
                             },
                             &hedge_orders,
                         )
@@ -392,16 +420,19 @@ fn value_hedgers(
     baseline: &[Money],
 ) -> Result<TerminalValuation, SimulationError> {
     let mut live_call_marks = BTreeMap::new();
-    for contract in ledger.active_calls() {
-        let remaining = TradingDays::new(contract.expires_at().get() - state.step.get());
-        let mark = quote_call(scenario, state, contract.strike(), remaining)?;
-        live_call_marks.insert(contract.id(), mark);
-    }
-    let mut lifetime_hedger_pnl = Vec::with_capacity(hedgers.len());
+    let lifetime_hedger_pnl = ledger.cohort_pnl(
+        hedgers,
+        scenario.initial_close,
+        state.close,
+        |contract| -> Result<_, SimulationError> {
+            let remaining = TradingDays::new(contract.expires_at().get() - state.step.get());
+            let mark = quote_call(scenario, state, contract.strike(), remaining)?;
+            live_call_marks.insert(contract.id(), mark);
+            Ok(mark)
+        },
+    )?;
     let mut observed_hedger_pnl = Vec::with_capacity(hedgers.len());
-    for (&agent, &cutoff) in hedgers.iter().zip(baseline) {
-        let pnl = ledger.pnl(agent, scenario.initial_close, state.close, &live_call_marks)?;
-        lifetime_hedger_pnl.push((agent, pnl));
+    for (&(agent, pnl), &cutoff) in lifetime_hedger_pnl.iter().zip(baseline) {
         observed_hedger_pnl.push((agent, pnl.checked_sub(cutoff)?));
     }
     Ok(TerminalValuation {
@@ -419,6 +450,61 @@ mod tests {
     use crate::domain::units::{AnnualizedVolatility, FundingRate, Shares};
     use crate::infrastructure::config::parse_scenario;
     use crate::infrastructure::shocks::SeededShocks;
+
+    #[test]
+    fn cohort_valuation_visits_the_live_book_once_and_matches_individual_pnl() {
+        let mut scenario =
+            parse_scenario(include_str!("../../tests/fixtures/simulation-config.json")).unwrap();
+        scenario.call.maturity = TradingDays::new(2);
+        let policy = ClassicalPolicy::new(
+            ClassicalMethod::BlackScholes,
+            scenario.funding_rate,
+            scenario.trading_days_per_year,
+        )
+        .unwrap();
+        let mut journal = DiscardJournal;
+        let simulation = Simulation::new(scenario, &policy, &SeededShocks, &mut journal).unwrap();
+        let ledger = simulation.ledger();
+        let state = MarketState {
+            close: PriceTicks::new(scenario.initial_close.get() + 200).unwrap(),
+            ..simulation.state()
+        };
+        let hedgers = &simulation.hedgers;
+        let currency = scenario.instrument.tick_value_per_share.get().currency();
+        let baselines: Vec<_> = hedgers
+            .iter()
+            .map(|agent| Money::new(currency, CashUnits::new(i64::from(agent.get()))))
+            .collect();
+
+        let previous_scans = ledger.active_call_scans.get();
+        let valuation = value_hedgers(scenario, state, ledger, hedgers, &baselines).unwrap();
+        assert_eq!(ledger.active_call_scans.get() - previous_scans, 1);
+        assert_eq!(valuation.live_call_marks.len(), hedgers.len() / 2);
+        for (i, &agent) in hedgers.iter().enumerate() {
+            let lifetime = ledger
+                .pnl(
+                    agent,
+                    scenario.initial_close,
+                    state.close,
+                    &valuation.live_call_marks,
+                )
+                .unwrap();
+            assert_eq!(valuation.lifetime_hedger_pnl[i], (agent, lifetime));
+            assert_eq!(
+                valuation.observed_hedger_pnl[i],
+                (agent, lifetime.checked_sub(baselines[i]).unwrap())
+            );
+        }
+
+        let unquotable = MarketState {
+            close: PriceTicks::new(u64::MAX).unwrap(),
+            ..state
+        };
+        assert!(matches!(
+            value_hedgers(scenario, unquotable, ledger, hedgers, &baselines),
+            Err(SimulationError::Domain(DomainError::Overflow))
+        ));
+    }
 
     struct DiscardJournal;
 
