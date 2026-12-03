@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BIBLIOGRAPHY_PATH = REPO_ROOT / "docs" / "research" / "bibliography.md"
 REPORT_DIR = REPO_ROOT / "docs" / "report"
@@ -16,6 +18,10 @@ IDENTIFIER_URL_RE = re.compile(
     r"https?://(?:doi\.org|arxiv\.org|jstor\.org|www\.jstor\.org)/[^\s)]+"
 )
 YEAR_RE = re.compile(r"\((\d{4})\)")
+REF_DEF_RE = re.compile(r"^\s*\[([^\]]+)\]:\s*(\S+).*$")
+REF_LINK_FULL_OR_COLLAPSED_RE = re.compile(r"(?<!\!)\[([^\]]+)\]\[([^\]]*)\]")
+REF_LINK_SHORTCUT_RE = re.compile(r"(?<!\!)(?<!\])\[([^\[\]]+)\](?!\[|\()")
+AUTHOR_YEAR_MAX_DISTANCE = 60
 
 
 def _parse_cards(text: str) -> dict[int, str]:
@@ -58,13 +64,76 @@ def test_bibliography_local_markdown_links_resolve() -> None:
         assert resolved.exists(), f"Broken local link in bibliography.md: {target}"
 
 
-def test_all_sources_cited_inline_in_report_drafts() -> None:
-    """Verify every [B1]..[B21] source is cited inline in at least one docs/report/*.md file."""
-    text = BIBLIOGRAPHY_PATH.read_text(encoding="utf-8")
-    cards = _parse_cards(text)
-    report_texts = [path.read_text(encoding="utf-8") for path in sorted(REPORT_DIR.glob("*.md"))]
-    assert report_texts, "Expected at least one report draft in docs/report/*.md"
-    combined_report = "\n".join(report_texts)
+def _split_prose_and_ref_defs(report_text: str) -> tuple[str, dict[str, str]]:
+    """Separate markdown prose from reference-link definitions (case-insensitive labels)."""
+    prose_lines: list[str] = []
+    ref_defs: dict[str, str] = {}
+    for line in report_text.splitlines():
+        match = REF_DEF_RE.match(line)
+        if match is not None:
+            label = match.group(1).strip().casefold()
+            target = match.group(2).strip("<>")
+            ref_defs.setdefault(label, target)
+        else:
+            prose_lines.append(line)
+    return "\n".join(prose_lines), ref_defs
+
+
+def _extract_referenced_urls(prose: str, ref_defs: dict[str, str]) -> set[str]:
+    """Return all resolved target URLs from reference links present in prose."""
+    labels: set[str] = set()
+    for text, label in REF_LINK_FULL_OR_COLLAPSED_RE.findall(prose):
+        resolved = (label or text).strip().casefold()
+        if resolved:
+            labels.add(resolved)
+    for label in REF_LINK_SHORTCUT_RE.findall(prose):
+        resolved = label.strip().casefold()
+        if resolved:
+            labels.add(resolved)
+    return {ref_defs[label] for label in labels if label in ref_defs}
+
+
+def _has_nearby_author_year(prose: str, first_author: str, year: str) -> bool:
+    """Return True if first_author and year appear near each other in the same paragraph."""
+    for match in re.finditer(re.escape(first_author), prose):
+        start = max(0, match.start() - AUTHOR_YEAR_MAX_DISTANCE)
+        end = min(len(prose), match.end() + AUTHOR_YEAR_MAX_DISTANCE)
+        for year_match in re.finditer(re.escape(year), prose[start:end]):
+            abs_start = start + year_match.start()
+            abs_end = start + year_match.end()
+            between_start = min(match.start(), abs_start)
+            between_end = max(match.end(), abs_end)
+            if "\n\n" not in prose[between_start:between_end]:
+                return True
+    return False
+
+
+def _report_cites_card(
+    prose: str, ref_defs: dict[str, str], body: str, first_author: str, year: str
+) -> bool:
+    """Check whether a single report's prose body cites the given bibliography card."""
+    urls = IDENTIFIER_URL_RE.findall(body)
+    if any(url in prose for url in urls):
+        return True
+
+    resolved_urls = _extract_referenced_urls(prose, ref_defs)
+    if any(
+        resolved_url == url or resolved_url.split("#", 1)[0] == url
+        for resolved_url in resolved_urls
+        for url in urls
+    ):
+        return True
+
+    return _has_nearby_author_year(prose, first_author, year)
+
+
+def _assert_all_sources_cited_in_reports(
+    cards: dict[int, str], report_texts: dict[str, str]
+) -> None:
+    """Assert every bibliography card is cited in at least one report's prose body."""
+    parsed_reports = {
+        name: _split_prose_and_ref_defs(content) for name, content in report_texts.items()
+    }
 
     for card_num, body in sorted(cards.items()):
         heading_line = body.splitlines()[0]
@@ -75,12 +144,56 @@ def test_all_sources_cited_inline_in_report_drafts() -> None:
         assert year_match is not None, f"Missing publication year in heading for [B{card_num}]"
         year = year_match.group(1)
 
-        urls = IDENTIFIER_URL_RE.findall(body)
-        has_url_citation = any(url in combined_report for url in urls)
-        has_author_year_citation = first_author in combined_report and year in combined_report
-        assert has_url_citation or has_author_year_citation, (
+        is_cited = any(
+            _report_cites_card(prose, ref_defs, body, first_author, year)
+            for prose, ref_defs in parsed_reports.values()
+        )
+        assert is_cited, (
             f"Source [B{card_num}] ({first_author}, {year}) is not cited inline in docs/report/*.md"
         )
+
+
+def test_all_sources_cited_inline_in_report_drafts() -> None:
+    """Verify every [B1]..[B21] source is cited inline in at least one docs/report/*.md file."""
+    text = BIBLIOGRAPHY_PATH.read_text(encoding="utf-8")
+    cards = _parse_cards(text)
+    report_texts = {
+        path.name: path.read_text(encoding="utf-8") for path in sorted(REPORT_DIR.glob("*.md"))
+    }
+    assert report_texts, "Expected at least one report draft in docs/report/*.md"
+    _assert_all_sources_cited_in_reports(cards, report_texts)
+
+
+def test_unused_reference_definition_does_not_count_as_citation() -> None:
+    """Removing inline Cao citation while keeping [cao] ref definition must fail."""
+    cards = _parse_cards(BIBLIOGRAPHY_PATH.read_text(encoding="utf-8"))
+    report_texts = {
+        path.name: path.read_text(encoding="utf-8") for path in sorted(REPORT_DIR.glob("*.md"))
+    }
+    original = report_texts["deep-hedging.md"]
+    assert "[Cao et al. (2021)][cao]" in original
+    report_texts["deep-hedging.md"] = original.replace("[Cao et al. (2021)][cao]", "источник")
+    assert "[cao]: https://doi.org/10.3905/jfds.2020.1.052" in report_texts["deep-hedging.md"]
+
+    with pytest.raises(AssertionError, match=r"\[B15\]"):
+        _assert_all_sources_cited_in_reports(cards, report_texts)
+
+
+def test_distant_author_and_year_without_link_does_not_count_as_citation() -> None:
+    """Having first_author and year in unrelated distant paragraphs must fail."""
+    cards = {
+        11: "### [B11] Cao, Chen, Hull, Poulos (2021)\nhttps://arxiv.org/abs/2103.16409\n",
+    }
+    report_texts = {
+        "draft.md": (
+            "Cao appears in an unrelated introductory paragraph.\n\n"
+            + ("Filler text. " * 20)
+            + "\n\nAnd 2021 appears in a completely different section.\n"
+        )
+    }
+
+    with pytest.raises(AssertionError, match=r"\[B11\]"):
+        _assert_all_sources_cited_in_reports(cards, report_texts)
 
 
 def test_key_algorithm_modules_cite_primary_sources() -> None:
