@@ -1,11 +1,12 @@
 use super::ports::{ShockAddress, ShockKind, ShockSource};
 use super::scenario::Scenario;
 use crate::domain::agents::{AgentDecision, AgentPopulation};
-use crate::domain::hedging::TargetPosition;
+use crate::domain::hedging::{NeuralDecision, TargetPosition};
 use crate::domain::market::auction::{AuctionError, AuctionResult, clear_auction};
 use crate::domain::market::{Fill, Order, OrderLimits, Side};
 use crate::domain::units::{
-    AgentId, AnnualizedVolatility, DomainError, GrossReturn, MarketStep, NetLots, PriceTicks,
+    AgentId, AnnualizedVolatility, DomainError, GrossReturn, MarketStep, Money, NetLots,
+    PriceTicks, Shares,
 };
 
 /// Version of the closing-return estimator used by every policy and replay path.
@@ -269,6 +270,9 @@ impl MarketDay {
                     });
                     diagnostics.push(HedgeOrderRecord {
                         agent: id,
+                        target_shares: target.target_shares,
+                        neural_decision: None,
+                        closing_lifetime_pnl: None,
                         opening_lots: held,
                         closing_lots: held,
                         requested_lots: requested,
@@ -320,9 +324,12 @@ impl MarketDay {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HedgeOrderRecord {
     pub agent: AgentId,
+    pub target_shares: Shares,
+    pub neural_decision: Option<NeuralDecision>,
+    pub closing_lifetime_pnl: Option<Money>,
     pub opening_lots: NetLots,
     pub closing_lots: NetLots,
     pub requested_lots: i128,
