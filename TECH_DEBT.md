@@ -1,12 +1,12 @@
 # Technical debt audit
 
-The fixture comparison reproduces. The largest risks concern the inputs used to train hedgers and the evidence accepted for the final study. The market currently supplies a different volatility signal from the draft protocol. The validation pipeline can also accept a checkpoint with inconsistent P&L or a substantially incomplete contract sample.
+The fixture comparison reproduces. The largest risks concern the inputs used to train hedgers and the evidence accepted for the final study. The market now supplies the protocol's 20-day volatility signal. The validation pipeline can still accept a checkpoint with inconsistent P&L or a substantially incomplete contract sample.
 
-Reviewed all **185 tracked files** at [`b0fb545`](https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/commit/b0fb5457875e71255fd34ea84004fe1e5fd2745b) on 2026-12-02. Findings describe this revision. A reproduced acceptance gap shows what the software permits. Actual research data and trained weights require separate verification.
+Reviewed all **185 tracked files** at [`b0fb545`](https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/commit/b0fb5457875e71255fd34ea84004fe1e5fd2745b) on 2026-12-02. The follow-up at [`1ad6b59`](https://github.com/incRED1bl/Deep-Hedging/commit/1ad6b59c033da9bcb34718cc9e2ec381ead8684c) verifies the volatility fix and refreshes the Rust fixture results. A reproduced acceptance gap shows what the software permits. Actual research data and trained weights require separate verification.
 
 | When | First change | Evidence that would close it |
 | --- | --- | --- |
-| Before generating training data | Agree on the volatility estimator and bind calibrated dynamics to the exported scenario. | One known return series produces the agreed observations in Rust and replay. Changing the selected base scenario invalidates the calibration match. |
+| Before generating training data | Bind calibrated dynamics to the exported scenario. | Changing the selected base scenario invalidates the calibration match. |
 | Before selecting or freezing weights | Replay candidate scores and reconcile market evidence against expected contracts and original decisions. | The exported weights reproduce episode P&L. Removing one eligible settlement or a required sampled decision fails verification. |
 | Before the final test | Bind final analysis to the approved settings, seed manifest and validated run rows. | Changing the manifest, significance level or metric invariants prevents a result from being labelled final. |
 
@@ -25,17 +25,15 @@ flowchart LR
     K --> F
 ```
 
-Of the **34 findings**, 10 have high priority, 19 medium and 5 low. High findings can change the experiment or admit misleading research evidence. Medium findings affect reliability, reproducibility or the ability to run at the intended scale. Low findings concern narrower numerical or maintenance cases. “Reproduced” refers to a local test or disposable probe. “Source review” identifies behavior in the cited revision. Projections are identified explicitly.
+Of the **34 original findings**, 33 remain open: 9 high, 19 medium and 5 low. High findings can change the experiment or admit misleading research evidence. Medium findings affect reliability, reproducibility or the ability to run at the intended scale. Low findings concern narrower numerical or maintenance cases. “Reproduced” refers to a local test or disposable probe. “Source review” identifies behavior in the cited revision. Projections are identified explicitly.
 
 ## Market design and data generation
 
-### D01 · High · Strategies observe a different volatility estimator from the protocol
+### D01 · Resolved in #67 · Strategy volatility matches the protocol
 
-The protocol specifies the sample standard deviation of 20 daily log returns, including zero returns. Rust updates variance with an EWMA weight of 0.94. That value enters hedge decisions and the exported training paths. In the full BS fixture it fell from 0.20 to 0.195314 on day one. The report specifies 0.20 until the window fills. The calibration guide already records the disagreement.
+At `b0fb545`, Rust used an EWMA with weight 0.94. At `1ad6b59`, the simulator uses the annualized sample standard deviation of 20 daily log returns, including zero returns. The Rust fixture reports the initial value of 0.20 on day one. The replay exporter uses the same versioned observation series.
 
-Agree on the estimator and its warm-up, version it in scenario metadata, and test a path containing a shock followed by quiet days. The realized-volatility outcome is a separate calculation.
-
-*Source review and full-run observation.* [Protocol](research/protocol-v1.json#L47) · [Market update](crates/market-sim/src/application/market_day.rs#L182) · [Replay exporter](crates/market-sim/examples/export_replay_paths.rs#L44) · [Calibration guide](docs/calibration-objective.md#L41) · [Report assumption](docs/report/deep-hedging.md#L23)
+*Source review and full-run observation.* [Protocol](research/protocol-v1.json#L47) · [Market estimator](crates/market-sim/src/application/market_day.rs#L204) · [Replay exporter](crates/market-sim/examples/export_replay_paths.rs#L54) · [Report assumption](docs/report/deep-hedging.md#L23)
 
 ### D02 · High · The calibration grid cannot vary its proposed parameters through a scenario
 
@@ -43,7 +41,7 @@ The public fundamental shock scale and the private trader signal coefficients ar
 
 Expose the agreed calibration parameters in a versioned configuration with fixture-compatible defaults. Verify that changing one coefficient changes the effective configuration and its seeded trajectory.
 
-*Source review.* [Candidate parameters](docs/calibration-objective.md#L27) · [Public shock](crates/market-sim/src/application/market_day.rs#L153) · [Trader signals](crates/market-sim/src/domain/agents.rs#L46) · [Scenario reader](crates/market-sim/src/infrastructure/config.rs#L92)
+*Source review.* [Candidate parameters](docs/calibration-objective.md#L28) · [Public shock](crates/market-sim/src/application/market_day.rs#L157) · [Trader signals](crates/market-sim/src/domain/agents.rs#L46) · [Scenario reader](crates/market-sim/src/infrastructure/config.rs#L102)
 
 ### D03 · High · A replay release can pair calibration evidence with a different scenario
 
@@ -51,7 +49,7 @@ Ranking produces a selected configuration digest, and the holdout scorer checks 
 
 Define the canonical base-configuration digest, including how per-run overrides are handled. Verify the selected and holdout configuration against the actual exporter input before publishing a research release.
 
-*Reproduced with the Rust exporter.* [Selection and holdout](src/finmath/calibration/objective.py#L109) · [Replay generation](src/finmath/market_replay_payload.py#L89) · [Packaging](src/finmath/kaggle_package.py#L94)
+*Reproduced with the Rust exporter.* [Selection and holdout](src/finmath/calibration/objective.py#L109) · [Replay generation](src/finmath/market_replay_payload.py#L90) · [Packaging](src/finmath/kaggle_package.py#L94)
 
 ### D04 · Medium · Calibration accepts seeds reserved for later stages
 
@@ -59,7 +57,7 @@ A synthetic ranking accepted training seed 20000. Holdout evaluation then accept
 
 Validate the calibration namespace at the research CLI and pin the agreed fit/holdout subdivision. Keep the numerical scorer usable on small fixtures.
 
-*Reproduced.* [Ranking](src/finmath/calibration/objective.py#L93) · [Holdout](src/finmath/calibration/objective.py#L119) · [Seed ranges](research/protocol-v1.json#L88)
+*Reproduced.* [Ranking](src/finmath/calibration/objective.py#L93) · [Holdout](src/finmath/calibration/objective.py#L119) · [Seed ranges](research/protocol-v1.json#L92)
 
 ### D05 · High · Training preflight admits the wrong option exposure and funding regime
 
@@ -67,7 +65,7 @@ A correctly pinned synthetic release passed with all 10,000 training strikes equ
 
 Validate opening strike against opening spot for each research episode and check baseline funding before optimization. Report the first offending seed.
 
-*Reproduced.* [Generator](src/finmath/market_replay_payload.py#L55) · [Tick checks](src/finmath/training_input.py#L100) · [Research preflight](src/finmath/training/preflight.py#L161) · [Handoff baseline](src/finmath/market_handoff.py#L90)
+*Reproduced.* [Generator](src/finmath/market_replay_payload.py#L56) · [Tick checks](src/finmath/training_input.py#L100) · [Research preflight](src/finmath/training/preflight.py#L161) · [Handoff baseline](src/finmath/market_handoff.py#L90)
 
 ### D06 · Medium · Standalone dataset verification accepts unusable payloads
 
@@ -101,7 +99,7 @@ The cell helper omits `--hedge-orders`. With the flag enabled, a real journal ca
 
 Capture those at the decision boundary for sampled observations. Enable order diagnostics for validation and pass a real cell through the evidence exporter and verifier. The research guide already identifies the exporter as pending.
 
-*Reproduced and traced through the consumer.* [Cell arguments](scripts/prepare_market_cell.py#L35) · [Journal fields](crates/market-sim/src/infrastructure/journal.rs#L86) · [Expected source evidence](docs/market-handoff.md#L57)
+*Reproduced and traced through the consumer.* [Cell arguments](scripts/prepare_market_cell.py#L35) · [Journal fields](crates/market-sim/src/infrastructure/journal.rs#L88) · [Expected source evidence](docs/market-handoff.md#L57)
 
 ### V04 · High · The contract-error sample can omit almost the entire observed window
 
@@ -143,7 +141,7 @@ A complete synthetic matrix returned a final result with significance level 0.5,
 
 Add a research entry point that verifies the manifest, loads the approved settings and records both digests. Retain explicit overrides for exploratory analysis.
 
-*Settings override reproduced. Manifest boundary confirmed by source review.* [Settings and manifest](research/protocol-v1.json#L79) · [Final-mode checks](src/finmath/statistics/analysis.py#L685) · [Synthetic final-mode test](tests/statistics/test_analysis.py#L375)
+*Settings override reproduced. Manifest boundary confirmed by source review.* [Settings and manifest](research/protocol-v1.json#L83) · [Final-mode checks](src/finmath/statistics/analysis.py#L685) · [Synthetic final-mode test](tests/statistics/test_analysis.py#L375)
 
 ### A02 · High · Invalid metric rows reach the confirmatory analysis
 
@@ -193,7 +191,7 @@ Rust accepted positional JSON arrays for the scenario and its four nested record
 
 Apply one object-only contract at ingress and test both top-level and nested sequences. The checkpoint loader already demonstrates the pattern.
 
-*Reproduced.* [Rust reader](crates/market-sim/src/infrastructure/config.rs#L44) · [Python consumer](src/finmath/market_replay_payload.py#L18) · [Checkpoint reader](crates/market-sim/src/infrastructure/neural_policy.rs#L57)
+*Reproduced.* [Rust reader](crates/market-sim/src/infrastructure/config.rs#L45) · [Python consumer](src/finmath/market_replay_payload.py#L19) · [Checkpoint reader](crates/market-sim/src/infrastructure/neural_policy.rs#L57)
 
 ### E03 · Medium · A failed CLI run leaves its planned journal path unusable for retry
 
@@ -201,7 +199,7 @@ A first-day accounting overflow left the opening record on disk. Retrying with a
 
 Use distinct attempt directories with completion markers and atomic publication, or resume a verified prefix. Test failure and retry through the CLI.
 
-*Reproduced.* [Scenario CLI](crates/market-sim/examples/run_scenario.rs#L27) · [Journal creation](crates/market-sim/src/infrastructure/journal.rs#L23)
+*Reproduced.* [Scenario CLI](crates/market-sim/examples/run_scenario.rs#L27) · [Journal creation](crates/market-sim/src/infrastructure/journal.rs#L25)
 
 ### E04 · Medium · A SQLite writer lock spans the entire simulation
 
@@ -213,11 +211,11 @@ Before reusing this mechanism for parallel matrices, claim a cell in a short tra
 
 ### E05 · Medium · Full-scale evidence stresses both the filesystem and verifier memory
 
-One full BS run with order diagnostics wrote 2,501 JSON files totalling 57,178,693 bytes. At the same horizon, 1,000 cells create **2,501,000 files** over the matrix. Freeze verification also retains the source bytes and parses the whole JSON into memory. Complete contract evidence alone has 3,962,000 outcome records.
+One full BS run with order diagnostics wrote 2,501 JSON files totalling 57,941,036 bytes. At the same horizon, 1,000 cells create **2,501,000 files** over the matrix. Freeze verification also retains the source bytes and parses the whole JSON into memory. Complete contract evidence alone has 3,962,000 outcome records.
 
 Benchmark peak memory and I/O using representative cells. Evaluate a journal sink that writes chunks and independently hashed per-cell evidence that the validator can stream. Preserve day identity and recoverability.
 
-*One cell measured. Matrix counts are projections. Full-scale resource use remains unmeasured.* [Journal sink](crates/market-sim/src/infrastructure/journal.rs#L38) · [Source read](src/finmath/market_handoff.py#L419) · [Full-source verification](src/finmath/market_handoff.py#L1015)
+*One cell measured. Matrix counts are projections. Full-scale resource use remains unmeasured.* [Journal sink](crates/market-sim/src/infrastructure/journal.rs#L40) · [Source read](src/finmath/market_handoff.py#L419) · [Full-source verification](src/finmath/market_handoff.py#L1015)
 
 ### E06 · Medium · Cohort valuation repeats the live-contract scan for every hedger
 
@@ -345,10 +343,10 @@ PYTHON
 | --- | --- |
 | CPython 3.12.14, uv 0.13.9, locked release group, default pytest selection | 931 passed, 11 skipped, one deselected |
 | Locked training group, PyTorch 2.15.0, all pytest markers enabled | 951 passed |
-| Rust 1.100.1, locked offline workspace tests | 106 passed. One externally supplied checkpoint test was ignored by default and passed separately with a freshly trained synthetic checkpoint. |
+| Rust 1.100.1, locked offline workspace tests | 109 passed at `1ad6b59`, one ignored. The externally supplied checkpoint test passed separately at the original audit revision with a freshly trained synthetic checkpoint. |
 | Ruff format and lint, Cargo format and Clippy on all targets with warnings denied | Passed |
 | Offline research demo | All 40 requested fixture cells completed. The results table matched the README and both published hedge SVGs reproduced. |
-| Full BS fixture with hedge-order diagnostics | 2,500 days, terminal close 10,155 ticks, 3,962 eligible settled contracts |
+| Full BS fixture with hedge-order diagnostics | 2,500 days, terminal close 11,091 ticks, 3,962 eligible settled contracts |
 | Checkpoint and order reference | Python regenerated the checked-in expectations in memory. Rust passed the external comparison on 35 additional observations. |
 
-The scope was the tracked snapshot, including fixtures, generated reference assets and lockfiles. The external FRED snapshot, a live Kaggle GPU job, the private final-test manifest, the full research matrices and GitHub release publication were outside the local checks. All numerical examples in this audit use synthetic inputs.
+The scope was the tracked snapshot, including fixtures, generated reference assets and lockfiles. The external FRED snapshot, a live Kaggle GPU job, the private final-test manifest, the full research matrices and GitHub release publication were outside the local checks. All numerical examples use synthetic inputs. Checks in the table refer to the original audit revision, except the Rust workspace tests and full BS fixture rerun at `1ad6b59`.
