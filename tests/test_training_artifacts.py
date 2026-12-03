@@ -2,18 +2,23 @@
 
 import hashlib
 import json
+from dataclasses import asdict, replace
+from math import tanh
 from zipfile import ZipFile
 
 import pytest
+from validation_fixtures import TERMS, constant_policy_pnl, fixture_spots
 
 from finmath import kaggle_job, kaggle_kernel
 from finmath.mlp_checkpoint import MlpCheckpoint
+from finmath.training.replay import ReplayConfig
 from finmath.training_artifacts import derive_run, prepare_freeze, verify_results
 from finmath.validation_selection import (
     BAND_WIDTHS,
     CHECKPOINTS,
     FEES_BPS,
     ReplayResult,
+    _evaluate,
     select_replay,
 )
 
@@ -128,7 +133,7 @@ def write_static_result(
     replay_instrument=None,
     validation_seeds=None,
     normalization=None,
-    risk_offset=None,
+    checkpoint_bias=None,
     kernel_version=7,
 ):
     """Write static portable weights, validation P&L, and versioned metadata."""
@@ -170,15 +175,7 @@ def write_static_result(
             "normalization_split": "train",
             "optimizer": "Adam",
             "fill_model": "continuous_lot_full_fill_next_close",
-            "replay_terms": replay_terms
-            or {
-                "size_shares": 10,
-                "days_per_year": 252,
-                "commission": 0.0,
-                "annual_funding_rate": 0.01,
-                "max_order_shares": 2.0,
-                "max_position_shares": 100.0,
-            },
+            "replay_terms": replay_terms or asdict(TERMS),
             "replay_instrument": replay_instrument
             or {
                 "cash_decimal_places": 2,
@@ -210,11 +207,21 @@ def write_static_result(
     checkpoints = []
     evaluations = dict.fromkeys(CHECKPOINTS, ReplayResult(failure="synthetic control"))
     episodes = {(int(seed), "0") for seed in metadata["validation_seeds"]}
+    terms = ReplayConfig(**metadata["config"]["replay_terms"])
+    terms_by_fee = {fee: replace(terms, commission=fee / 10_000) for fee in FEES_BPS}
+    paths = {key: fixture_spots(key[0]) for key in episodes}
     for epoch in range(1, identity["epochs"] + 1):
-        offset = (
-            risk_offset(identity["width"], identity["learning_rate"], epoch) if risk_offset else 0
+        bias = (
+            checkpoint_bias(identity["width"], identity["learning_rate"], epoch)
+            if checkpoint_bias
+            else -4.0 - epoch / 1000
         )
-        risks = {fee: 0.01 + epoch / 1000 + fee / 10_000 + offset for fee in FEES_BPS}
+        fraction = 0.5 + 0.5 * tanh(bias / 2)
+        pnl = {
+            fee: {key: constant_policy_pnl(terms, spots, fraction) for key, spots in paths.items()}
+            for fee, terms in terms_by_fee.items()
+        }
+        risks = _evaluate(ReplayResult(pnl), FEES_BPS, episodes)["risk_by_fee_bps"]
         metrics.append(
             {
                 "epoch": epoch,
@@ -228,7 +235,7 @@ def write_static_result(
         folder = directory / f"epoch-{epoch:03d}"
         folder.mkdir()
         sha = _write(
-            folder / "checkpoint.json", _checkpoint(identity["width"], epoch / 100, normalization)
+            folder / "checkpoint.json", _checkpoint(identity["width"], bias, normalization)
         )
         checkpoints.append({"epoch": epoch, "sha256": sha, "path": folder.name})
         _write(
@@ -245,14 +252,16 @@ def write_static_result(
                     {
                         "seed": seed,
                         "episode_id": "0",
-                        "normalized_pnl_by_fee_bps": {fee: -risk for fee, risk in risks.items()},
+                        "normalized_pnl_by_fee_bps": {
+                            fee: pnl[fee][int(seed), "0"] for fee in FEES_BPS
+                        },
                     }
                     for seed in metadata["validation_seeds"]
                 ],
             },
         )
         evaluations[identity["width"], identity["learning_rate"], epoch] = ReplayResult(
-            {fee: dict.fromkeys(episodes, -risk) for fee, risk in risks.items()},
+            pnl,
             checkpoint_sha256=sha,
         )
     _write(
@@ -308,7 +317,7 @@ def test_prepares_selected_checkpoint_without_changing_original_result(result_fi
     assert prepared["checkpoint_sha256"] == verified.checkpoints[5].sha256
     assert (output / "checkpoint.json").read_bytes() == verified.checkpoints[5].checkpoint
     [target] = MlpCheckpoint.load(output / "checkpoint.json").target_fractions([[0.0] * 6])
-    assert 0.5 < target < 1
+    assert 0 < target < 0.05
     assert _snapshot(directory) == before
     assert not (output / "manifest.json").exists()
 

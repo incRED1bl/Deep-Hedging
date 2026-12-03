@@ -578,10 +578,7 @@ def _execution_orders(action: dict, execution: dict, config: dict) -> None:
         not math.isclose(
             target, action["target_fraction"] * exposure, rel_tol=0, abs_tol=ACTION_TOLERANCE
         )
-        or _directional_target_lots(
-            target, opening, lot_micros, config["limits"]["max_abs_position_lots"]
-        )
-        - opening
+        or _directional_target_lots(target, opening, lot_micros) - opening
         != execution["requested_lots"]
     ):
         raise ValueError(f"{scenario_id}: action target differs from the requested order")
