@@ -187,3 +187,25 @@ The manifest carries 50 unique unsigned decimal strings as an array or a `seeds`
 in a JSON object. The result records `protocol_sha256` and `seed_manifest_sha256`.
 It uses the registered alpha, CI level, bootstrap resample count and bootstrap seed.
 For exploratory settings, call `analyze_protocol_matrix(..., mode="fixture", ...)`.
+
+## Statistics CLI for tabular input and reports
+
+`finmath.statistics.cli` reads run-level metrics from SQLite (`.sqlite` or `.db`,
+table `runs`), JSON Lines (`.jsonl` or `.ndjson`), or JSON.
+
+```sh
+uv run --locked python -m finmath.statistics.cli \
+  --input runs.sqlite \
+  --mode fixture \
+  --output-json report.json \
+  --output-markdown report.md
+```
+
+For `--mode final`, pass `--seed-manifest <path>` (also accepted as
+`--expected-seeds <path>`). This CLI uses the same registered protocol and
+manifest checks described above. Final reports and the JSON summary include
+`protocol_sha256` and `seed_manifest_sha256`. Final mode uses the protocol's
+bootstrap settings. Fixture mode permits overrides.
+
+The CLI refuses to overwrite output files. If neither output option is supplied,
+it prints the Markdown report to stdout.
