@@ -456,6 +456,16 @@ def main(argv: list[str] | None = None) -> int:
             if out_path is not None and (out_path.exists() or out_path.is_symlink()):
                 raise FileExistsError(f"refusing to overwrite existing output file: {out_path}")
 
+        if (
+            args.output_json is not None
+            and args.output_markdown is not None
+            and args.output_json.resolve() == args.output_markdown.resolve()
+        ):
+            raise ValueError(
+                f"--output-json and --output-markdown must not resolve to the same path: "
+                f"{args.output_json}"
+            )
+
         protocol_sha256: str | None = None
         manifest_sha256: str | None = None
         if args.mode == "final":

@@ -513,6 +513,58 @@ def test_cli_validation_errors(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert "error:" in capsys.readouterr().err
 
 
+def test_cli_rejects_identical_output_paths_without_writing_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rng = random.Random(19)
+    rows = _build_synthetic_matrix([1000, 1001, 1002], rng=rng)
+    sqlite_path = tmp_path / "metrics.sqlite"
+    _create_sqlite_db(sqlite_path, rows)
+
+    same_path = tmp_path / "report.out"
+    assert (
+        main(
+            [
+                "--input",
+                str(sqlite_path),
+                "--mode",
+                "fixture",
+                "--output-json",
+                str(same_path),
+                "--output-markdown",
+                str(same_path),
+            ]
+        )
+        == 1
+    )
+    err = capsys.readouterr().err
+    assert "error:" in err
+    assert "same path" in err
+    assert not same_path.exists() and not same_path.is_symlink()
+
+    aliased_out_path = tmp_path / "aliased_report.out"
+    aliased_md_path = aliased_out_path.parent / "." / aliased_out_path.name
+    assert (
+        main(
+            [
+                "--input",
+                str(sqlite_path),
+                "--mode",
+                "fixture",
+                "--output-json",
+                str(aliased_out_path),
+                "--output-markdown",
+                str(aliased_md_path),
+            ]
+        )
+        == 1
+    )
+    err = capsys.readouterr().err
+    assert "error:" in err
+    assert "same path" in err
+    assert not aliased_out_path.exists() and not aliased_out_path.is_symlink()
+
+
 def test_permutation_invariance_of_rows_and_expected_seeds() -> None:
     rng = random.Random(101)
     seeds = [1000 + i for i in range(12)]
