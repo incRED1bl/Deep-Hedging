@@ -237,7 +237,19 @@ def test_final_mode_protocol_and_manifest_enforcement(
     seeds_path.write_bytes(manifest_bytes)
     manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
 
-    # (a) Real repository protocol-v1.json has status="pending-team-review" -> rejected
+    repo_protocol = json.loads(cli.REGISTERED_PROTOCOL_PATH.read_text(encoding="utf-8"))
+
+    # (a) Pending protocol (matching SHA256, but not approved) -> rejected on team approval
+    pending_protocol = dict(repo_protocol)
+    pending_protocol["status"] = "pending-team-review"
+    pending_protocol["team_review_completed"] = False
+    pending_protocol["final_test_seed_manifest"] = dict(repo_protocol["final_test_seed_manifest"])
+    pending_protocol["final_test_seed_manifest"]["sha256"] = manifest_sha256
+
+    pending_protocol_path = tmp_path / "pending-protocol-v1.json"
+    pending_protocol_path.write_text(json.dumps(pending_protocol), encoding="utf-8")
+    monkeypatch.setattr(cli, "REGISTERED_PROTOCOL_PATH", pending_protocol_path)
+
     assert (
         main(
             [
@@ -254,7 +266,6 @@ def test_final_mode_protocol_and_manifest_enforcement(
     assert "team approval" in capsys.readouterr().err.lower()
 
     # Build an approved protocol copy in tmp_path
-    repo_protocol = json.loads(cli.REGISTERED_PROTOCOL_PATH.read_text(encoding="utf-8"))
     approved_protocol = dict(repo_protocol)
     approved_protocol["status"] = "approved"
     approved_protocol["team_review_completed"] = True
@@ -568,3 +579,42 @@ def test_holm_adjust_properties() -> None:
     order = sorted(range(len(raw)), key=lambda i: raw[i])
     sorted_adj = [adj[i] for i in order]
     assert sorted_adj == sorted(sorted_adj)
+
+
+def test_final_mode_missing_registered_protocol_returns_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rng = random.Random(2029)
+    final_seeds = [2**63 + i for i in range(50)]
+    final_rows = _build_synthetic_matrix(
+        final_seeds, rng=rng, v_effect=-0.02, u_effect=-5.0, slope_effect=-0.01
+    )
+    final_json = tmp_path / "final_rows.json"
+    final_json.write_text(json.dumps(final_rows), encoding="utf-8")
+
+    seeds_path = tmp_path / "final_seeds.json"
+    seeds_path.write_text(
+        json.dumps({"schema_version": 1, "seeds": [str(s) for s in final_seeds]}),
+        encoding="utf-8",
+    )
+
+    missing_protocol_path = tmp_path / "missing-protocol-v1.json"
+    monkeypatch.setattr(cli, "REGISTERED_PROTOCOL_PATH", missing_protocol_path)
+
+    assert (
+        main(
+            [
+                "--input",
+                str(final_json),
+                "--mode",
+                "final",
+                "--expected-seeds",
+                str(seeds_path),
+            ]
+        )
+        == 1
+    )
+    err = capsys.readouterr().err
+    assert "repository checkout" in err
+    assert "research/protocol-v1.json" in err
+    assert str(missing_protocol_path) in err

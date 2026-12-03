@@ -167,7 +167,7 @@ uv run python -m finmath.statistics.cli \
 ```
 
 Для `mode="final"` действуют две жёсткие защиты протокола:
-1. Обязательно передавать `--expected-seeds <path>` со списком 50 закреплённых uint64-seeds (в виде канонических десятичных строк), при этом CLI проверяет, что зарегистрированный протокол (`research/protocol-v1.json`) имеет `status="approved"` и `team_review_completed=true`, а SHA-256 переданного manifest совпадает с `final_test_seed_manifest.sha256` в протоколе.
+1. Обязательно передавать `--expected-seeds <path>` со списком 50 закреплённых uint64-seeds (в виде канонических десятичных строк), при этом CLI проверяет, что зарегистрированный протокол (`research/protocol-v1.json`) имеет `status="approved"` и `team_review_completed=true`, а SHA-256 переданного manifest совпадает с `final_test_seed_manifest.sha256` в протоколе. Запуск в режиме `--mode final` рассчитан на repository checkout, содержащий `research/protocol-v1.json` (работа из установленного wheel-пакета вне checkout зависит от упаковки `protocol-v1.json`, например в `#71`/`#86`).
 2. Параметры bootstrap фиксируются из протокола (`20000` resamples и seed `71001`); переопределение `--bootstrap-resamples` или `--bootstrap-seed` значениями, отличными от протокольных, разрешено только для `--mode fixture` и отклоняется в `--mode final`.
 
 Существующие выходные файлы не перезаписываются; если `--output-json` и `--output-markdown` не указаны, Markdown-отчёт печатается в `stdout`.

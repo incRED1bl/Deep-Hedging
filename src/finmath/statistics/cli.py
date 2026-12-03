@@ -43,7 +43,6 @@ _JSONL_SUFFIXES = frozenset({".jsonl", ".ndjson"})
 _JSON_SUFFIXES = frozenset({".json"})
 
 REGISTERED_PROTOCOL_PATH = Path(__file__).resolve().parents[3] / "research" / "protocol-v1.json"
-_PACKAGED_PROTOCOL_PATH = Path(__file__).resolve().parents[1] / "protocol-v1.json"
 _FINAL_SEED_COUNT = 50
 
 
@@ -145,9 +144,10 @@ def load_expected_seeds(path: Path) -> list[int]:
 def _resolve_registered_protocol_path() -> Path:
     if REGISTERED_PROTOCOL_PATH.is_file():
         return REGISTERED_PROTOCOL_PATH
-    if _PACKAGED_PROTOCOL_PATH.is_file():
-        return _PACKAGED_PROTOCOL_PATH
-    raise ValueError(f"registered protocol file not found: {REGISTERED_PROTOCOL_PATH}")
+    raise ValueError(
+        "--mode final requires a repository checkout containing "
+        f"research/protocol-v1.json (not found: {REGISTERED_PROTOCOL_PATH})"
+    )
 
 
 def _is_exact_int(value: object, expected: int) -> bool:
