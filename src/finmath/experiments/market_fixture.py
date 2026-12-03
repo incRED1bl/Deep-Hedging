@@ -4,6 +4,7 @@
 import json
 import math
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -176,7 +177,13 @@ class _JournalDiagnostics:
 
 
 def summarize_journal(
-    directory: Path, config: dict, *, run: "Run | None" = None, model: bytes | None = None
+    directory: Path,
+    config: dict,
+    *,
+    run: "Run | None" = None,
+    model: bytes | None = None,
+    band_half_width: float | None = FIXTURE_BAND_HALF_WIDTH,
+    observe_day: Callable[[dict], None] | None = None,
 ) -> tuple[dict, list[dict]]:
     """Read a v1 journal; an identified run also produces a fixture-only v2 metrics row."""
     burn_in = _integer(config["burn_in_days"], "burn-in length", minimum=0)
@@ -235,8 +242,8 @@ def summarize_journal(
                 policy = metadata["policy"]
                 if policy["method"] != POLICY_ARGUMENTS[run.policy]:
                     raise ValueError("journal policy differs from the requested run")
-                if run.policy == "band" and policy["half_width"] != FIXTURE_BAND_HALF_WIDTH:
-                    raise ValueError("journal band width differs from the requested fixture width")
+                if run.policy == "band" and policy["half_width"] != band_half_width:
+                    raise ValueError("journal band width differs from the requested width")
                 if run.policy == "dl" and model is not None:
                     if policy["checkpoint_json"].encode("utf-8") != model:
                         raise ValueError("journal checkpoint differs from the requested model")
@@ -263,6 +270,8 @@ def summarize_journal(
             raise ValueError(f"journal {step}: traded lots differ from bilateral fills")
         validate_no_trade_close(step, previous_close, close, lots)
         previous_close = close
+        if observe_day is not None:
+            observe_day(entry)
         if step >= burn_in:
             closes.append(close)
         if not included:
