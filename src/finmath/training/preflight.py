@@ -12,7 +12,7 @@ from finmath.data_release import ReplayPaths, parse_finite_json
 from finmath.finance import funded_european_call
 from finmath.training_input import TrainingRelease, load_training_release
 
-from .replay import COMMISSION_GRID, RISK_AVERSION, ReplayConfig
+from .replay import COMMISSION_GRID, RISK_AVERSION, ReplayConfig, ReplayEpisode
 
 SEED = 40_000
 BATCH_SIZE = 256
@@ -40,6 +40,22 @@ class VerifiedTrainingRelease:
     terms: ReplayConfig
     train_premiums: tuple[float, ...]
     validation_premiums: tuple[float, ...]
+
+    def validation_episodes(self) -> dict[tuple[int, str], ReplayEpisode]:
+        paths = self.data.validation
+        return {
+            (int(seed), "0"): ReplayEpisode(
+                tuple(map(float, spot)), tuple(map(float, vol)), float(strike), premium
+            )
+            for seed, spot, vol, strike, premium in zip(
+                paths.episode_seed,
+                paths.spot,
+                paths.vol_observed,
+                paths.strike,
+                self.validation_premiums,
+                strict=True,
+            )
+        }
 
 
 def validate_training_config(
@@ -163,10 +179,19 @@ def _issue_premiums(paths: ReplayPaths, terms: ReplayConfig) -> tuple[float, ...
 def _validate_replay_features(split: str, paths: ReplayPaths, terms: ReplayConfig) -> None:
     import numpy as np
 
+    opening_spot = paths.spot[:, 0]
+    mismatches = np.flatnonzero(paths.strike != opening_spot)
+    if mismatches.size:
+        row = mismatches[0]
+        raise ValueError(
+            f"{split}: seed {paths.episode_seed[row]}: strike {paths.strike[row]} "
+            f"must equal opening spot {opening_spot[row]}"
+        )
+
     # These are the derived quantities the policy and normalized P&L use.
     with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
         moneyness = np.log(paths.spot[:, :-1] / paths.strike[:, None])
-        issue_notional = paths.spot[:, 0] * terms.size_shares
+        issue_notional = opening_spot * terms.size_shares
     if not (
         np.isfinite(moneyness).all()
         and np.isfinite(issue_notional).all()
@@ -202,6 +227,10 @@ def preflight_training_release(
     if data.train.horizon != REPLAY_HORIZON or terms.days_per_year != DAYS_PER_YEAR:
         raise ValueError(
             f"protocol requires a {REPLAY_HORIZON}-day episode and {DAYS_PER_YEAR} days/year"
+        )
+    if terms.annual_funding_rate != 0:
+        raise ValueError(
+            f"protocol requires annual_funding_rate to be zero, got {terms.annual_funding_rate}"
         )
     if set(map(int, data.train.episode_seed)) != TRAIN_SEEDS:
         raise ValueError("train must contain all 10000 seeds in [20000, 29999]")
