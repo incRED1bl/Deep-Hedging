@@ -31,7 +31,7 @@
 | `dollar_volume_per_day` | Средний дневной стоимостной оборот (переданный или `Q_t * P_t`) |
 | `total_commission_paid` | Суммарные комиссии хеджеров за observed-окно (burn-in исключён) |
 | `net_pnl_observed`, `net_pnl_per_hedger` | `equity_{B+M} - equity_B` по когорте хеджеров и среднее на хеджера (комиссии уже внутри cash/equity, повторно не вычитаются) |
-| `lifetime_net_pnl` | `equity_{B+M} - equity_0`, если передан шаг `0`, иначе `null` |
+| `lifetime_net_pnl` | `equity_{B+M} - equity_0` when step-zero equity is available, otherwise `null` |
 | `max_drawdown` | `max_t (1 - P_t / max_{u <= t} P_u)` на `[B, B + M]` |
 | `no_trade_day_share` | Доля observed-дней с `Q_t == 0` |
 | `unfilled_hedge_demand_share` | `sum(abs(submitted) - abs(filled)) / sum(abs(submitted))` или `null`, если после лимитов объём поданных заявок равен нулю |
@@ -96,12 +96,9 @@
   `min_hedger_equity` возвращают `null`, пока покрытие меньше `observed_days`.
   Суммарный equity не заменяет индивидуальные минимумы: −10 и +20 маскируют
   отрицательный счёт. Старые summaries v1 нужно пересчитать из журнала.
-- `analyze_protocol_matrix(rows, expected_seeds=manifest_seeds)` по умолчанию
-  работает в `mode="final"`. Caller передаёт точные uint64 integers из закреплённого
-  manifest после разрешённого открытия final-test; функция не читает закрытые inputs.
-  Проверяется ровно 50 уникальных ожидаемых seeds и точное равенство ключей
-  4 политики × 5 комиссий × 50 seeds, включая пропавшие целиком seed/policy и лишние строки.
-  Подлинность manifest/hash проверяет runner; список нельзя выводить из пришедших rows.
+- `analyze_protocol_matrix(rows, seed_manifest=path)` defaults to final mode.
+  It reads the 50 expected uint64 seeds from the authenticated manifest and requires
+  exactly four policies × five commissions × 50 seeds, including every complete seed block.
 - Для малых синтетических/validation примеров явно указывать `mode="fixture"`;
   в результате сохраняется `analysis_mode`. Дубликаты и неполные блоки присутствующих
   политик всё равно отклоняются. Этот режим не подтверждает полноту final-test.
@@ -136,6 +133,18 @@
 Потребители результата должны учитывать nullable `estimate` и `bootstrap_ci`;
 формат входных run metrics v2 не изменён.
 
+## Daily observations for run summaries
+
+`summarize_run` uses total hedger equity at the burn-in boundary and the last observed
+step for observed P&L. Lifetime P&L also requires a step-zero equity observation.
+When that observation is unavailable, lifetime P&L is `null`.
+
+Each observed day must report hedger executed, requested and unfilled shares, hedger
+commission, limit hits and open call shares. At positive cost it must also report both
+fee fill counts. Supply an explicit zero for a measured zero, including on quiet days.
+Missing required observations raise an error with the field name and step. Intermediate
+total equity and burn-in order diagnostics are optional.
+
 ## Rust journal v1 fixture rows
 
 The experiment registry writes a version 2 metrics row with `fixture_only: true` for each
@@ -154,21 +163,49 @@ after limits. The limit count uses the observed window. Both fields remain null 
 journals without order diagnostics. Fixture analysis accepts these rows. Final analysis
 rejects them.
 
-## CLI для воспроизводимого статистического отчёта
+## Run the final analysis
 
-Модуль `finmath.statistics.cli` строит воспроизводимый отчёт по run-level метрикам из `.sqlite`/`.db` (таблица `runs`), `.jsonl`/`.ndjson` или `.json`:
+After the #17 freeze allows opening the private manifest, run the following command
+from the repository root. Supply a JSON array containing the 1,000 metrics rows.
 
-```bash
-uv run python -m finmath.statistics.cli \
+```sh
+uv run --locked python -m finmath.statistics \
+  --rows /path/to/metrics.json \
+  --seed-manifest /path/to/final-test-seeds.json > analysis.json
+```
+
+The API call is `analyze_protocol_matrix(rows, seed_manifest=Path(...))`.
+Both entry points read the registered `research/protocol-v1.json` bundled with the package.
+When the team accepts a dated revision in #1, set `status` to `approved` and
+`team_review_completed` to true. Record the SHA256 of those exact file bytes as
+`APPROVED_PROTOCOL_SHA256` in `finmath.statistics.final_protocol` in the same review.
+The current draft has no approved pin. Final analysis checks approval and the
+protocol digest before opening the private manifest.
+
+The protocol pins the SHA256 of the original manifest bytes, including whitespace.
+The manifest carries 50 unique unsigned decimal strings as an array or a `seeds` array
+in a JSON object. The result records `protocol_sha256` and `seed_manifest_sha256`.
+It uses the registered alpha, CI level, bootstrap resample count and bootstrap seed.
+For exploratory settings, call `analyze_protocol_matrix(..., mode="fixture", ...)`.
+
+## Statistics CLI for tabular input and reports
+
+`finmath.statistics.cli` reads run-level metrics from SQLite (`.sqlite` or `.db`,
+table `runs`), JSON Lines (`.jsonl` or `.ndjson`), or JSON.
+
+```sh
+uv run --locked python -m finmath.statistics.cli \
   --input runs.sqlite \
   --mode fixture \
   --output-json report.json \
   --output-markdown report.md
 ```
 
-Для `mode="final"` действуют жёсткие защиты протокола (совместимые с контрактом `PR #86`/`PR #96`):
-1. Обязательно передавать `--expected-seeds <path>` (или алиас `--seed-manifest <path>`) со списком 50 закреплённых uint64-seeds (в виде канонических десятичных строк). CLI проверяет, что зарегистрированный протокол (`research/protocol-v1.json`) имеет `status="approved"` и `team_review_completed=true`, его SHA-256 совпадает с закреплённым `APPROVED_PROTOCOL_SHA256` в `finmath.statistics.cli`, а SHA-256 переданного manifest совпадает с `final_test_seed_manifest.sha256` в протоколе. Запуск в режиме `--mode final` рассчитан на repository checkout, содержащий `research/protocol-v1.json` (работа из установленного wheel-пакета вне checkout зависит от упаковки `protocol-v1.json`, например в `#71`/`#86`).
-2. Параметры bootstrap фиксируются из протокола (`20000` resamples и seed `71001`); переопределение `--bootstrap-resamples` или `--bootstrap-seed` значениями, отличными от протокольных, разрешено только для `--mode fixture` и отклоняется в `--mode final`.
-3. В `--mode final` итоговый `--output-json` и stdout JSON summary дополнительно фиксируют `protocol_sha256` и `seed_manifest_sha256`; при вызове `analyze_protocol_matrix` CLI автоматически передаёт `seed_manifest` вместо `expected_seeds`, если `analyze_protocol_matrix` принимает параметр `seed_manifest` (`PR #86`).
+For `--mode final`, pass `--seed-manifest <path>` (also accepted as
+`--expected-seeds <path>`). This CLI uses the same registered protocol and
+manifest checks described above. Final reports and the JSON summary include
+`protocol_sha256` and `seed_manifest_sha256`. Final mode uses the protocol's
+bootstrap settings. Fixture mode permits overrides.
 
-Существующие выходные файлы не перезаписываются; если `--output-json` и `--output-markdown` не указаны, Markdown-отчёт печатается в `stdout`.
+The CLI refuses to overwrite output files. If neither output option is supplied,
+it prints the Markdown report to stdout.

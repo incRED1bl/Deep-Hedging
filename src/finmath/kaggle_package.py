@@ -5,13 +5,14 @@ import argparse
 import json
 import re
 import shutil
-from datetime import UTC, datetime, timedelta
+from datetime import UTC
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from finmath.data_release import (
+    GENERATOR_COMMIT_PATTERN,
     PAYLOADS,
-    parse_finite_json,
+    parse_utc_timestamp,
     read_seeds,
     sha256_file,
     verify_release,
@@ -42,11 +43,9 @@ def stage_release(
     """Assemble and verify payload bytes. Return metadata for the external pin."""
     if DATASET_ID.fullmatch(dataset) is None:
         raise ValueError("expected a Kaggle owner/dataset-slug")
-    if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+    if re.fullmatch(GENERATOR_COMMIT_PATTERN, commit) is None:
         raise ValueError("expected a full Git commit SHA")
-    timestamp = datetime.fromisoformat(created_at)
-    if timestamp.utcoffset() != timedelta(0):
-        raise ValueError("created-at must be a UTC timestamp")
+    timestamp = parse_utc_timestamp(created_at)
     if not title.strip() or "REPLACE_WITH" in title:
         raise ValueError("provide the release title")
     if mode not in PAYLOADS:
@@ -91,14 +90,6 @@ def stage_release(
             ):
                 raise ValueError(f"{name}: seed outside the protocol split")
             splits[name] = {"seeds_file": seed_file, "episode_count": len(seeds)}
-        for name in ("calibration.json", "simulation-config.json", "DATA_CARD.md"):
-            text = (staging / name).read_text(encoding="utf-8")
-            if not text.strip() or "REPLACE_WITH" in text:
-                raise ValueError(f"{name}: empty content or template placeholder")
-            if name.endswith(".json") and (
-                not isinstance(data := parse_finite_json(text, source=name), dict) or not data
-            ):
-                raise ValueError(f"{name}: expected a populated JSON object")
         manifest_path = staging / "manifest.json"
         _write_json(
             manifest_path,
