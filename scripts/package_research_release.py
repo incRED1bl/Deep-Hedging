@@ -138,6 +138,8 @@ def interval_bounds(interval: dict, method: str, level: float) -> tuple:
     require_fields(
         interval, {"method": method, "level": level, "coverage_type": "marginal"}, method
     )
+    if type(interval.get("degenerate")) is not bool:
+        raise ValueError(f"analysis.json: {method} degenerate must be a boolean")
     lower, upper = interval["lower"], interval["upper"]
     # A degenerate t-test has no t interval. A degenerate bootstrap has equal finite bounds.
     if method == "student-t" and interval.get("degenerate") is True:
@@ -228,6 +230,7 @@ def read_release_analysis(path: Path, experiment_commit: str) -> tuple[dict, lis
             },
             "final inference",
         )
+        require_fields(protocol, {"multiple_testing": "holm-3-hypotheses"}, "experiment protocol")
         hypotheses = protocol["hypotheses"]
         if [item["id"] for item in hypotheses] != ["H1", "H2", "H3"]:
             raise ValueError("experiment protocol must specify H1, H2 and H3")
@@ -238,6 +241,14 @@ def read_release_analysis(path: Path, experiment_commit: str) -> tuple[dict, lis
             hypothesis_row(result, hypothesis, protocol)
             for result, hypothesis in zip(results, hypotheses, strict=True)
         ]
+        running_max = 0.0
+        for rank, result in enumerate(sorted(results, key=lambda row: row["p_raw"])):
+            running_max = max(running_max, (len(results) - rank) * result["p_raw"])
+            if result["p_adjusted"] != min(1.0, running_max):
+                raise ValueError(
+                    f"analysis.json: {result['hypothesis_id']} p_adjusted "
+                    "differs from Holm correction"
+                )
     except (AttributeError, KeyError, TypeError) as exc:
         raise ValueError(f"analysis.json: incomplete or invalid final inference: {exc}") from exc
     return {"protocol_sha256": protocol_sha, "seed_manifest_sha256": seed_manifest_sha}, rows

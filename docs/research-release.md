@@ -10,14 +10,16 @@ Use a submission tag after another team member reproduces the control run and an
 Place the approved files under `research/submission/` in the submission PR.
 Export the final report and slides to PDF using the authors' original layout.
 Include the frozen base configuration as `scenario.json` and the reviewed final
-analysis output from #19 as `analysis.json`. Use the JSON serialization of
-`ProtocolAnalysisResult` with its verified `protocol_sha256` and
-`seed_manifest_sha256`. Include that output in the submission PR after final-test
-evaluation, when the protocol permits publishing the seed manifest.
+analysis output from #19 as `analysis.json`. Use the final-mode JSON output from
+the [registered protocol analysis](metrics-and-statistics.md). The analyzer
+writes `protocol_sha256` and `seed_manifest_sha256` after verifying both inputs.
+Use a revision that emits both digests. Include the output in the submission PR
+after final-test evaluation, when the protocol permits publishing the seed manifest.
 
 The packager checks that the scenario passes the simulator's JSON parser.
 It checks that the final analysis matches the team-approved protocol at the
-experiment commit, including the seed manifest digest and inference settings.
+experiment commit. It also recomputes the Holm correction across all three
+hypotheses before generating or verifying the CSV.
 
 Add `provenance.json` in the same directory with these fields.
 

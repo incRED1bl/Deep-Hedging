@@ -1,5 +1,6 @@
 """Check the allowlisted publication bundle and its provenance."""
 
+import csv
 import hashlib
 import json
 import shutil
@@ -264,6 +265,54 @@ def test_rejects_malformed_hypothesis_rows(submission, field, value):
     assert result.returncode != 0
     assert "analysis.json" in result.stderr
     assert not (submission.parents[1] / "bundle").exists()
+
+
+@pytest.mark.parametrize("adjusted", [(0.01, 0.03, 0.04), (0.03, 0.06, 0.04)])
+def test_rejects_wrong_holm_adjustments_even_when_analysis_is_repinned(submission, adjusted):
+    path = submission / "analysis.json"
+    analysis = json.loads(path.read_text())
+    for row, raw, corrected in zip(
+        analysis["hypotheses"], (0.01, 0.03, 0.04), adjusted, strict=True
+    ):
+        row.update(p_raw=raw, p_adjusted=corrected, rejected=corrected < analysis["alpha"])
+    write_json(path, analysis)
+    update_pin(submission, "analysis")
+    result = run_packager(submission, "--export-results", "table.csv")
+    assert result.returncode != 0
+    assert "differs from Holm correction" in result.stderr
+    assert not (submission.parents[1] / "table.csv").exists()
+
+
+def test_exports_holm_adjustments_in_hypothesis_order(submission):
+    path = submission / "analysis.json"
+    analysis = json.loads(path.read_text())
+    for row, raw, corrected in zip(
+        analysis["hypotheses"], (0.04, 0.01, 0.03), (0.06, 0.03, 0.06), strict=True
+    ):
+        row.update(p_raw=raw, p_adjusted=corrected, rejected=corrected < analysis["alpha"])
+    write_json(path, analysis)
+    update_pin(submission, "analysis")
+    result = run_packager(submission, "--export-results", "table.csv")
+    assert result.returncode == 0, result.stderr
+    with (submission.parents[1] / "table.csv").open(newline="", encoding="utf-8") as stream:
+        rows = list(csv.DictReader(stream))
+    assert [(row["hypothesis_id"], row["p_adjusted"], row["rejected"]) for row in rows] == [
+        ("H1", "0.06", "false"),
+        ("H2", "0.03", "true"),
+        ("H3", "0.06", "false"),
+    ]
+
+
+@pytest.mark.parametrize("field", ["t_ci", "bootstrap_ci"])
+def test_rejects_non_boolean_interval_degeneracy(submission, field):
+    path = submission / "analysis.json"
+    analysis = json.loads(path.read_text())
+    analysis["hypotheses"][0][field]["degenerate"] = 0
+    write_json(path, analysis)
+    update_pin(submission, "analysis")
+    result = run_packager(submission, "--export-results", "table.csv")
+    assert result.returncode != 0
+    assert "degenerate must be a boolean" in result.stderr
 
 
 def test_preserves_undefined_statistic_and_finite_bootstrap_interval(submission):
