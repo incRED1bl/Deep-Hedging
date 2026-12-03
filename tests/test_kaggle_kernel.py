@@ -100,6 +100,29 @@ def committed_sources(tmp_path, monkeypatch):
     return repository, git("rev-parse", "HEAD")
 
 
+def test_source_zip_preserves_legacy_layout_with_packaged_protocol(committed_sources):
+    repository, _ = committed_sources
+    for name in ("research_protocol.py", "training/core.py"):
+        (repository / "src/finmath" / name).unlink()
+    k._git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "commit",
+        "-qam",
+        "Keep only the packaged protocol in the legacy layout",
+    )
+    commit = k._git("rev-parse", "HEAD").decode().strip()
+    snapshot = k._source_zip(commit, release=False, verify_protocol=False)
+    with ZipFile(io.BytesIO(base64.b64decode(snapshot))) as archive:
+        assert archive.namelist() == [f"finmath/{name}" for name in k.LEGACY_COMMON]
+
+
 @pytest.mark.parametrize(
     ("section", "key", "changed"),
     [

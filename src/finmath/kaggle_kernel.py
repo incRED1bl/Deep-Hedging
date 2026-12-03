@@ -174,10 +174,8 @@ def _git(*args: str) -> bytes:
 def _source_zip(commit: str, release: bool, *, verify_protocol: bool) -> str:
     if _git("cat-file", "-t", commit).strip() != b"commit":
         raise ValueError("source SHA must identify a Git commit")
-    # Recreate byte-identical scripts for receipts staged before the shared reader existed.
-    modern = bool(
-        _git("ls-tree", commit, "--", *(f"src/finmath/{name}" for name in PROTOCOL_FILES))
-    )
+    # A packaged protocol alone can predate the shared reader and its source layout.
+    modern = bool(_git("ls-tree", commit, "--", "src/finmath/research_protocol.py"))
     common = COMMON if modern else LEGACY_COMMON
     if modern or verify_protocol:
         protocol = _git("cat-file", "blob", f"{commit}:{SOURCE}")
