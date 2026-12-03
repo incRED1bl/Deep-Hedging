@@ -17,6 +17,20 @@ from finmath.experiments.registry import POLICIES
 from finmath.validation_selection import FEES_BPS
 
 
+def test_market_cell_exporter_handoff_helpers_are_available():
+    for name in (
+        "_bytes",
+        "_check_destination",
+        "_execution_orders",
+        "_file",
+        "_object",
+        "_read_handoff",
+        "_sha",
+        "_verify_run",
+    ):
+        assert callable(getattr(market_handoff, name))
+
+
 def test_planned_training_to_market_handoff(tmp_path, monkeypatch, capsys):
     terms = replace(TERMS, annual_funding_rate=0)
     release, pin, instrument = _synthetic_release(tmp_path, terms=terms)

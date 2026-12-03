@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile
 
+from finmath import market_evidence
 from finmath.data_release import read_seeds, verify_release
 from finmath.experiments.registry import POLICIES
 from finmath.freeze_evidence import load_frozen
@@ -41,6 +42,17 @@ from finmath.validation_evidence import (
     VALIDATION_SEEDS,
     sha256_bytes,
 )
+
+# Keep the market-cell exporter in PR #79 compatible with the extracted helpers.
+_bytes = encode_evidence
+_check_destination = check_output_destination
+_execution_orders = market_evidence._execution_orders
+_file = read_evidence_file
+_object = parse_evidence_object
+_read_handoff = read_handoff
+_sha = sha256_bytes
+_verify_run = market_evidence._verify_run
+
 
 __all__ = [
     "ACTIONS_NAME",
