@@ -110,6 +110,14 @@ def test_paired_t_test_matches_hand_calculation_and_coverage_types() -> None:
     assert res.bonferroni_t_ci.lower < res.t_ci.lower
 
 
+def test_paired_t_test_preserves_small_upper_tail() -> None:
+    # Fifty differences have mean 20 and standard error 1.
+    res = paired_t_test([13.0, 27.0] * 25, [0.0] * 50, alternative="greater")
+    assert res.statistic == pytest.approx(20.0)
+    # I_(49/449)(49/2, 1/2) / 2, evaluated with mpmath at 70 decimal places.
+    assert res.p_raw == pytest.approx(1.6122074741867349e-25, rel=1e-12, abs=0)
+
+
 def test_degenerate_zero_variance_and_zero_comparator_mean_follow_protocol() -> None:
     # All differences exactly zero -> statistic=0, p=1, t-CI undefined
     zero_res = paired_t_test([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])

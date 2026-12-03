@@ -87,6 +87,47 @@ fn layer_major_batch_matches_independently_calculated_scalar_outputs() {
 }
 
 #[test]
+fn diagnostic_batches_capture_the_original_neural_inputs_and_output() {
+    let model = NeuralPolicy::from_json(MODEL, YEAR).unwrap();
+    let classical = ClassicalPolicy::new(
+        ClassicalMethod::BlackScholes,
+        FundingRate::new(0.0).unwrap(),
+        YEAR,
+    )
+    .unwrap();
+    let short_call = observation(1.0, 7, 0.2, 0.6, 3, 0.001);
+    let inputs = [
+        short_call,
+        Observation {
+            call: None,
+            ..short_call
+        },
+    ];
+    let mut targets = [empty_target(); 2];
+    let mut decisions = [None; 2];
+    model
+        .targets_with_decisions(&inputs, &mut targets, &mut decisions)
+        .unwrap();
+    let action = decisions[0].unwrap();
+    assert_eq!(
+        action.features,
+        [0.0, 7.0 / 252.0, 0.2, 0.6 / 3.0, 1.0, 0.001]
+    );
+    assert_eq!(action.target_fraction * 3.0, targets[0].target_shares.get());
+    assert_eq!(decisions[1], None);
+    for policy in [&model as &dyn HedgingPolicy, &classical] {
+        assert_eq!(
+            policy.targets_with_decisions(&inputs, &mut targets, &mut []),
+            Err(PolicyError::BatchLengthMismatch)
+        );
+    }
+    classical
+        .targets_with_decisions(&inputs, &mut targets, &mut decisions)
+        .unwrap();
+    assert_eq!(decisions, [None; 2]);
+}
+
+#[test]
 fn invalid_model_shape_and_nonfinite_inference_are_rejected() {
     let invalid =
         NeuralPolicy::from_json(r#"{"schema_version":1,"hidden":[],"output_bias":0}"#, YEAR)
