@@ -15,6 +15,7 @@ from finmath.validation_selection import BAND_WIDTHS
 
 ROOT = Path(__file__).resolve().parents[1]
 PROTOCOL_PATH = ROOT / "research" / "protocol-v1.json"
+PROTOCOL_DOC_PATH = ROOT / "docs" / "protocol.md"
 MARKET_DAY_RS = ROOT / "crates" / "market-sim" / "src" / "application" / "market_day.rs"
 
 
@@ -22,13 +23,27 @@ def _load_protocol() -> dict:
     return json.loads(PROTOCOL_PATH.read_text(encoding="utf-8"))
 
 
-def test_protocol_v1_ratification_metadata() -> None:
+def test_protocol_v1_governance_and_pending_approvals_match_docs() -> None:
     protocol = _load_protocol()
-    assert protocol["protocol_version"] == "1.0"
-    assert protocol["status"] == "approved"
-    assert protocol["team_review_completed"] is True
+    doc_text = PROTOCOL_DOC_PATH.read_text(encoding="utf-8")
+
+    assert protocol["protocol_version"] == "1.0-draft"
+    assert protocol["status"] == "pending-team-review"
+    assert protocol["team_review_completed"] is False
+    assert protocol["dl_selection"]["approval"] == "issue-9-team-review-required"
     assert protocol["final_test_seed_manifest"]["used_for_runs"] is False
     assert len(protocol["revisions"]) >= 3
+
+    team_review_match = re.search(r"^- \[([ x])\] Тим/Лев рассмотрели .*", doc_text, re.MULTILINE)
+    assert team_review_match is not None
+    if team_review_match.group(1) == " ":
+        assert protocol["team_review_completed"] is False
+        assert protocol["status"] == "pending-team-review"
+
+    issue9_match = re.search(r"^- \[([ x])\] #9 приняла .*", doc_text, re.MULTILINE)
+    assert issue9_match is not None
+    if issue9_match.group(1) == " ":
+        assert protocol["dl_selection"]["approval"] == "issue-9-team-review-required"
 
 
 def test_protocol_v1_design_dimensions() -> None:
@@ -100,6 +115,14 @@ def test_protocol_v1_seed_ranges_disjoint_and_holdout_split_valid() -> None:
     cal_lo, cal_hi = protocol["seed_ranges_inclusive"]["calibration"]
     holdout_first = protocol["calibration_holdout_first_seed"]
     assert cal_lo < holdout_first <= cal_hi
+
+    doc_text = PROTOCOL_DOC_PATH.read_text(encoding="utf-8")
+    section_match = re.search(r"### 7\.1\..*?(?=### 7\.2\.)", doc_text, re.DOTALL)
+    assert section_match is not None
+    section_7_1 = section_match.group(0)
+    assert "10000–10049" in section_7_1
+    assert "10050–10099" in section_7_1
+    assert str(holdout_first) in section_7_1
 
 
 def test_protocol_v1_hypotheses_and_bootstrap() -> None:

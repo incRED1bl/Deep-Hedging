@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
 
-TRAINING_PROTOCOL = "1.0 §7.2"
+TRAINING_PROTOCOL = "1.0-draft §7.2"
 
 
 class _Run(Protocol):
