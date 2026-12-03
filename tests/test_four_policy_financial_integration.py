@@ -1,4 +1,9 @@
-"""End-to-end financial integration tests across all four hedging policies."""
+"""Fixture-level end-to-end financial audit across all four hedging policies.
+
+These tests exercise ``run_scenario`` on the uncalibrated integration fixture
+and prototype neural weights; they verify accounting, volatility, determinism,
+and paired common-shock invariants rather than calibrated research outcomes.
+"""
 
 import json
 import math
@@ -32,11 +37,18 @@ def _policy_specs() -> dict[str, tuple[str, ...]]:
     }
 
 
-def _write_short_scenario(path: Path, *, seed: int) -> dict:
+def _write_short_scenario(
+    path: Path,
+    *,
+    seed: int,
+    one_way_commission: float | None = None,
+) -> dict:
     config = json.loads(INTEGRATED_SCENARIO.read_text(encoding="utf-8"))
     config["seed"] = seed
     config["burn_in_days"] = BURN_IN_DAYS
     config["observed_days"] = OBSERVED_DAYS
+    if one_way_commission is not None:
+        config["one_way_commission"] = one_way_commission
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     return config
 
@@ -325,19 +337,16 @@ def test_independent_python_hedge_account_reconciles_all_four_policies(
             assert observed_pnl == expected_observed[agent_id], (method, agent_id)
 
 
-def test_seed_blocks_are_independent_across_policies(
+def test_distinct_seeds_diverge_and_repeat_runs_are_byte_identical(
     run_scenario_bin: Path, tmp_path: Path
 ) -> None:
+    """Verify distinct fixture seeds (1701 vs 1702) diverge and re-runs are byte-identical."""
     scenario_1701 = tmp_path / "scenario_1701.json"
     scenario_1702 = tmp_path / "scenario_1702.json"
     _write_short_scenario(scenario_1701, seed=1701)
     _write_short_scenario(scenario_1702, seed=1702)
 
-    policies = {
-        "bs": (),
-        "neural": (os.fspath(PROTOTYPE_MODEL),),
-    }
-    for method, extra_args in policies.items():
+    for method, extra_args in _policy_specs().items():
         dir_1701 = tmp_path / f"{method}_1701"
         dir_1702 = tmp_path / f"{method}_1702"
         dir_1702_repeat = tmp_path / f"{method}_1702_repeat"
@@ -361,3 +370,72 @@ def test_seed_blocks_are_independent_across_policies(
         assert [p.name for p in files_1702] == [p.name for p in files_repeat]
         for path_a, path_b in zip(files_1702, files_repeat, strict=True):
             assert path_a.read_bytes() == path_b.read_bytes(), (method, path_a.name)
+
+
+def test_paired_zero_cost_policies_share_exogenous_shocks_and_full_trajectory(
+    run_scenario_bin: Path, tmp_path: Path
+) -> None:
+    """Verify paired runs share exogenous shocks via zero-cost policy equivalence.
+
+    ``SeededShocks`` in ``market-sim`` addresses exogenous shocks by
+    ``(seed, step, agent, shock_kind, draw_index)``. At ``one_way_commission = 0.0``,
+    ``bs``, ``leland`` (where ``sigma_L == sigma`` at ``c = 0``), and
+    ``band --band-width 0`` produce identical target positions at every step,
+    so they must emit byte-for-byte identical journals across all 30 simulated
+    days (``0000000001.json``..``0000000030.json``) and identical
+    ``0000000000.json`` state (modulo ``metadata["policy"]`` provenance) if and
+    only if background-trader shocks and option issuance draws are identical
+    across runs. On ``0000000000.json``, ``neural`` also shares the exact same
+    opening portfolios and staggered call issuance. Direct ``ShockAddress``
+    stream equality when hedger orders diverge is verified in Rust:
+    ``crates/market-sim/tests/simulation.rs::``
+    ``all_four_policies_share_opening_state_and_shocks_and_replay_actual_holdings``.
+    """
+    scenario_zero_cost = tmp_path / "scenario_zero_cost.json"
+    _write_short_scenario(scenario_zero_cost, seed=1701, one_way_commission=0.0)
+
+    zero_cost_policies: dict[str, tuple[str, ...]] = {
+        "bs": (),
+        "leland": (),
+        "band": ("--band-width", "0"),
+    }
+    journals: dict[str, Path] = {}
+    for method, extra_args in zero_cost_policies.items():
+        journal_dir = tmp_path / f"zero_cost_{method}"
+        _run_policy(run_scenario_bin, scenario_zero_cost, method, journal_dir, extra_args)
+        journals[method] = journal_dir
+
+    neural_dir = tmp_path / "zero_cost_neural"
+    _run_policy(
+        run_scenario_bin,
+        scenario_zero_cost,
+        "neural",
+        neural_dir,
+        (os.fspath(PROTOTYPE_MODEL),),
+    )
+
+    expected_names = [f"{step:010d}.json" for step in range(TOTAL_DAYS + 1)]
+    bs_files = sorted(journals["bs"].glob("*.json"))
+    assert [p.name for p in bs_files] == expected_names
+    bs_day0 = json.loads(bs_files[0].read_text(encoding="utf-8"))
+    bs_day0_no_policy = {
+        **bs_day0,
+        "metadata": {k: v for k, v in bs_day0["metadata"].items() if k != "policy"},
+    }
+
+    for method in ("leland", "band"):
+        method_files = sorted(journals[method].glob("*.json"))
+        assert [p.name for p in method_files] == expected_names
+        method_day0 = json.loads(method_files[0].read_text(encoding="utf-8"))
+        method_day0_no_policy = {
+            **method_day0,
+            "metadata": {k: v for k, v in method_day0["metadata"].items() if k != "policy"},
+        }
+        assert method_day0_no_policy == bs_day0_no_policy, method
+        for bs_path, method_path in zip(bs_files[1:], method_files[1:], strict=True):
+            assert bs_path.read_bytes() == method_path.read_bytes(), (method, bs_path.name)
+
+    neural_day0 = json.loads((neural_dir / "0000000000.json").read_text(encoding="utf-8"))
+    assert neural_day0["close_ticks"] == bs_day0["close_ticks"]
+    assert neural_day0["positions"] == bs_day0["positions"]
+    assert neural_day0["postings"] == bs_day0["postings"]
