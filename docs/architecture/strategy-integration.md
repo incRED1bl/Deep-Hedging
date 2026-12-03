@@ -59,6 +59,8 @@ Each committed step produces a versioned JSON file, starting at `0000000000.json
 
 Append `--hedge-orders` after the last argument to include one `hedge_orders` entry per hedger on every trading day, including burn-in and zero orders. In the file for step `t+1`, each entry identifies the `agent` and records the `opening_lots` at close `t`, the lot-rounded `requested_lots` before risk limits, the `submitted_lots` after limits, the `filled_lots` at the auction, and the `closing_lots`. Changes are signed decimal strings. Positive changes represent purchases. The boolean `limit_hit` marks a difference between the requested and submitted lots. The unfilled submitted volume is the difference of the absolute submitted and filled quantities.
 
+Each entry also records the absolute `target_shares` that reached the executor and the seller’s `closing_lifetime_pnl` in booked cash units. Active neural decisions carry the raw six `features` and original `target_fraction`. The [cell evidence exporter](../market-handoff.md#export-a-completed-validation-cell) links these to the observed contract and the resulting auction.
+
 Use the burn-in cutoff file for its live call marks. When burn-in is zero, the call issue prices are also the opening marks. The final file includes terminal marks plus lifetime and observed hedger P&L. The journal links each complete file into place before committing that day. On a failed publication, the prior completed market state and ledger remain available for retry.
 
 ## Checks and timing

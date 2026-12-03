@@ -144,6 +144,57 @@ fn one_step_books_actual_fill_and_expiring_call_before_roll() {
     assert!(GrossReturn::new(0.0).is_err());
 }
 
+// AI-assisted (OpenAI Codex). Each array uses the v1 field declaration order.
+#[test]
+fn scenario_and_nested_records_require_named_json_objects() {
+    use serde_json::{Value, json};
+
+    let named: Value = serde_json::from_str(EXAMPLE).unwrap();
+    let reject_array = |field: &str, record: Value| {
+        let error = parse_scenario(&record.to_string()).expect_err(field);
+        assert!(matches!(error, ConfigError::Json(_)), "{field}: {error}");
+        assert!(
+            error
+                .to_string()
+                .contains("expected an object with named fields"),
+            "{field}: {error}"
+        );
+    };
+    reject_array(
+        "scenario",
+        json!([
+            1,
+            1701,
+            named["instrument"],
+            0.20,
+            named["observed_volatility_model"],
+            named["population"],
+            500,
+            2000,
+            252,
+            0.001,
+            0.0,
+            named["limits"],
+            named["call"]
+        ]),
+    );
+    for (field, values) in [
+        ("instrument", json!(["USD", 2, 1, 1_000_000, 10_000])),
+        ("population", json!([60, 50, 50, 40])),
+        ("limits", json!([100, 1_000])),
+        ("call", json!([1, 20])),
+    ] {
+        let mut scenario = named.clone();
+        scenario[field] = values;
+        reject_array(field, scenario);
+    }
+    // Value serializes object keys in sorted order by default.
+    assert_eq!(
+        parse_scenario(&named.to_string()).unwrap(),
+        parse_scenario(EXAMPLE).unwrap()
+    );
+}
+
 #[test]
 fn config_rejects_unknown_fields_bad_currency_and_inconsistent_durations() {
     let invalid_json = parse_scenario("{\"unknown\": 1}").unwrap_err();
