@@ -96,12 +96,9 @@
   `min_hedger_equity` возвращают `null`, пока покрытие меньше `observed_days`.
   Суммарный equity не заменяет индивидуальные минимумы: −10 и +20 маскируют
   отрицательный счёт. Старые summaries v1 нужно пересчитать из журнала.
-- `analyze_protocol_matrix(rows, expected_seeds=manifest_seeds)` по умолчанию
-  работает в `mode="final"`. Caller передаёт точные uint64 integers из закреплённого
-  manifest после разрешённого открытия final-test; функция не читает закрытые inputs.
-  Проверяется ровно 50 уникальных ожидаемых seeds и точное равенство ключей
-  4 политики × 5 комиссий × 50 seeds, включая пропавшие целиком seed/policy и лишние строки.
-  Подлинность manifest/hash проверяет runner; список нельзя выводить из пришедших rows.
+- `analyze_protocol_matrix(rows, seed_manifest=path)` defaults to final mode.
+  It reads the 50 expected uint64 seeds from the authenticated manifest and requires
+  exactly four policies × five commissions × 50 seeds, including every complete seed block.
 - Для малых синтетических/validation примеров явно указывать `mode="fixture"`;
   в результате сохраняется `analysis_mode`. Дубликаты и неполные блоки присутствующих
   политик всё равно отклоняются. Этот режим не подтверждает полноту final-test.
@@ -165,3 +162,28 @@ unfilled share divides the observed unfilled volume by the observed volume submi
 after limits. The limit count uses the observed window. Both fields remain null for
 journals without order diagnostics. Fixture analysis accepts these rows. Final analysis
 rejects them.
+
+## Run the final analysis
+
+After the #17 freeze allows opening the private manifest, run the following command
+from the repository root. Supply a JSON array containing the 1,000 metrics rows.
+
+```sh
+uv run --locked python -m finmath.statistics \
+  --rows /path/to/metrics.json \
+  --seed-manifest /path/to/final-test-seeds.json > analysis.json
+```
+
+The API call is `analyze_protocol_matrix(rows, seed_manifest=Path(...))`.
+Both entry points read the registered `research/protocol-v1.json` bundled with the package.
+When the team accepts a dated revision in #1, set `status` to `approved` and
+`team_review_completed` to true. Record the SHA256 of those exact file bytes as
+`APPROVED_PROTOCOL_SHA256` in `finmath.statistics.final_protocol` in the same review.
+The current draft has no approved pin. Final analysis checks approval and the
+protocol digest before opening the private manifest.
+
+The protocol pins the SHA256 of the original manifest bytes, including whitespace.
+The manifest carries 50 unique unsigned decimal strings as an array or a `seeds` array
+in a JSON object. The result records `protocol_sha256` and `seed_manifest_sha256`.
+It uses the registered alpha, CI level, bootstrap resample count and bootstrap seed.
+For exploratory settings, call `analyze_protocol_matrix(..., mode="fixture", ...)`.
