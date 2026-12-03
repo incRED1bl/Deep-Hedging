@@ -70,7 +70,10 @@ The first record captures the opening state. The remaining records cover 500 bur
 | Compare hedgers' profit and loss since burn-in ended | `0000002500.json` → `terminal.observed_hedger_pnl` |
 
 In this scenario, one tick is one cent and one lot is 0.01 shares. Divide the integer P&L by 100,000,000 to read it in USD.
-The simulator expects a fresh journal directory for each run.
+The simulator publishes the requested journal directory when the run completes.
+If a run fails after journal creation, stderr gives the path to the retained attempt.
+Correct the configuration and retry with the same requested path. Existing journals are preserved.
+Publication requires filesystem support for an atomic rename that refuses to overwrite an existing destination.
 
 ## Hedging policies
 

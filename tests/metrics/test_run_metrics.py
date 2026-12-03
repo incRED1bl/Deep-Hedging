@@ -189,6 +189,23 @@ def test_summarize_run_excludes_burn_in_and_matches_hand_calculation() -> None:
     assert row.zero_booked_fee_share == pytest.approx(2 / 25)
 
 
+@pytest.mark.parametrize("quiet_step", [1, 2, 3], ids=["burn-in", "first-observed", "later"])
+def test_no_trade_close_must_equal_the_previous_step(quiet_step: int) -> None:
+    # A small price change still counts. The input need not arrive in step order.
+    daily = [
+        DailyMarketRecord(
+            step=step,
+            close_price=100.0 if step < quiet_step else 100.00000001,
+            bilateral_executed_shares=0.0 if step == quiet_step else 1.0,
+        )
+        for step in (2, 0, 3, 1)
+    ]
+    with pytest.raises(ValueError, match=rf"no-trade step {quiet_step}"):
+        summarize_run(
+            policy="bs", cost_bps=0, seed=1000, daily_records=daily, burn_in_days=1, observed_days=2
+        )
+
+
 def test_zero_complete_contracts_returns_na_not_zero_risk() -> None:
     incomplete = [
         ContractOutcome(issue_step=0, expiry_step=505, size_shares=100, issue_spot=100, net_pnl=10),

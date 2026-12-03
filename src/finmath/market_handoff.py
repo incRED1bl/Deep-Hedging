@@ -28,6 +28,7 @@ from finmath.freeze_fixture import (
     SHA256,
     VALIDATION_SEEDS,
 )
+from finmath.hedge_diagnostics import HedgeDay, HedgeTrace, render_figure
 from finmath.metrics import ContractOutcome, RunMetricsRow, aggregate_contract_errors
 from finmath.png import is_readable_png
 from finmath.training.replay import _directional_target_lots, _shares, features
@@ -958,7 +959,37 @@ def _valid_figure(name: str, data: bytes) -> bool:
     return root.tag in {"svg", "{http://www.w3.org/2000/svg}svg"}
 
 
-def _verify_figures(evidence: dict, files: dict, cells: dict, config: dict) -> None:
+def _figure_trace(window: dict, cell: dict, observations: dict, config: dict) -> HedgeTrace:
+    agent = window["hedger_id"]
+    first, last = window["first_step"], window["last_step"]
+    anchor = first == config["burn_in_days"]
+    days = []
+    # Decisions at close t book their fills and closing balance in auction t+1.
+    for step in range(first if anchor else first - 1, last):
+        record = observations.get((step, agent))
+        if record is None:
+            raise ValueError(f"{cell['scenario_id']}: missing figure observation {(step, agent)}")
+        if anchor and step == first:
+            days.append(HedgeDay(step, record["opening_lots"], 0, 0))
+        if days and days[-1].closing_lots != record["opening_lots"]:
+            raise ValueError(
+                f"{cell['scenario_id']}: discontinuous figure position at close {step}"
+            )
+        bought = sum(fill["lots"] for fill in record["fills"] if fill["buyer"] == agent)
+        sold = sum(fill["lots"] for fill in record["fills"] if fill["seller"] == agent)
+        days.append(HedgeDay(step + 1, record["closing_lots"], bought, sold))
+    return HedgeTrace(
+        agent,
+        int(cell["seed"]),
+        cell["requested"]["one_way_commission"],
+        config["instrument"]["lot_size_micros"],
+        tuple(days),
+    )
+
+
+def _verify_figures(
+    evidence: dict, files: dict, cells: dict, config: dict, observations: dict
+) -> None:
     windows = evidence["figure_windows"]
     fields = set()
     if windows.keys() != set(evidence["figures"]):
@@ -984,6 +1015,19 @@ def _verify_figures(evidence: dict, files: dict, cells: dict, config: dict) -> N
             raise ValueError(f"{name}: invalid validation figure window")
         if not _valid_figure(name, files[name]):
             raise ValueError(f"{name}: file contents do not match the declared PNG or SVG format")
+        identifier = window["scenario_id"]
+        trace = _figure_trace(window, cells[identifier], observations[identifier], config)
+        expected = render_figure(
+            trace,
+            label=identifier,
+            measurements=tuple(kinds),
+            opening_anchor=first == config["burn_in_days"],
+            suffix=Path(name).suffix,
+        )
+        if files[name] != expected:
+            raise ValueError(
+                f"{name}: figure differs from the sampled market executions and positions"
+            )
         fields.update(kinds)
     if fields != {"positions", "trades"}:
         raise ValueError("missing interactive validation artifacts: positions and trades figures")
@@ -1086,7 +1130,7 @@ def verify_interactive_transfer(files: dict, manifest: dict, release: Path) -> N
         _execution_orders(action, by_id[identifier][key[1:]], config)
     if seen_actions != expected_actions:
         raise ValueError("DL action coverage differs from the original interactive observations")
-    _verify_figures(evidence, files, cells, config)
+    _verify_figures(evidence, files, cells, config, by_id)
 
 
 def main(argv: list[str] | None = None) -> None:
