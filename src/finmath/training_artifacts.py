@@ -303,7 +303,10 @@ def _verify_candidate(
 
 
 def verify_results(directory: Path, receipt_path: Path) -> VerifiedTrainingResult:
-    """Verify every file, epoch, validation episode and checkpoint using the original receipt."""
+    """Authenticate the result and recompute its risks from the recorded episode P&L.
+
+    The candidate registry independently replays the exports on the pinned local release.
+    """
     from finmath.kaggle_kernel import (
         RESULT_LIMIT,
         SERVER_IMAGE,

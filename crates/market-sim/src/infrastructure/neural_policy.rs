@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer};
 
 use crate::domain::classical::hedge_exposure;
 use crate::domain::hedging::{
-    HedgingPolicy, Observation, PolicyError, PolicyProvenance, TargetPosition,
+    HedgingPolicy, NeuralDecision, Observation, PolicyError, PolicyProvenance, TargetPosition,
 };
 use crate::domain::units::{Shares, TradingDays};
 
@@ -277,6 +277,30 @@ impl HedgingPolicy for NeuralPolicy {
         observations: &[Observation],
         targets: &mut [TargetPosition],
     ) -> Result<(), PolicyError> {
+        self.evaluate(observations, targets, None)
+    }
+
+    fn targets_with_decisions(
+        &self,
+        observations: &[Observation],
+        targets: &mut [TargetPosition],
+        decisions: &mut [Option<NeuralDecision>],
+    ) -> Result<(), PolicyError> {
+        if decisions.len() != observations.len() {
+            return Err(PolicyError::BatchLengthMismatch);
+        }
+        decisions.fill(None);
+        self.evaluate(observations, targets, Some(decisions))
+    }
+}
+
+impl NeuralPolicy {
+    fn evaluate(
+        &self,
+        observations: &[Observation],
+        targets: &mut [TargetPosition],
+        mut decisions: Option<&mut [Option<NeuralDecision>]>,
+    ) -> Result<(), PolicyError> {
         if observations.len() != targets.len() {
             return Err(PolicyError::BatchLengthMismatch);
         }
@@ -321,6 +345,12 @@ impl HedgingPolicy for NeuralPolicy {
                 // Match the checkpoint exporter's sigmoid at whole-lot boundaries.
                 Model::Portable(_) => 0.5 + 0.5 * (row.logit / 2.0).tanh(),
             };
+            if let Some(decisions) = decisions.as_deref_mut() {
+                decisions[row.index] = Some(NeuralDecision {
+                    features: row.features,
+                    target_fraction: fraction,
+                });
+            }
             let shares = row.exposure * fraction;
             targets[row.index].target_shares =
                 Shares::new(shares).expect("sigmoid exposure is finite");
