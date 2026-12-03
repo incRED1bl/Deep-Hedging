@@ -4,6 +4,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde_json::json;
+
 use market_sim::application::scenario::Scenario;
 use market_sim::application::simulation::Simulation;
 use market_sim::domain::classical::{BandWidth, ClassicalMethod, ClassicalPolicy};
@@ -15,6 +17,23 @@ use market_sim::infrastructure::shocks::SeededShocks;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args: Vec<_> = env::args().skip(1).collect();
+    if args == ["--build-info"] {
+        println!(
+            "{}",
+            json!({
+                "rustc_version": env!("MARKET_BUILD_RUSTC"),
+                "target": env!("MARKET_BUILD_TARGET"),
+                "profile": {
+                    // Cargo's PROFILE reports the base of a custom profile.
+                    "base": env!("MARKET_BUILD_PROFILE"),
+                    "opt_level": env!("MARKET_BUILD_OPT_LEVEL"),
+                    "debug_info": env!("MARKET_BUILD_DEBUG") == "true",
+                    "debug_assertions": cfg!(debug_assertions),
+                },
+            })
+        );
+        return Ok(());
+    }
     let record_hedge_orders =
         args.len() > 3 && args.last().is_some_and(|arg| arg == "--hedge-orders");
     if record_hedge_orders {
@@ -119,7 +138,7 @@ fn parse_policy(
 fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: run_scenario CONFIG.json {bs|leland|band|neural} JOURNAL_DIR \
+        "usage: run_scenario --build-info or run_scenario CONFIG.json {bs|leland|band|neural} JOURNAL_DIR \
          [--band-width HALF_WIDTH | --checkpoint CHECKPOINT.json | FIXTURE_MODEL.json] [--hedge-orders]",
     )
 }
