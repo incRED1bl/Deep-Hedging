@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from pathlib import Path
+
+import pytest
 
 from finmath.experiments.registry import POLICIES
 from finmath.metrics import ALLOWED_POLICIES
@@ -23,6 +26,20 @@ def _load_protocol() -> dict:
     return json.loads(PROTOCOL_PATH.read_text(encoding="utf-8"))
 
 
+def _assert_governance_matches_docs(protocol: dict, doc_text: str) -> None:
+    team_review_match = re.search(r"^- \[([ x])\] Тим/Лев рассмотрели .*", doc_text, re.MULTILINE)
+    assert team_review_match is not None
+    team_checked = team_review_match.group(1) == "x"
+    assert protocol["team_review_completed"] is team_checked
+    assert (protocol["status"] == "approved") is team_checked
+
+    issue9_match = re.search(r"^- \[([ x])\] #9 приняла .*", doc_text, re.MULTILINE)
+    assert issue9_match is not None
+    issue9_checked = issue9_match.group(1) == "x"
+    issue9_approved = protocol["dl_selection"]["approval"] != "issue-9-team-review-required"
+    assert issue9_approved is issue9_checked
+
+
 def test_protocol_v1_governance_and_pending_approvals_match_docs() -> None:
     protocol = _load_protocol()
     doc_text = PROTOCOL_DOC_PATH.read_text(encoding="utf-8")
@@ -34,16 +51,33 @@ def test_protocol_v1_governance_and_pending_approvals_match_docs() -> None:
     assert protocol["final_test_seed_manifest"]["used_for_runs"] is False
     assert len(protocol["revisions"]) >= 3
 
-    team_review_match = re.search(r"^- \[([ x])\] Тим/Лев рассмотрели .*", doc_text, re.MULTILINE)
-    assert team_review_match is not None
-    if team_review_match.group(1) == " ":
-        assert protocol["team_review_completed"] is False
-        assert protocol["status"] == "pending-team-review"
+    _assert_governance_matches_docs(protocol, doc_text)
 
-    issue9_match = re.search(r"^- \[([ x])\] #9 приняла .*", doc_text, re.MULTILINE)
-    assert issue9_match is not None
-    if issue9_match.group(1) == " ":
-        assert protocol["dl_selection"]["approval"] == "issue-9-team-review-required"
+
+def test_protocol_v1_governance_mismatch_fails() -> None:
+    protocol = _load_protocol()
+    doc_text = PROTOCOL_DOC_PATH.read_text(encoding="utf-8")
+
+    doc_team_checked = doc_text.replace("- [ ] Тим/Лев рассмотрели", "- [x] Тим/Лев рассмотрели", 1)
+    assert doc_team_checked != doc_text
+    with pytest.raises(AssertionError):
+        _assert_governance_matches_docs(protocol, doc_team_checked)
+
+    doc_issue9_checked = doc_text.replace("- [ ] #9 приняла", "- [x] #9 приняла", 1)
+    assert doc_issue9_checked != doc_text
+    with pytest.raises(AssertionError):
+        _assert_governance_matches_docs(protocol, doc_issue9_checked)
+
+    json_team_approved = copy.deepcopy(protocol)
+    json_team_approved["status"] = "approved"
+    json_team_approved["team_review_completed"] = True
+    with pytest.raises(AssertionError):
+        _assert_governance_matches_docs(json_team_approved, doc_text)
+
+    json_issue9_approved = copy.deepcopy(protocol)
+    json_issue9_approved["dl_selection"]["approval"] = "approved"
+    with pytest.raises(AssertionError):
+        _assert_governance_matches_docs(json_issue9_approved, doc_text)
 
 
 def test_protocol_v1_design_dimensions() -> None:
@@ -104,6 +138,22 @@ def test_protocol_v1_dl_selection_matches_preflight_and_replay() -> None:
     assert tuple(range(interval, max_epochs + 1, interval)) == preflight.CHECKPOINT_EPOCHS
 
 
+def _assert_calibration_split_matches_docs(protocol: dict, doc_text: str) -> None:
+    cal_lo, cal_hi = protocol["seed_ranges_inclusive"]["calibration"]
+    holdout_first = protocol["calibration_holdout_first_seed"]
+    assert cal_lo < holdout_first <= cal_hi
+
+    section_match = re.search(r"### 7\.1\..*?(?=### 7\.2\.)", doc_text, re.DOTALL)
+    assert section_match is not None
+    section_7_1 = section_match.group(0)
+
+    fit_range = f"{cal_lo}–{holdout_first - 1}"
+    holdout_range = f"{holdout_first}–{cal_hi}"
+    assert f"calibration_holdout_first_seed = {holdout_first}" in section_7_1
+    assert f"fit {fit_range}" in section_7_1
+    assert f"holdout {holdout_range}" in section_7_1
+
+
 def test_protocol_v1_seed_ranges_disjoint_and_holdout_split_valid() -> None:
     protocol = _load_protocol()
     ranges = list(protocol["seed_ranges_inclusive"].items())
@@ -112,17 +162,18 @@ def test_protocol_v1_seed_ranges_disjoint_and_holdout_split_valid() -> None:
         for name_b, (lo_b, hi_b) in ranges[i + 1 :]:
             assert hi_a < lo_b or hi_b < lo_a, f"{name_a} overlaps {name_b}"
 
-    cal_lo, cal_hi = protocol["seed_ranges_inclusive"]["calibration"]
-    holdout_first = protocol["calibration_holdout_first_seed"]
-    assert cal_lo < holdout_first <= cal_hi
-
     doc_text = PROTOCOL_DOC_PATH.read_text(encoding="utf-8")
-    section_match = re.search(r"### 7\.1\..*?(?=### 7\.2\.)", doc_text, re.DOTALL)
-    assert section_match is not None
-    section_7_1 = section_match.group(0)
-    assert "10000–10049" in section_7_1
-    assert "10050–10099" in section_7_1
-    assert str(holdout_first) in section_7_1
+    _assert_calibration_split_matches_docs(protocol, doc_text)
+
+
+def test_protocol_v1_calibration_split_mismatch_fails() -> None:
+    protocol = _load_protocol()
+    doc_text = PROTOCOL_DOC_PATH.read_text(encoding="utf-8")
+
+    drifted = copy.deepcopy(protocol)
+    drifted["calibration_holdout_first_seed"] = 10049
+    with pytest.raises(AssertionError):
+        _assert_calibration_split_matches_docs(drifted, doc_text)
 
 
 def test_protocol_v1_hypotheses_and_bootstrap() -> None:
