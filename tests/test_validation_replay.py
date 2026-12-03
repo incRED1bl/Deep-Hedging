@@ -268,7 +268,9 @@ def test_missing_replay_is_unreported_and_failure_keeps_episode_evidence(
         str(selection),
     ]
     assert validation_replay.main(command) == 1
-    assert json.loads(capsys.readouterr().out)["status"] == "blocked"
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["status"] == "blocked"
+    assert summary["comparison_status"] == "complete"
     report = json.loads(selection.read_bytes())
     for fee, status in ((0, "failed"), (5, "unreported"), (10, "unreported")):
         row = report["band_candidates_by_fee_bps"][str(fee)][0]
@@ -283,6 +285,64 @@ def test_missing_replay_is_unreported_and_failure_keeps_episode_evidence(
         validation_replay.select_validation(
             tmp_path / "registry.json", classical, tmp_path / "tampered-selection.json"
         )
+
+
+@pytest.mark.parametrize(
+    ("method", "gap"), [("bs", "method"), ("leland", "episode"), ("bs", "failure")]
+)
+def test_incomplete_classical_comparison_blocks_research_selection(
+    tmp_path, static_replay_and_registry, monkeypatch, capsys, method, gap
+):
+    replay, registry = static_replay_and_registry
+    rows = replay["candidates"]
+    affected = next(row for row in rows if row["policy"] == method and row["fee_bps"] == 10)
+    if gap == "method":
+        replay["candidates"] = [row for row in rows if row["policy"] != method]
+    elif gap == "episode":
+        missing = affected["episodes"].pop()
+    else:
+        failed = affected["episodes"][0]
+        del failed["normalized_pnl"]
+        failed["failure"] = "test observation failure"
+
+    monkeypatch.setattr(validation_jobs, "load_registry", lambda _path: registry)
+    classical = tmp_path / "classical.json"
+    selection = tmp_path / "selection.json"
+    validation_replay._publish(classical, replay)
+    code = validation_replay.main(
+        [
+            "select",
+            "--registry",
+            "registry.json",
+            "--classical",
+            str(classical),
+            "--output",
+            str(selection),
+        ]
+    )
+    assert code == 1
+    summary = json.loads(capsys.readouterr().out)
+    report = json.loads(selection.read_bytes())
+    assert summary["comparison_status"] == report["comparison_status"] == "incomplete"
+    assert summary["status"] == report["status"] == "blocked"
+    fees = "0, 5, 10, 20, 40" if gap == "method" else "10"
+    assert (
+        summary["blockers"] == report["blockers"] == [f"incomplete {method} baseline at {fees} bps"]
+    )
+    assert report["model"] is not None
+    assert set(report["band_width_by_fee_bps"]) == set(map(str, FEES_BPS))
+
+    baseline = report["classical_baselines"][method]
+    assert baseline["risk"] is None
+    cell = baseline["by_fee_bps"]["10"]
+    if gap == "method":
+        assert all(row["status"] == "unreported" for row in baseline["by_fee_bps"].values())
+    elif gap == "episode":
+        assert cell["status"] == "unreported"
+        assert cell["unreported_episodes"] == [[missing["seed"], missing["episode_id"]]]
+    else:
+        assert cell["status"] == "failed"
+        assert cell["failed_episodes"] == [failed]
 
 
 def test_static_four_bundle_selection_uses_protocol_ties_and_prepares_exact_checkpoint(
@@ -345,6 +405,7 @@ def test_static_four_bundle_selection_uses_protocol_ties_and_prepares_exact_chec
     selection = tmp_path / "selection.json"
     selected = validation_replay.select_validation(registry_path, classical, selection)
     assert selected["status"] == "selected"
+    assert selected["comparison_status"] == "complete"
     assert Path(selected["sha256_file"]).read_text().strip() == sha256_file(selection)
 
     report = json.loads(selection.read_bytes())

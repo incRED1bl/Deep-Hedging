@@ -2,6 +2,7 @@ use std::env;
 use std::error::Error;
 use std::fs;
 use std::io;
+use std::path::{Path, PathBuf};
 
 use market_sim::application::scenario::Scenario;
 use market_sim::application::simulation::Simulation;
@@ -23,6 +24,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err(usage().into());
     };
     let scenario = parse_scenario(&fs::read_to_string(config)?)?;
+    let destination = Path::new(journal);
+    let attempt = JournalAttempt::new(destination)?;
+    let journal = &attempt.staged;
     let policy = parse_policy(&scenario, method, model)?;
     let mut journal = JsonDirectoryJournal::new(journal)?;
     if record_hedge_orders {
@@ -31,12 +35,48 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut simulation = Simulation::streaming(scenario, &*policy, &SeededShocks, &mut journal)?;
     simulation.run()?;
     let state = simulation.state();
+    drop(journal);
+    renamore::rename_exclusive(&attempt.staged, destination)?;
     println!(
         "Completed {} trading days. Final close {} ticks.",
         state.step.get(),
         state.close.get()
     );
     Ok(())
+}
+
+// AI assistance: OpenAI Codex. The CLI smoke test retries a day-one accounting overflow.
+struct JournalAttempt {
+    directory: tempfile::TempDir,
+    staged: PathBuf,
+}
+
+impl JournalAttempt {
+    fn new(destination: &Path) -> io::Result<Self> {
+        match fs::symlink_metadata(destination) {
+            Ok(_) => return Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let name = destination
+            .file_name()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let directory = tempfile::Builder::new()
+            .prefix(".market-journal-")
+            .tempdir_in(destination.parent().unwrap_or(Path::new(".")))?;
+        let staged = directory.path().join(name);
+        Ok(Self { directory, staged })
+    }
+}
+
+impl Drop for JournalAttempt {
+    fn drop(&mut self) {
+        // After publication the staging directory is empty. Preserve any other attempt.
+        if !matches!(self.staged.try_exists(), Ok(false)) {
+            self.directory.disable_cleanup(true);
+            eprintln!("Journal attempt retained at {}", self.staged.display());
+        }
+    }
 }
 
 fn parse_policy(
