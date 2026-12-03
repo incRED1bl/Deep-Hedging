@@ -10,13 +10,14 @@ import shutil
 import sqlite3
 import subprocess
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import perf_counter
+from time import perf_counter, sleep
 from typing import NotRequired, TypedDict
+from uuid import uuid4
 
 from finmath.data_release import read_seeds, sha256_file
 from finmath.metrics import METRICS_SCHEMA_VERSION
@@ -150,6 +151,77 @@ def initialize(
             raise ValueError("registry matrix does not match the planned combinations")
 
 
+def _worker_path(db: Path, worker: bytes) -> Path:
+    return db.parent / f".finmath-worker-{worker.hex()}.sqlite"
+
+
+@contextmanager
+def _worker(db: Path) -> Iterator[bytes]:
+    worker = uuid4().bytes
+    path = _worker_path(db, worker)
+    # SQLite releases this private lock on connection close, including process death.
+    try:
+        with closing(sqlite3.connect(path)) as lock:
+            lock.execute("BEGIN IMMEDIATE")
+            yield worker
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def _worker_active(db: Path, worker: bytes) -> bool:
+    path = _worker_path(db, worker)
+    with closing(sqlite3.connect(path, timeout=0)) as probe:
+        try:
+            probe.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode == sqlite3.SQLITE_BUSY:
+                return True
+            raise
+    path.unlink(missing_ok=True)
+    return False
+
+
+def _claim_runs(
+    conn: sqlite3.Connection, db: Path, worker: bytes, retry_failed: bool
+) -> Iterator[Run]:
+    # Create the auxiliary table on first use, including direct resumes of older databases.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS run_claims ("
+        "ordinal INTEGER PRIMARY KEY REFERENCES runs(ordinal), worker BLOB NOT NULL)"
+    )
+    candidates = conn.execute(
+        "SELECT ordinal, policy, cost_bps, seed, attempts FROM runs "
+        "WHERE status='pending' OR (? AND status='failed') ORDER BY seed, cost_bps, policy",
+        (retry_failed,),
+    ).fetchall()
+    while candidates:
+        deferred = []
+        for candidate in candidates:
+            ordinal, policy, cost_bps, seed, attempts = candidate
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT worker FROM runs LEFT JOIN run_claims USING (ordinal) "
+                    "WHERE ordinal=? AND attempts=? "
+                    "AND (status='pending' OR (? AND status='failed'))",
+                    (ordinal, attempts, retry_failed),
+                ).fetchone()
+                if row is None:
+                    continue
+                if row[0] is not None and _worker_active(db, row[0]):
+                    deferred.append(candidate)
+                    continue
+                conn.execute(
+                    "INSERT INTO run_claims (ordinal, worker) VALUES (?, ?) "
+                    "ON CONFLICT(ordinal) DO UPDATE SET worker=excluded.worker",
+                    (ordinal, worker),
+                )
+            yield Run(ordinal, policy, cost_bps, int(seed))
+        candidates = deferred
+        if candidates:
+            sleep(0.1)
+
+
 def run_pending(
     db: Path,
     execute: Callable[[Run], Outcome],
@@ -159,53 +231,50 @@ def run_pending(
 ) -> dict[str, int]:
     if limit is not None and limit < 1:
         raise ValueError("run limit must be positive")
-    # A writer lock spans one run, so overlapping invocations cannot execute the same cell.
-    # A failed/aborted process releases the lock and leaves the cell retryable.
-    with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=rw", uri=True, timeout=30)) as conn:
-        candidates = conn.execute(
-            "SELECT ordinal FROM runs "
-            "WHERE status='pending' OR (? AND status='failed') ORDER BY seed, cost_bps, policy",
-            (retry_failed,),
-        ).fetchall()
-        attempted = 0
-        for (ordinal,) in candidates:
-            if attempted == limit:
-                break
+    db = db.resolve()
+    with (
+        closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True, timeout=30)) as conn,
+        _worker(db) as worker,
+    ):
+        for attempted, run in enumerate(_claim_runs(conn, db, worker, retry_failed), start=1):
+            start = perf_counter()
+            reason = None
+            try:
+                result = execute(run)
+                for key in ("annualized_realized_volatility", "executed_shares_per_day"):
+                    value = result.metrics[key]
+                    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                        raise ValueError(f"invalid {key}: {value!r}")
+                metrics, aggregates = _json(result.metrics), _json(result.aggregates)
+            except Exception as error:
+                reason = f"{type(error).__name__}: {error}"
+            elapsed = perf_counter() - start
             with conn:
-                conn.execute("BEGIN IMMEDIATE")
-                policy, cost_bps, seed, status = conn.execute(
-                    "SELECT policy, cost_bps, seed, status FROM runs WHERE ordinal=?", (ordinal,)
-                ).fetchone()
-                if status != "pending" and not (status == "failed" and retry_failed):
-                    continue
-                attempted += 1
-                start = perf_counter()
-                try:
-                    result = execute(Run(ordinal, policy, cost_bps, int(seed)))
-                    for key in ("annualized_realized_volatility", "executed_shares_per_day"):
-                        value = result.metrics[key]
-                        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
-                            raise ValueError(f"invalid {key}: {value!r}")
-                    metrics, aggregates = _json(result.metrics), _json(result.aggregates)
-                except Exception as error:
-                    reason = f"{type(error).__name__}: {error}"
-                    conn.execute(
-                        "INSERT INTO run_errors "
-                        "SELECT ordinal, attempts+1, ? FROM runs WHERE ordinal=?",
-                        (reason, ordinal),
-                    )
-                    conn.execute(
-                        """UPDATE runs SET status='failed', attempts=attempts+1,
-                           elapsed_seconds=?, error=? WHERE ordinal=?""",
-                        (perf_counter() - start, reason, ordinal),
-                    )
-                else:
+                released = conn.execute(
+                    "DELETE FROM run_claims WHERE ordinal=? AND worker=?", (run.ordinal, worker)
+                )
+                if released.rowcount != 1:
+                    raise RuntimeError(f"worker lost its claim on cell {run.ordinal}")
+                if reason is None:
                     conn.execute(
                         """UPDATE runs SET status='done', attempts=attempts+1,
                            metrics_json=?, aggregates_json=?, elapsed_seconds=?, error=NULL
                            WHERE ordinal=?""",
-                        (metrics, aggregates, perf_counter() - start, ordinal),
+                        (metrics, aggregates, elapsed, run.ordinal),
                     )
+                else:
+                    conn.execute(
+                        "INSERT INTO run_errors "
+                        "SELECT ordinal, attempts+1, ? FROM runs WHERE ordinal=?",
+                        (reason, run.ordinal),
+                    )
+                    conn.execute(
+                        """UPDATE runs SET status='failed', attempts=attempts+1,
+                           elapsed_seconds=?, error=? WHERE ordinal=?""",
+                        (elapsed, reason, run.ordinal),
+                    )
+            if attempted == limit:
+                break
         return dict(conn.execute("SELECT status, COUNT(*) FROM runs GROUP BY status"))
 
 

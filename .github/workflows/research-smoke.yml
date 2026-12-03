@@ -85,3 +85,8 @@ jobs:
           PY_CHECK
       - name: Reproduce the published hedge figures
         run: uv run --offline --no-sync python scripts/check_hedge_figures.py target/release/examples/run_scenario
+      - name: Compare one replay path with its market journal
+        run: |
+          cargo build --offline --locked --release -p market-sim --example export_replay_paths
+          uv run --offline --no-sync python scripts/check_replay_export.py \
+            target/release/examples/export_replay_paths target/release/examples/run_scenario

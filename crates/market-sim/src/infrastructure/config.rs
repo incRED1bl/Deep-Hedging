@@ -2,6 +2,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
+use super::named_object::{NamedObject, deserialize_named_object};
 use crate::application::market_day::OBSERVED_VOLATILITY_MODEL;
 use crate::application::scenario::{CallSchedule, CashDecimalPlaces, PopulationCounts, Scenario};
 use crate::domain::market::{InstrumentSpec, OrderLimits, TickValuePerShare};
@@ -42,7 +43,8 @@ impl From<DomainError> for ConfigError {
 
 /// Decode a scenario from a JSON document and check its financial units.
 pub fn parse_scenario(input: &str) -> Result<Scenario, ConfigError> {
-    let raw: ScenarioJson = serde_json::from_str(input).map_err(ConfigError::Json)?;
+    let NamedObject(raw): NamedObject<ScenarioJson> =
+        serde_json::from_str(input).map_err(ConfigError::Json)?;
     if raw.schema_version != 1 {
         return Err(DomainError::InvalidValue("scenario schema version").into());
     }
@@ -102,17 +104,21 @@ fn default_observed_volatility_model() -> String {
 struct ScenarioJson {
     schema_version: u32,
     seed: u64,
+    #[serde(deserialize_with = "deserialize_named_object")]
     instrument: InstrumentJson,
     initial_annualized_volatility: f64,
     #[serde(default = "default_observed_volatility_model")]
     observed_volatility_model: String,
+    #[serde(deserialize_with = "deserialize_named_object")]
     population: PopulationJson,
     burn_in_days: u32,
     observed_days: u32,
     trading_days_per_year: u32,
     one_way_commission: f64,
     annual_funding_rate: f64,
+    #[serde(deserialize_with = "deserialize_named_object")]
     limits: LimitsJson,
+    #[serde(deserialize_with = "deserialize_named_object")]
     call: CallJson,
 }
 

@@ -15,11 +15,13 @@ import random
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from math import ceil, floor, fsum, isfinite, sqrt
+from pathlib import Path
 from statistics import NormalDist
 from typing import Any
 
 from finmath.metrics import RunMetricsRow
 from finmath.statistics.distributions import student_t_cdf, student_t_ppf
+from finmath.statistics.final_protocol import load_final_protocol
 
 DEFAULT_ALPHA = 0.05
 DEFAULT_CI_LEVEL = 0.95
@@ -73,7 +75,7 @@ def _one_sample_p_value(statistic: float, df: int, alternative: str) -> float:
     if alternative == "less":
         return student_t_cdf(statistic, df)
     if alternative == "greater":
-        return 1.0 - student_t_cdf(statistic, df)
+        return student_t_cdf(-statistic, df)
     return min(1.0, 2.0 * student_t_cdf(-abs(statistic), df))
 
 
@@ -256,9 +258,11 @@ class ProtocolAnalysisResult:
     diagnostics: dict[str, DistributionDiagnostics]
     ci_disagreement: dict[str, bool]
     descriptive_contrasts: tuple[DescriptiveContrastRow, ...]
+    protocol_sha256: str | None = None
+    seed_manifest_sha256: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "n_seeds": self.n_seeds,
             "analysis_mode": self.analysis_mode,
             "seeds": [str(s) for s in self.seeds],
@@ -273,6 +277,11 @@ class ProtocolAnalysisResult:
             "ci_disagreement": dict(self.ci_disagreement),
             "descriptive_contrasts": [row.to_dict() for row in self.descriptive_contrasts],
         }
+        if self.analysis_mode == "final":
+            data.update(
+                protocol_sha256=self.protocol_sha256, seed_manifest_sha256=self.seed_manifest_sha256
+            )
+        return data
 
 
 def holm_adjust(p_values: Sequence[float]) -> tuple[float, ...]:
@@ -687,25 +696,43 @@ def analyze_protocol_matrix(
     *,
     mode: str = "final",
     expected_seeds: Sequence[int] | None = None,
+    seed_manifest: Path | None = None,
     c0_bps: int = DEFAULT_C0_BPS,
     cost_bps_grid: Sequence[int] = DEFAULT_COST_BPS_GRID,
     treatment: str = DEFAULT_TREATMENT,
     primary_comparator: str = "bs",
     comparators: Sequence[str] = DEFAULT_COMPARATORS,
-    alpha: float = DEFAULT_ALPHA,
-    ci_level: float = DEFAULT_CI_LEVEL,
-    bootstrap_resamples: int = DEFAULT_BOOTSTRAP_RESAMPLES,
-    bootstrap_seed: int = DEFAULT_BOOTSTRAP_SEED,
+    alpha: float | None = None,
+    ci_level: float | None = None,
+    bootstrap_resamples: int | None = None,
+    bootstrap_seed: int | None = None,
 ) -> ProtocolAnalysisResult:
     """Run the full confirmatory (H1/H2/H3 + Holm) and descriptive analysis on run rows.
 
-    Rejects duplicate keys or incomplete seed blocks (no silent complete-case filtering).
+    Final mode authenticates the protocol and seed manifest before calculating any estimates.
+    Fixture mode supports exploratory settings and an optional expected seed list.
     """
     if mode not in {"final", "fixture"}:
         raise ValueError("mode must be final or fixture")
+    registered = None
     if mode == "final":
-        if expected_seeds is None:
-            raise ValueError("final mode requires expected_seeds from the pinned manifest")
+        if seed_manifest is None or expected_seeds is not None:
+            raise ValueError("final mode requires a seed_manifest file instead of expected_seeds")
+        registered = load_final_protocol(seed_manifest)
+        expected_seeds = registered.seeds
+        for name, supplied, required in (
+            ("alpha", alpha, registered.alpha),
+            ("ci_level", ci_level, registered.ci_level),
+            ("bootstrap_resamples", bootstrap_resamples, registered.bootstrap_resamples),
+            ("bootstrap_seed", bootstrap_seed, registered.bootstrap_seed),
+        ):
+            if supplied is not None and supplied != required:
+                raise ValueError(f"final mode requires registered {name}={required}")
+        alpha, ci_level = registered.alpha, registered.ci_level
+        bootstrap_resamples, bootstrap_seed = (
+            registered.bootstrap_resamples,
+            registered.bootstrap_seed,
+        )
         if (
             c0_bps != 10
             or tuple(cost_bps_grid) != DEFAULT_COST_BPS_GRID
@@ -714,13 +741,20 @@ def analyze_protocol_matrix(
             or tuple(comparators) != DEFAULT_COMPARATORS
         ):
             raise ValueError("final mode requires the fixed 4-policy/5-cost protocol")
-    if expected_seeds is not None:
-        if any(type(s) is not int or not 0 <= s < 2**64 for s in expected_seeds) or len(
-            set(expected_seeds)
-        ) != len(expected_seeds):
+    else:
+        if seed_manifest is not None:
+            raise ValueError("seed_manifest is only used in final mode")
+        alpha = DEFAULT_ALPHA if alpha is None else alpha
+        ci_level = DEFAULT_CI_LEVEL if ci_level is None else ci_level
+        bootstrap_resamples = (
+            DEFAULT_BOOTSTRAP_RESAMPLES if bootstrap_resamples is None else bootstrap_resamples
+        )
+        bootstrap_seed = DEFAULT_BOOTSTRAP_SEED if bootstrap_seed is None else bootstrap_seed
+        if expected_seeds is not None and (
+            any(type(s) is not int or not 0 <= s < 2**64 for s in expected_seeds)
+            or len(set(expected_seeds)) != len(expected_seeds)
+        ):
             raise ValueError("expected_seeds must contain unique uint64 integers")
-        if mode == "final" and len(expected_seeds) != 50:
-            raise ValueError("final mode requires exactly 50 expected seeds")
     if not rows:
         raise ValueError("rows must be nonempty")
     if type(c0_bps) is not int or c0_bps <= 0:
@@ -944,6 +978,8 @@ def analyze_protocol_matrix(
 
     return ProtocolAnalysisResult(
         analysis_mode=mode,
+        protocol_sha256=registered.protocol_sha256 if registered else None,
+        seed_manifest_sha256=registered.seed_manifest_sha256 if registered else None,
         n_seeds=n_seeds,
         seeds=seeds,
         alpha=alpha,
