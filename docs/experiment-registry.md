@@ -64,7 +64,11 @@ with sqlite3.connect(sys.argv[1]) as db:
 PY
 ```
 
-`runs` keeps each cell's outcome, timing, attempts, metrics and daily aggregates. `run_errors` retains the failure history. Interrupted transactions release their locks. Completed cells are skipped, and negative financial outcomes remain in the data.
+`runs` keeps each cell's outcome, timing, attempts, metrics and daily aggregates. `run_errors` retains the failure history. Completed cells are skipped, and negative financial outcomes remain in the data.
+
+Concurrent workers claim different cells in short SQLite transactions. Each worker holds a lock on its own temporary SQLite file beside the registry while its simulator runs. A waiting worker can reclaim a cell after the owner exits, including after a hard kill. Only the owner can commit its result and release the claim. An interrupted simulation leaves its previous status and attempt count intact.
+
+Existing databases gain the `run_claims` table on resume. Stop older runner versions before starting concurrent workers against the same registry. Leave the temporary `.finmath-worker-*.sqlite` files in place while workers are active.
 
 The fixture runner checks the opening metadata, journal continuity, fills and terminal P&L. It removes each temporary journal after collecting the aggregates. The CLI accepts only fixture seeds in the range 1000–1999.
 
