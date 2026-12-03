@@ -2,7 +2,7 @@
 
 The fixture comparison reproduces. The largest risks concern the inputs used to train hedgers and the evidence accepted for the final study. The market now supplies the protocol's 20-day volatility signal. The validation pipeline can still accept a checkpoint with inconsistent P&L or a substantially incomplete contract sample.
 
-Reviewed all **185 tracked files** at [`b0fb545`](https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/commit/b0fb5457875e71255fd34ea84004fe1e5fd2745b) on 2026-12-02. The follow-up at [`1ad6b59`](https://github.com/incRED1bl/Deep-Hedging/commit/1ad6b59c033da9bcb34718cc9e2ec381ead8684c) verifies the volatility fix and refreshes the Rust fixture results. A reproduced acceptance gap shows what the software permits. Actual research data and trained weights require separate verification.
+Reviewed all **185 tracked files** at [`b0fb545`](https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/commit/b0fb5457875e71255fd34ea84004fe1e5fd2745b) on 2026-12-02. The follow-up at [`1ad6b59`](https://github.com/incRED1bl/Deep-Hedging/commit/1ad6b59c033da9bcb34718cc9e2ec381ead8684c) verifies the volatility fix and refreshes the Rust fixture results. Evidence links point to that fixed revision. Finding statuses describe the follow-up snapshot. A reproduced acceptance gap shows what the software permits. Actual research data and trained weights require separate verification.
 
 | When | First change | Evidence that would close it |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ Of the **34 original findings**, 33 remain open: 9 high, 19 medium and 5 low. Hi
 
 At `b0fb545`, Rust used an EWMA with weight 0.94. At `1ad6b59`, the simulator uses the annualized sample standard deviation of 20 daily log returns, including zero returns. The Rust fixture reports the initial value of 0.20 on day one. The replay exporter uses the same versioned observation series.
 
-*Source review and full-run observation.* [Protocol](research/protocol-v1.json#L47) · [Market estimator](crates/market-sim/src/application/market_day.rs#L204) · [Replay exporter](crates/market-sim/examples/export_replay_paths.rs#L54) · [Report assumption](docs/report/deep-hedging.md#L23)
+*Source review and full-run observation.* [Protocol](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/research/protocol-v1.json#L47) · [Market estimator](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/src/application/market_day.rs#L204) · [Replay exporter](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/examples/export_replay_paths.rs#L54) · [Report assumption](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/docs/report/deep-hedging.md#L23)
 
 ### D02 · High · The calibration grid cannot vary its proposed parameters through a scenario
 
@@ -41,7 +41,7 @@ The public fundamental shock scale and the private trader signal coefficients ar
 
 Expose the agreed calibration parameters in a versioned configuration with fixture-compatible defaults. Verify that changing one coefficient changes the effective configuration and its seeded trajectory.
 
-*Source review.* [Candidate parameters](docs/calibration-objective.md#L28) · [Public shock](crates/market-sim/src/application/market_day.rs#L157) · [Trader signals](crates/market-sim/src/domain/agents.rs#L46) · [Scenario reader](crates/market-sim/src/infrastructure/config.rs#L102)
+*Source review.* [Candidate parameters](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/docs/calibration-objective.md#L28) · [Public shock](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/src/application/market_day.rs#L157) · [Trader signals](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/src/domain/agents.rs#L46) · [Scenario reader](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/src/infrastructure/config.rs#L102)
 
 ### D03 · High · A replay release can pair calibration evidence with a different scenario
 
@@ -49,7 +49,7 @@ Ranking produces a selected configuration digest, and the holdout scorer checks 
 
 Define the canonical base-configuration digest, including how per-run overrides are handled. Verify the selected and holdout configuration against the actual exporter input before publishing a research release.
 
-*Reproduced with the Rust exporter.* [Selection and holdout](src/finmath/calibration/objective.py#L109) · [Replay generation](src/finmath/market_replay_payload.py#L90) · [Packaging](src/finmath/kaggle_package.py#L94)
+*Reproduced with the Rust exporter.* [Selection and holdout](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/calibration/objective.py#L109) · [Replay generation](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/market_replay_payload.py#L90) · [Packaging](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/kaggle_package.py#L94)
 
 ### D04 · Medium · Calibration accepts seeds reserved for later stages
 
@@ -57,7 +57,7 @@ A synthetic ranking accepted training seed 20000. Holdout evaluation then accept
 
 Validate the calibration namespace at the research CLI and pin the agreed fit/holdout subdivision. Keep the numerical scorer usable on small fixtures.
 
-*Reproduced.* [Ranking](src/finmath/calibration/objective.py#L93) · [Holdout](src/finmath/calibration/objective.py#L119) · [Seed ranges](research/protocol-v1.json#L92)
+*Reproduced.* [Ranking](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/calibration/objective.py#L93) · [Holdout](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/calibration/objective.py#L119) · [Seed ranges](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/research/protocol-v1.json#L92)
 
 ### D05 · High · Training preflight admits the wrong option exposure and funding regime
 
@@ -65,7 +65,7 @@ A correctly pinned synthetic release passed with all 10,000 training strikes equ
 
 Validate opening strike against opening spot for each research episode and check baseline funding before optimization. Report the first offending seed.
 
-*Reproduced.* [Generator](src/finmath/market_replay_payload.py#L56) · [Tick checks](src/finmath/training_input.py#L100) · [Research preflight](src/finmath/training/preflight.py#L161) · [Handoff baseline](src/finmath/market_handoff.py#L90)
+*Reproduced.* [Generator](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/market_replay_payload.py#L56) · [Tick checks](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/training_input.py#L100) · [Research preflight](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/training/preflight.py#L161) · [Handoff baseline](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/market_handoff.py#L90)
 
 ### D06 · Medium · Standalone dataset verification accepts unusable payloads
 
@@ -73,7 +73,7 @@ An interactive release with a matching external digest passed with `calibration.
 
 Give producer and verifier the same required manifest fields and payload checks for each generation mode.
 
-*Reproduced.* [Release verifier](src/finmath/data_release.py#L108) · [Packager](src/finmath/kaggle_package.py#L94) · [Manifest template](kaggle/templates/manifest.json.example)
+*Reproduced.* [Release verifier](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/data_release.py#L108) · [Packager](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/kaggle_package.py#L94) · [Manifest template](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/kaggle/templates/manifest.json.example)
 
 ## Training, validation and freeze
 
@@ -83,7 +83,7 @@ The verifier runs five inference examples and recomputes risk from reported vali
 
 Replay the exported candidates on the pinned episodes before accepting their ranking. Replaying only the winner checks that artifact but leaves the ranking unverified.
 
-*Reproduced.* [Verifier](src/finmath/training_artifacts.py#L289) · [Independent replay pattern](src/finmath/training/fixture_audit.py)
+*Reproduced.* [Verifier](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/training_artifacts.py#L289) · [Independent replay pattern](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/training/fixture_audit.py)
 
 ### V02 · Medium · Selection can report success with both classical baselines missing
 
@@ -91,7 +91,7 @@ Removing all ten Black–Scholes and Leland cost rows still produced `selected`,
 
 Give comparison completeness its own status and propagate it through the research CLI. Test both a missing method and a missing episode.
 
-*Reproduced.* [Baseline audit](src/finmath/validation_replay.py#L394) · [CLI exit](src/finmath/validation_replay.py#L472) · [Workflow promise](docs/validation-workflow.md#L59)
+*Reproduced.* [Baseline audit](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/validation_replay.py#L394) · [CLI exit](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/validation_replay.py#L472) · [Workflow promise](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/docs/validation-workflow.md#L59)
 
 ### V03 · High · The generated market command discards evidence required by freeze
 
@@ -99,7 +99,7 @@ The cell helper omits `--hedge-orders`. With the flag enabled, a real journal ca
 
 Capture those at the decision boundary for sampled observations. Enable order diagnostics for validation and pass a real cell through the evidence exporter and verifier. The research guide already identifies the exporter as pending.
 
-*Reproduced and traced through the consumer.* [Cell arguments](scripts/prepare_market_cell.py#L35) · [Journal fields](crates/market-sim/src/infrastructure/journal.rs#L88) · [Expected source evidence](docs/market-handoff.md#L57)
+*Reproduced and traced through the consumer.* [Cell arguments](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/scripts/prepare_market_cell.py#L35) · [Journal fields](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/src/infrastructure/journal.rs#L88) · [Expected source evidence](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/docs/market-handoff.md#L57)
 
 ### V04 · High · The contract-error sample can omit almost the entire observed window
 
@@ -107,7 +107,7 @@ Forty hedgers with staggered 20-day calls issue two contracts per day. Issues on
 
 Derive eligible IDs and dates from rotation or reconciled journal events. Require exact coverage and exercise a single missing settlement.
 
-*Reproduced.* [Rotation](crates/market-sim/src/domain/accounting/ledger/rotation.rs#L61) · [Verifier](src/finmath/market_handoff.py#L712) · [Accepted test sample](tests/test_freeze_fixture.py#L513)
+*Reproduced.* [Rotation](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/src/domain/accounting/ledger/rotation.rs#L61) · [Verifier](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/market_handoff.py#L712) · [Accepted test sample](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/tests/test_freeze_fixture.py#L513)
 
 ### V05 · High · The research freeze accepts training metadata that contradicts the recipe
 
@@ -115,7 +115,7 @@ A mock bundle still loaded after declaring risk aversion 1, normalization on val
 
 Validate the research metadata against the same versioned recipe used for submission and preflight. Exercise disagreement in each material field.
 
-*Reproduced.* [Trainer metadata](src/finmath/training/kaggle_train.py#L199) · [Freeze checks](src/finmath/freeze_fixture.py#L153) · [Freeze seed check](src/finmath/freeze_fixture.py#L225) · [Accepted training split](tests/test_freeze_fixture.py#L253)
+*Reproduced.* [Trainer metadata](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/training/kaggle_train.py#L199) · [Freeze checks](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/freeze_fixture.py#L153) · [Freeze seed check](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/freeze_fixture.py#L225) · [Accepted training split](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/tests/test_freeze_fixture.py#L253)
 
 ### V06 · Medium · Figure verification checks the container and labels but cannot establish what was plotted
 
@@ -123,7 +123,7 @@ The positive freeze test uses an empty SVG for positions and trades. Another tes
 
 For machine-verifiable figures, regenerate them from the sampled journal, agent and window. Record human figure review separately.
 
-*Reproduced by existing tests.* [Figure validator](src/finmath/market_handoff.py#L938) · [Empty SVG](tests/test_freeze_fixture.py#L363) · [Architecture PNG test](tests/test_freeze_fixture.py#L1423) · [Existing renderer](src/finmath/hedge_diagnostics.py#L85)
+*Reproduced by existing tests.* [Figure validator](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/market_handoff.py#L938) · [Empty SVG](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/tests/test_freeze_fixture.py#L363) · [Architecture PNG test](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/tests/test_freeze_fixture.py#L1423) · [Existing renderer](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/hedge_diagnostics.py#L85)
 
 ### V07 · Medium · Handoff rejects a valid position-limited Rust order at a fractional lot boundary
 
@@ -131,7 +131,7 @@ From zero holdings, a target of 0.06 shares with 0.01 shares per lot requests si
 
 Share an oracle for both quantities and test positive and negative targets beyond the cap.
 
-*Reproduced with the existing Rust unit case and the Python handoff validator.* [Rust case](crates/market-sim/src/domain/market.rs#L416) · [Python rounding](src/finmath/training/replay.py#L325) · [Handoff comparison](src/finmath/market_handoff.py#L576)
+*Reproduced with the existing Rust unit case and the Python handoff validator.* [Rust case](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/src/domain/market.rs#L416) · [Python rounding](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/training/replay.py#L325) · [Handoff comparison](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/market_handoff.py#L576)
 
 ## Metrics and final analysis
 
@@ -141,7 +141,7 @@ A complete synthetic matrix returned a final result with significance level 0.5,
 
 Add a research entry point that verifies the manifest, loads the approved settings and records both digests. Retain explicit overrides for exploratory analysis.
 
-*Settings override reproduced. Manifest boundary confirmed by source review.* [Settings and manifest](research/protocol-v1.json#L83) · [Final-mode checks](src/finmath/statistics/analysis.py#L685) · [Synthetic final-mode test](tests/statistics/test_analysis.py#L375)
+*Settings override reproduced. Manifest boundary confirmed by source review.* [Settings and manifest](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/research/protocol-v1.json#L83) · [Final-mode checks](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/statistics/analysis.py#L685) · [Synthetic final-mode test](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/tests/statistics/test_analysis.py#L375)
 
 ### A02 · High · Invalid metric rows reach the confirmatory analysis
 
@@ -149,7 +149,7 @@ Final analysis accepted a directly constructed row with schema version 1 and neg
 
 Centralize validation for both constructors. Bound shares, counts, uint64 seeds and conditional fields, then require valid versioned rows at the final boundary.
 
-*Reproduced.* [Row model](src/finmath/metrics/__init__.py#L128) · [Dictionary validation](src/finmath/metrics/__init__.py#L267) · [Analysis entry](src/finmath/statistics/analysis.py#L734)
+*Reproduced.* [Row model](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/metrics/__init__.py#L128) · [Dictionary validation](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/metrics/__init__.py#L267) · [Analysis entry](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/statistics/analysis.py#L734)
 
 ### A03 · Medium · Missing daily diagnostics become measured zeroes
 
@@ -157,7 +157,7 @@ A daily record containing only step, close and market volume produced a non-fixt
 
 Make availability explicit at ingestion and require real anchor/terminal equity for research P&L. Keep a test where an observed zero and a missing observation produce different outcomes.
 
-*Reproduced.* [Daily defaults](src/finmath/metrics/__init__.py#L52) · [P&L](src/finmath/metrics/__init__.py#L449) · [Limit count](src/finmath/metrics/__init__.py#L477)
+*Reproduced.* [Daily defaults](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/metrics/__init__.py#L52) · [P&L](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/metrics/__init__.py#L449) · [Limit count](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/metrics/__init__.py#L477)
 
 ### A04 · Medium · The metrics adapter accepts price changes on no-trade days
 
@@ -165,7 +165,7 @@ A synthetic series with rising closes and zero volume every day produced positiv
 
 Check that invariant when consuming consecutive journal or daily records, including the first day after burn-in.
 
-*Reproduced.* [Aggregation](src/finmath/metrics/__init__.py#L427) · [No-trade count](src/finmath/metrics/__init__.py#L470) · [Auction contract](docs/architecture/batch-auction.md#L17)
+*Reproduced.* [Aggregation](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/metrics/__init__.py#L427) · [No-trade count](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/metrics/__init__.py#L470) · [Auction contract](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/docs/architecture/batch-auction.md#L17)
 
 ### A05 · Low · Tail probabilities lose precision in the statistics utilities
 
@@ -173,7 +173,7 @@ With 49 degrees of freedom, the upper-tail test at 20 returns zero. The symmetri
 
 Evaluate small tails directly and invert on their own scale. The registered one-sided `less` test uses the lower tail directly.
 
-*Reproduced.* [P-value](src/finmath/statistics/analysis.py#L72) · [Quantile](src/finmath/statistics/distributions.py#L90)
+*Reproduced.* [P-value](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/statistics/analysis.py#L72) · [Quantile](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/statistics/distributions.py#L90)
 
 ## Simulator, execution and scale
 
@@ -183,7 +183,7 @@ An at-the-money, one-year call with zero funding, volatility 10⁻¹⁶ and spot
 
 Use cancellation-resistant pricing around this regime and add a shared booked-premium fixture. The input is an extreme supported case.
 
-*Reproduced.* [Rust price](crates/market-sim/src/domain/classical.rs#L182) · [Premium booking](crates/market-sim/src/application/simulation.rs#L376) · [Python reference](src/finmath/finance/black_scholes.py)
+*Reproduced.* [Rust price](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/src/domain/classical.rs#L182) · [Premium booking](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/src/application/simulation.rs#L376) · [Python reference](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/finance/black_scholes.py)
 
 ### E02 · Medium · Scenario encoding differs between Rust and Python
 
@@ -191,7 +191,7 @@ Rust accepted positional JSON arrays for the scenario and its four nested record
 
 Apply one object-only contract at ingress and test both top-level and nested sequences. The checkpoint loader already demonstrates the pattern.
 
-*Reproduced.* [Rust reader](crates/market-sim/src/infrastructure/config.rs#L45) · [Python consumer](src/finmath/market_replay_payload.py#L19) · [Checkpoint reader](crates/market-sim/src/infrastructure/neural_policy.rs#L57)
+*Reproduced.* [Rust reader](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/src/infrastructure/config.rs#L45) · [Python consumer](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/market_replay_payload.py#L19) · [Checkpoint reader](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/src/infrastructure/neural_policy.rs#L57)
 
 ### E03 · Medium · A failed CLI run leaves its planned journal path unusable for retry
 
@@ -199,7 +199,7 @@ A first-day accounting overflow left the opening record on disk. Retrying with a
 
 Use distinct attempt directories with completion markers and atomic publication, or resume a verified prefix. Test failure and retry through the CLI.
 
-*Reproduced.* [Scenario CLI](crates/market-sim/examples/run_scenario.rs#L27) · [Journal creation](crates/market-sim/src/infrastructure/journal.rs#L25)
+*Reproduced.* [Scenario CLI](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/examples/run_scenario.rs#L27) · [Journal creation](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/src/infrastructure/journal.rs#L25)
 
 ### E04 · Medium · A SQLite writer lock spans the entire simulation
 
@@ -207,7 +207,7 @@ The fixture registry begins an immediate transaction before calling the simulato
 
 Before reusing this mechanism for parallel matrices, claim a cell in a short transaction and finalize it in a second one. Test concurrent workers and recovery after a worker exits.
 
-*Source review. Worker contention was not benchmarked.* [Registry transaction](src/finmath/experiments/registry.py#L152) · [Simulator timeout](src/finmath/experiments/market_fixture.py#L359)
+*Source review. Worker contention was not benchmarked.* [Registry transaction](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/experiments/registry.py#L152) · [Simulator timeout](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/experiments/market_fixture.py#L359)
 
 ### E05 · Medium · Full-scale evidence stresses both the filesystem and verifier memory
 
@@ -215,7 +215,7 @@ One full BS run with order diagnostics wrote 2,501 JSON files totalling 57,941,0
 
 Benchmark peak memory and I/O using representative cells. Evaluate a journal sink that writes chunks and independently hashed per-cell evidence that the validator can stream. Preserve day identity and recoverability.
 
-*One cell measured. Matrix counts are projections. Full-scale resource use remains unmeasured.* [Journal sink](crates/market-sim/src/infrastructure/journal.rs#L40) · [Source read](src/finmath/market_handoff.py#L419) · [Full-source verification](src/finmath/market_handoff.py#L1015)
+*One cell measured. Matrix counts are projections. Full-scale resource use remains unmeasured.* [Journal sink](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/src/infrastructure/journal.rs#L40) · [Source read](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/market_handoff.py#L419) · [Full-source verification](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/market_handoff.py#L1015)
 
 ### E06 · Medium · Cohort valuation repeats the live-contract scan for every hedger
 
@@ -223,7 +223,7 @@ The simulation requests P&L per hedger. Each request validates all live marks an
 
 Validate marks once and accumulate signed option values by participant in one pass. Check lifetime and observed P&L parity against the current ledger.
 
-*Source review and scale probe.* [Cohort loop](crates/market-sim/src/application/simulation.rs#L402) · [Per-agent valuation](crates/market-sim/src/domain/accounting/ledger.rs#L482)
+*Source review and scale probe.* [Cohort loop](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/src/application/simulation.rs#L402) · [Per-agent valuation](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/src/domain/accounting/ledger.rs#L482)
 
 ### E07 · Medium · Kaggle submission recovery needs a path for confirmed rejection
 
@@ -231,7 +231,7 @@ A pending marker is written before `kernels push`. CLI failures and local launch
 
 Preserve duplicate-submission protection and distinguish definite local failure from ambiguous remote acceptance. Surface a safe diagnostic and an explicit reconciliation path for each case.
 
-*Source review and mocked lifecycle tests. Live Kaggle behavior was outside this audit.* [Submission](src/finmath/kaggle_kernel.py#L688) · [Recovery](src/finmath/kaggle_kernel.py#L724) · [Lifecycle tests](tests/test_kaggle_kernel.py#L501)
+*Source review and mocked lifecycle tests. Live Kaggle behavior was outside this audit.* [Submission](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/kaggle_kernel.py#L688) · [Recovery](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/kaggle_kernel.py#L724) · [Lifecycle tests](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/tests/test_kaggle_kernel.py#L501)
 
 ## Architecture, CI and release
 
@@ -241,7 +241,7 @@ Training preflight, selection, handoff and freeze each encode parts of the grid,
 
 Give research stages a versioned protocol reader and move shared training numerics behind a production interface used by the fixture. The funding and freeze discrepancies in D05 and V05 provide concrete regression cases.
 
-*Source review.* [Preflight constants](src/finmath/training/preflight.py#L17) · [Selection grid](src/finmath/validation_selection.py#L14) · [Staging checks](src/finmath/kaggle_kernel.py#L232) · [Trainer imports](src/finmath/training/kaggle_train.py#L21)
+*Source review.* [Preflight constants](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/training/preflight.py#L17) · [Selection grid](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/validation_selection.py#L14) · [Staging checks](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/kaggle_kernel.py#L232) · [Trainer imports](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/training/kaggle_train.py#L21)
 
 ### C02 · Medium · Python CI skips the actual neural optimization and several numerical checks
 
@@ -249,7 +249,7 @@ The workflow installs the release group. PyTorch is optional, and the default py
 
 Add a CPU job that runs the bounded training fixture, risk tests and checkpoint/order parity check. GPU access is unnecessary for these controls.
 
-*Reproduced.* [CI job](.github/workflows/ci.yml#L59) · [Pytest selection](pyproject.toml#L48) · [Training test import](tests/training/test_kaggle_train.py#L19) · [Parity verifier](scripts/verify_checkpoint_order_parity.py)
+*Reproduced.* [CI job](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/.github/workflows/ci.yml#L59) · [Pytest selection](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/pyproject.toml#L48) · [Training test import](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/tests/training/test_kaggle_train.py#L19) · [Parity verifier](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/scripts/verify_checkpoint_order_parity.py)
 
 ### C03 · Medium · The Rust compiler used to produce research artifacts is unpinned
 
@@ -257,7 +257,7 @@ Rust CI updates to the current stable channel. Research smoke builds with the ru
 
 Pin the release toolchain across both workflows and record compiler, target and build profile with the artifact.
 
-*Source review. No compiler-induced numerical difference was established.* [Rust checks](.github/workflows/rust-checks.yml#L42) · [Research smoke](.github/workflows/research-smoke.yml#L30) · [Executable provenance](src/finmath/experiments/registry.py#L248)
+*Source review. No compiler-induced numerical difference was established.* [Rust checks](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/.github/workflows/rust-checks.yml#L42) · [Research smoke](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/.github/workflows/research-smoke.yml#L30) · [Executable provenance](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/experiments/registry.py#L248)
 
 ### C04 · Medium · Submission packaging checks file structure more thoroughly than research content
 
@@ -265,7 +265,7 @@ The local packager accepted a scenario containing `NaN` and a one-column results
 
 Validate finite scenario fields against the simulator contract and define the public table schema and its link to the approved analysis. Publication CI separately opens both PDFs using Poppler.
 
-*Reproduced locally.* [Scenario and table checks](scripts/package_research_release.py#L44) · [Package assembly](scripts/package_research_release.py#L70) · [Publication checks](.github/workflows/research-release.yml#L27)
+*Reproduced locally.* [Scenario and table checks](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/scripts/package_research_release.py#L44) · [Package assembly](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/scripts/package_research_release.py#L70) · [Publication checks](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/.github/workflows/research-release.yml#L27)
 
 ### C05 · Low · The high-precision finance oracle is difficult to refresh independently
 
@@ -273,7 +273,7 @@ The checked-in extreme-value fixture names mpmath 1.3.0, its integral and precis
 
 Retain a development-only reference generator and its invocation. Verify that it regenerates the values at both declared precisions.
 
-*Source review.* [Fixture provenance](tests/fixtures/black-scholes-finite-extremes.json#L2) · [Consumer](tests/finance/test_black_scholes.py)
+*Source review.* [Fixture provenance](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/tests/fixtures/black-scholes-finite-extremes.json#L2) · [Consumer](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/tests/finance/test_black_scholes.py)
 
 ### C06 · Low · Some onboarding material describes an older workflow
 
@@ -281,7 +281,7 @@ The accounting guide calls Python/DL reference reconciliation pending, although 
 
 Point to the local parity command, describe the actual remaining coverage, and derive the metadata example from the supported generator.
 
-*Source review. The local parity command passed.* [Accounting guide](docs/architecture/accounting.md#L40) · [Finance reference](docs/finance-reference.md#L173) · [Checkpoint guide](docs/architecture/strategy-integration.md#L95) · [Kaggle example](kaggle/templates/kernel-metadata.json.example#L10) · [Metadata generator](src/finmath/kaggle_kernel.py#L210)
+*Source review. The local parity command passed.* [Accounting guide](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/docs/architecture/accounting.md#L40) · [Finance reference](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/docs/finance-reference.md#L173) · [Checkpoint guide](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/docs/architecture/strategy-integration.md#L95) · [Kaggle example](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/kaggle/templates/kernel-metadata.json.example#L10) · [Metadata generator](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/kaggle_kernel.py#L210)
 
 ### C07 · Low · Some validation commands can hide a failure or omit a dependency
 
@@ -289,7 +289,7 @@ Both four-job shell loops use `|| break`. A failed stage stops iteration, but th
 
 Preserve the failing exit status in the batch recipe and use the locked release-group command from the training guide.
 
-*Shell behavior reproduced. Dependency confirmed by source review.* [Batch loops](docs/validation-workflow.md#L28) · [Freeze command](docs/freeze-fixture.md#L64) · [Replay reader](src/finmath/data_release.py#L169) · [Working command](docs/kaggle-training-workflow.md#L101)
+*Shell behavior reproduced. Dependency confirmed by source review.* [Batch loops](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/docs/validation-workflow.md#L28) · [Freeze command](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/docs/freeze-fixture.md#L64) · [Replay reader](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/data_release.py#L169) · [Working command](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/docs/kaggle-training-workflow.md#L101)
 
 ### C08 · Low · The architecture guide mixes proposed paths with current entry points
 
@@ -297,7 +297,7 @@ The blueprint lists `tests/trading_day.rs` and `tests/replay.rs`, and assigns de
 
 Keep the historical design, but link its responsibilities to the actual entry points from the documentation index.
 
-*Source review.* [Proposed tree](docs/architecture/blueprint.md#L14) · [Library](crates/market-sim/src/lib.rs#L3) · [Executable](crates/market-sim/examples/run_scenario.rs#L15)
+*Source review.* [Proposed tree](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/docs/architecture/blueprint.md#L14) · [Library](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/src/lib.rs#L3) · [Executable](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/crates/market-sim/examples/run_scenario.rs#L15)
 
 ### C09 · Medium · Handoff and freeze verification depend on one another
 
@@ -305,7 +305,7 @@ Handoff imports freeze helpers and calls the freeze loader. The loader imports i
 
 Move the versioned evidence readers and pure checks behind a public module used by both stages. Keep orchestration and filesystem publication in their existing entry points.
 
-*Source review.* [Handoff imports](src/finmath/market_handoff.py#L22) · [Freeze callback](src/finmath/freeze_fixture.py#L192) · [Cell helper imports](scripts/prepare_market_cell.py#L8)
+*Source review.* [Handoff imports](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/market_handoff.py#L22) · [Freeze callback](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/src/finmath/freeze_fixture.py#L192) · [Cell helper imports](https://github.com/incRED1bl/Deep-Hedging/blob/1ad6b59c033da9bcb34718cc9e2ec381ead8684c/scripts/prepare_market_cell.py#L8)
 
 ## Coverage and verification
 
