@@ -455,6 +455,60 @@ fn terminal_pnl_uses_explicit_marks_for_both_counterparties() {
 }
 
 #[test]
+fn cohort_pnl_nets_all_counterparties_and_checks_marks_outside_the_cohort() {
+    let mut ledger = ledger();
+    ledger.issue_call(make_call(0, money(2))).unwrap();
+    // BUYER owns two calls and also sells one to OTHER.
+    for (id, buyer, seller, size) in [(1, BUYER, OTHER, 3), (2, OTHER, BUYER, 5)] {
+        let call = OptionContract::new(
+            ContractId::new(id),
+            buyer,
+            seller,
+            ContractSize::new(size).unwrap(),
+            price(10),
+            PremiumPerShare::new(money(0)).unwrap(),
+            TODAY,
+            TOMORROW,
+        )
+        .unwrap();
+        ledger.issue_call(call).unwrap();
+    }
+    let marks = BTreeMap::from([0, 1, 2].map(|id| {
+        (
+            ContractId::new(id),
+            PremiumPerShare::new(money(6 + id as i64)).unwrap(),
+        )
+    }));
+    let agents = [OTHER, SELLER, FEES, BUYER];
+    let expected: Vec<_> = agents
+        .iter()
+        .map(|&agent| {
+            (
+                agent,
+                ledger.pnl(agent, price(10), price(15), &marks).unwrap(),
+            )
+        })
+        .collect();
+    let value = |agents: &[AgentId]| {
+        ledger.cohort_pnl(agents, price(10), price(15), |call| {
+            Ok::<_, AccountingError>(marks[&call.id()])
+        })
+    };
+    assert_eq!(value(&agents), Ok(expected));
+    let missing = AgentId::new(100);
+    assert_eq!(
+        value(&[missing]),
+        Err(AccountingError::UnknownAgent(missing))
+    );
+    assert_eq!(
+        ledger.cohort_pnl(&[FEES], price(10), price(15), |_| {
+            Ok(PremiumPerShare::new(foreign()).unwrap())
+        }),
+        Err(AccountingError::Domain(DomainError::CurrencyMismatch))
+    );
+}
+
+#[test]
 fn replay_rejects_inconsistent_postings() {
     let mut ledger = ledger();
     let opening_count = ledger.postings().len();
@@ -718,6 +772,22 @@ fn pnl_nets_wide_stock_and_option_marks_before_converting_to_money() {
     assert_eq!(
         ledger.pnl(SELLER, price(2), price(3), &marks),
         Ok(money(i64::MAX - 1))
+    );
+    assert_eq!(
+        ledger.cohort_pnl(&[BUYER, SELLER], price(2), price(3), |call| {
+            Ok::<_, AccountingError>(marks[&call.id()])
+        }),
+        Ok(vec![
+            (BUYER, money(-i64::MAX)),
+            (SELLER, money(i64::MAX - 1))
+        ])
+    );
+    // The full unoffset option value is too large to report in cash units.
+    assert_eq!(
+        ledger.cohort_pnl(&[BUYER], price(2), price(2), |call| {
+            Ok(marks[&call.id()])
+        }),
+        Err(OVERFLOW)
     );
 }
 
