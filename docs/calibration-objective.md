@@ -27,8 +27,11 @@ loss разрешается по идентификатору кандидата
 
 Сетка параметров должна оставаться небольшой и фиксироваться до подбора.
 Первые кандидаты для согласования — масштабы публичной фундаментальной и
-частной компонент сигналов. Исходные коэффициенты пока заданы в коде рынка.
-Для grid run их нужно вынести в проверяемую конфигурацию и закрепить единицы.
+частной компонент сигналов.
+
+Version 1 scenarios accept a `shock_scales` object for these four amplitudes.
+The opening journal records their effective values for each candidate.
+[Field names, units and defaults](architecture/market-dynamics.md#decisions-at-the-opening-step)
 
 | Группа параметров | Основание |
 | --- | --- |

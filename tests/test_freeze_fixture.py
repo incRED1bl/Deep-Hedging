@@ -10,15 +10,17 @@ import struct
 from dataclasses import replace
 from itertools import product
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 
 from finmath.freeze_fixture import load_fixture, load_frozen
+from finmath.hedge_diagnostics import HedgeDay, HedgeTrace, render_figure
 from finmath.market_handoff import (
     _bytes,
     _execution_orders,
     _make_plan,
+    _match_release_config,
     _plan_provenance,
     _verify_execution,
     _verify_run,
@@ -26,6 +28,28 @@ from finmath.market_handoff import (
 )
 from finmath.market_source import CELL_DIRECTORY, SOURCE_NAME, write_market_source
 from finmath.metrics import DailyMarketRecord, summarize_run
+
+_MOCK_FIGURE_TRACE = HedgeTrace(
+    160, 30000, 0.0, 10_000, (HedgeDay(500, 30, 0, 0), HedgeDay(501, 31, 1, 0))
+)
+
+
+def test_handoff_requires_the_pinned_replay_market_shock_scales(tmp_path):
+    fixture = Path(__file__).resolve().parents[1] / "crates/market-sim/tests/fixtures"
+    config = json.loads((fixture / "integrated-scenario.json").read_bytes())
+    original = {
+        "public_fundamental": 0.015,
+        "fundamentalist_private": 0.008,
+        "trend_private": 0.008,
+        "noise_private": 0.012,
+    }
+    (tmp_path / "simulation-config.json").write_text(json.dumps(config))
+    _match_release_config(config | {"shock_scales": original}, tmp_path)
+    candidate = config | {"shock_scales": original | {"public_fundamental": 0.04}}
+    with pytest.raises(ValueError, match="shock_scales differs"):
+        _match_release_config(candidate, tmp_path)
+    (tmp_path / "simulation-config.json").write_text(json.dumps(candidate))
+    _match_release_config(candidate, tmp_path)
 
 
 def _write_json(path, data):
@@ -233,7 +257,7 @@ def _replay_paths(seeds):
         "strike": ("<f8", "d", (episode_count,), [100.0] * episode_count),
     }
     buffer = io.BytesIO()
-    with ZipFile(buffer, mode="w") as archive:
+    with ZipFile(buffer, mode="w", compression=ZIP_DEFLATED) as archive:
         for name, (dtype, format_code, shape, values) in arrays.items():
             header = repr({"descr": dtype, "fortran_order": False, "shape": shape}).encode()
             padding = -(10 + len(header) + 1) % 64
@@ -249,7 +273,12 @@ def _replay_paths(seeds):
 
 
 @pytest.fixture
-def research_bundle(bundle, tmp_path_factory, request, monkeypatch):
+def frozen_train_seeds():
+    return list(reversed(range(20_000, 30_000)))
+
+
+@pytest.fixture
+def research_bundle(bundle, tmp_path_factory, request, frozen_train_seeds, monkeypatch):
     # Exercise every policy and fee for one interactive seed. The planner tests cover all 50.
     monkeypatch.setattr("finmath.market_handoff.VALIDATION_SEEDS", (30000,))
     directory, manifest = bundle
@@ -263,12 +292,12 @@ def research_bundle(bundle, tmp_path_factory, request, monkeypatch):
     payloads = {
         "calibration.json": b'{"purpose":"fixture"}',
         "simulation-config.json": config_fixture.read_bytes(),
-        "train-seeds.json": b'["20000","20001"]',
+        "train-seeds.json": json.dumps(list(map(str, frozen_train_seeds))).encode(),
         "validation-seeds.json": json.dumps(list(map(str, validation_seeds))).encode(),
         "DATA_CARD.md": b"Synthetic provenance fixture",
     }
     if generation_mode == "exogenous_pretrain":
-        payloads["train-paths.npz"] = _replay_paths([20000, 20001])
+        payloads["train-paths.npz"] = _replay_paths(frozen_train_seeds)
         payloads["validation-paths.npz"] = _replay_paths(validation_seeds)
     for name, payload in payloads.items():
         (release / name).write_bytes(payload)
@@ -289,7 +318,9 @@ def research_bundle(bundle, tmp_path_factory, request, monkeypatch):
             "splits": {
                 split: {
                     "seeds_file": f"{split}-seeds.json",
-                    "episode_count": 2 if split == "train" else len(validation_seeds),
+                    "episode_count": len(
+                        frozen_train_seeds if split == "train" else validation_seeds
+                    ),
                 }
                 for split in ("train", "validation")
             },
@@ -317,7 +348,7 @@ def research_bundle(bundle, tmp_path_factory, request, monkeypatch):
                 "kaggle": manifest["kaggle"],
                 "dataset_manifest_sha256": release_manifest,
                 "checkpoint_epoch": 15,
-                "train_seeds": ["20000", "20001"],
+                "train_seeds": list(map(str, frozen_train_seeds)),
                 "validation_seeds": list(map(str, validation_seeds)),
             },
         ),
@@ -336,7 +367,39 @@ def research_bundle(bundle, tmp_path_factory, request, monkeypatch):
         payload = json.loads(path.read_bytes()) | updates
         if name == "run.json":
             payload["runtime"]["pytorch"] = "0.0.0-mock"
-            payload["config"]["epochs"] = 100
+            payload["config"].update(
+                epochs=100,
+                batch_episodes_per_commission=256,
+                shuffle_seed=40000,
+                risk_aversion=50,
+                horizon=20,
+                normalization_split="train",
+                optimizer="Adam",
+                fill_model="continuous_lot_full_fill_next_close",
+                adam_defaults={
+                    "lr": 0.0003,
+                    "betas": [0.9, 0.999],
+                    "eps": 1e-8,
+                    "weight_decay": 0,
+                    "amsgrad": False,
+                    "maximize": False,
+                    "capturable": False,
+                    "differentiable": False,
+                },
+                replay_terms={
+                    "commission": 0.001,
+                    "size_shares": 1,
+                    "days_per_year": 252,
+                    "annual_funding_rate": 0,
+                    "max_order_shares": 1,
+                    "max_position_shares": 500,
+                },
+                replay_instrument={
+                    "lot_size_micros": 10000,
+                    "cash_decimal_places": 8,
+                    "tick_value_per_share": 1000000,
+                },
+            )
         if name == "selection.json":
             model = payload["model"]
             model["epoch"] = 15
@@ -375,9 +438,6 @@ def research_bundle(bundle, tmp_path_factory, request, monkeypatch):
             }
         manifest["files"][name] = _write_json(path, payload)
 
-    figure = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
-    (directory / "positions-and-trades.svg").write_bytes(figure)
-    manifest["files"]["positions-and-trades.svg"] = hashlib.sha256(figure).hexdigest()
     manifest["files"]["dataset-pin.json"] = _write_json(
         directory / "dataset-pin.json",
         {
@@ -602,6 +662,15 @@ def _mock_interactive_transfer(directory, manifest, release_files):
     actions["records"] = records
     files["actions.json"] = _write_json(action_path, actions)
     figure = "positions-and-trades.svg"
+    figure_data = render_figure(
+        _MOCK_FIGURE_TRACE,
+        label=records[0]["scenario_id"],
+        measurements=("positions", "trades"),
+        opening_anchor=True,
+        suffix=".svg",
+    )
+    (directory / figure).write_bytes(figure_data)
+    files[figure] = hashlib.sha256(figure_data).hexdigest()
     source_path = directory / "market-source.json"
     files[source_path.name] = _write_json(
         source_path,
@@ -692,6 +761,22 @@ def test_freeze_loads_indexed_source_and_detects_per_cell_tampering(research_bun
     evidence["source_sha256"] = manifest["files"][path.name]
     manifest["files"][report.name] = _write_json(report, evidence)
     _load_research(research_bundle)
+
+    # A well-formed SVG with updated digests must still match its cell's sampled executions.
+    figure = directory / evidence["figures"][0]
+    original_figure = figure.read_bytes()
+    figure.write_bytes(original_figure.replace(b"</svg>", b"<!-- changed --></svg>"))
+    assert figure.read_bytes() != original_figure
+    digest = hashlib.sha256(figure.read_bytes()).hexdigest()
+    evidence["artifact_sha256"][figure.name] = manifest["files"][figure.name] = digest
+    manifest["files"][report.name] = _write_json(report, evidence)
+    with pytest.raises(ValueError, match="figure differs from the sampled market executions"):
+        _load_research(research_bundle)
+    figure.write_bytes(original_figure)
+    digest = hashlib.sha256(original_figure).hexdigest()
+    evidence["artifact_sha256"][figure.name] = manifest["files"][figure.name] = digest
+    manifest["files"][report.name] = _write_json(report, evidence)
+
     last = cells / (entries[-1]["scenario_id"] + ".json")
     with last.open("ab") as stream:
         stream.write(b" ")
@@ -786,6 +871,50 @@ def test_loads_research_contract_with_mock_provenance(research_bundle):
     model = _load_research(research_bundle)
     [fraction] = model.target_fractions([[0.1, 10 / 252, 0.2, 0.3, 1, 0.004]])
     assert 0 < fraction < 1
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("risk_aversion", 1, "risk_aversion"),
+        ("normalization_split", "validation", "normalization_split"),
+        ("batch_episodes_per_commission", 1, "batch_size"),
+        ("shuffle_seed", 40001, "shuffle_seed"),
+        ("epochs", 99, "epochs"),
+        ("epochs", 95, "epochs"),
+        ("commissions", [False, 0.0005, 0.001, 0.002, 0.004], "commissions"),
+        ("horizon", 19, "horizon"),
+        ("optimizer", "SGD", "optimizer"),
+        ("adam_defaults.betas", [0.8, 0.99], "Adam"),
+        ("adam_defaults.lr", 0.001, "Adam"),
+        ("adam_defaults.maximize", True, "Adam"),
+        ("adam_defaults.foreach", True, "Adam"),
+        ("adam_defaults.fused", True, "Adam"),
+        ("adam_defaults.decoupled_weight_decay", True, "Adam"),
+        ("fill_model", "same_close", "fill_model"),
+        ("replay_terms.max_order_shares", 2, "replay_terms"),
+        ("replay_terms.size_shares", True, "replay_terms"),
+        ("replay_instrument.lot_size_micros", 5000, "replay_instrument"),
+    ],
+)
+def test_research_rejects_repinned_training_recipe(research_bundle, field, value, message):
+    directory, manifest, _ = research_bundle
+    path = directory / "run.json"
+    run = json.loads(path.read_bytes())
+    config = run["config"]
+    *parents, field = field.split(".")
+    for key in parents:
+        config = config[key]
+    config[field] = value
+    manifest["files"][path.name] = _write_json(path, run)
+    with pytest.raises(ValueError, match=message):
+        _load_research(research_bundle)
+
+
+@pytest.mark.parametrize("frozen_train_seeds", [range(20_000, 29_999)], ids=["missing-29999"])
+def test_research_rejects_incomplete_training_split_even_when_run_matches_release(research_bundle):
+    with pytest.raises(ValueError, match="all 10000 seeds"):
+        _load_research(research_bundle)
 
 
 @pytest.mark.parametrize("research_bundle", ["interactive_seeded"], indirect=True)
@@ -1036,6 +1165,20 @@ def test_research_requires_the_pinned_calibration(research_bundle):
             lambda e: next(iter(e["figure_windows"].values())).update(last_step=2501),
             "invalid validation figure window",
         ),
+        (
+            lambda e: next(iter(e["figure_windows"].values())).update(last_step=502),
+            "missing figure observation",
+        ),
+        (
+            lambda e: next(iter(e["figure_windows"].values())).update(hedger_id=161),
+            "missing figure observation",
+        ),
+        (
+            lambda e: next(iter(e["figure_windows"].values())).update(
+                scenario_id="validation-30000-bs-0bps"
+            ),
+            "differs from the sampled market",
+        ),
     ],
 )
 def test_full_market_transfer_rejects_mismatches(research_bundle, modify, reason):
@@ -1080,6 +1223,17 @@ def _replace_sample_with_five_lot_fill(row):
         (
             lambda row: row["opening"]["metadata"]["policy"].update(method="band"),
             "original market opening differ",
+        ),
+        (
+            lambda row: row["opening"]["metadata"].update(
+                shock_scales={
+                    "public_fundamental": 0.04,
+                    "fundamentalist_private": 0.008,
+                    "trend_private": 0.008,
+                    "noise_private": 0.012,
+                }
+            ),
+            "opening differs from the effective config",
         ),
         (lambda row: row["observations"][0].update(closing_lots=30), "booked execution sample"),
         (
@@ -1613,20 +1767,27 @@ def test_research_rejects_relabelled_fixture_without_original_runner_source(rese
         _load_research(research_bundle)
 
 
-def test_research_rejects_text_with_a_figure_extension(research_bundle):
+@pytest.mark.parametrize(
+    "contents, error",
+    [
+        ("arbitrary text", "file contents do not match"),
+        ('<svg xmlns="http://www.w3.org/2000/svg"/>', "differs from the sampled market"),
+    ],
+)
+def test_research_rejects_unrelated_figure_contents(research_bundle, contents, error):
     directory, manifest, _ = research_bundle
     figure = directory / "positions-and-trades.svg"
-    figure.write_text("arbitrary text", encoding="utf-8")
+    figure.write_text(contents, encoding="utf-8")
     manifest["files"][figure.name] = hashlib.sha256(figure.read_bytes()).hexdigest()
     evidence_path = directory / "interactive-validation.json"
     evidence = json.loads(evidence_path.read_bytes())
     evidence["artifact_sha256"][figure.name] = manifest["files"][figure.name]
     manifest["files"][evidence_path.name] = _write_json(evidence_path, evidence)
-    with pytest.raises(ValueError, match="file contents do not match"):
+    with pytest.raises(ValueError, match=error):
         _load_research(research_bundle)
 
 
-def test_load_frozen_rejects_a_repinned_png_header(research_bundle):
+def test_load_frozen_checks_png_against_the_sampled_executions(research_bundle):
     directory, manifest, _ = research_bundle
     files = manifest["files"]
     report_path = directory / "interactive-validation.json"
@@ -1646,8 +1807,32 @@ def test_load_frozen_rejects_a_repinned_png_header(research_bundle):
         report["artifact_sha256"][png.name] = files[png.name]
         files[report_path.name] = _write_json(report_path, report)
 
-    save_png(image)
+    def render(trace):
+        return render_figure(
+            trace,
+            label=report["figure_windows"][png.name]["scenario_id"],
+            measurements=("positions", "trades"),
+            opening_anchor=True,
+            suffix=".png",
+        )
+
+    canonical = render(_MOCK_FIGURE_TRACE)
+    # A handoff generated on macOS must regenerate byte-for-byte on the Linux CI runner.
+    assert hashlib.sha256(canonical).hexdigest() == (
+        "79e3826c18939da25d7286a150dcae394ac5511db15e48c6c89dc624cd25a80d"
+    )
+    save_png(canonical)
     _load_research(research_bundle)
+    wrong_trace = HedgeTrace(
+        160, 30000, 0.0, 10_000, (HedgeDay(500, 30, 0, 0), HedgeDay(501, 29, 0, 1))
+    )
+    save_png(render(wrong_trace))
+    with pytest.raises(ValueError, match="differs from the sampled market"):
+        _load_research(research_bundle)
+
+    save_png(image)
+    with pytest.raises(ValueError, match="differs from the sampled market"):
+        _load_research(research_bundle)
     save_png(image[:16])
     with pytest.raises(ValueError, match="file contents do not match"):
         _load_research(research_bundle)

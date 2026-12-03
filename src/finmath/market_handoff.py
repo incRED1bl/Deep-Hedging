@@ -15,7 +15,7 @@ from xml.etree import ElementTree
 from zipfile import BadZipFile
 
 from finmath.data_release import parse_finite_json, read_seeds, sha256_file, verify_release
-from finmath.experiments.market_fixture import POLICY_ARGUMENTS
+from finmath.experiments.market_fixture import POLICY_ARGUMENTS, effective_shock_scales
 from finmath.experiments.registry import POLICIES
 from finmath.finance import Instrument
 from finmath.finance.accounting import SHARE_SCALE
@@ -28,6 +28,7 @@ from finmath.freeze_fixture import (
     SHA256,
     VALIDATION_SEEDS,
 )
+from finmath.hedge_diagnostics import HedgeDay, HedgeTrace, render_figure
 from finmath.market_source import SOURCE_NAME, source_rows, stage_market_source
 from finmath.metrics import ContractOutcome, RunMetricsRow, aggregate_contract_errors
 from finmath.png import is_readable_png
@@ -116,6 +117,8 @@ def _config(data: bytes) -> dict:
 
 def _match_release_config(config: dict, release: Path) -> None:
     released = _object(_file(release / "simulation-config.json"), "simulation-config.json")
+    if effective_shock_scales(config) != effective_shock_scales(released):
+        raise ValueError("market config shock_scales differs from the pinned release")
     for field in (
         "instrument",
         "limits",
@@ -601,6 +604,7 @@ def _opening(source: dict, cell: dict, config: dict) -> dict:
         opening["step"] != 0
         or opening["close_ticks"] != instrument["initial_close_ticks"]
         or metadata["seed"] != int(cell["seed"])
+        or effective_shock_scales(metadata) != effective_shock_scales(config)
         or any(
             metadata[field] != config[field]
             for field in (
@@ -957,9 +961,38 @@ def _valid_figure(name: str, data: bytes) -> bool:
     return root.tag in {"svg", "{http://www.w3.org/2000/svg}svg"}
 
 
-def _verify_figures(evidence: dict, files: dict, cells: dict, config: dict) -> None:
+def _figure_trace(window: dict, cell: dict, observations: dict, config: dict) -> HedgeTrace:
+    agent = window["hedger_id"]
+    first, last = window["first_step"], window["last_step"]
+    anchor = first == config["burn_in_days"]
+    days = []
+    # Decisions at close t book their fills and closing balance in auction t+1.
+    for step in range(first if anchor else first - 1, last):
+        record = observations.get((step, agent))
+        if record is None:
+            raise ValueError(f"{cell['scenario_id']}: missing figure observation {(step, agent)}")
+        if anchor and step == first:
+            days.append(HedgeDay(step, record["opening_lots"], 0, 0))
+        if days and days[-1].closing_lots != record["opening_lots"]:
+            raise ValueError(
+                f"{cell['scenario_id']}: discontinuous figure position at close {step}"
+            )
+        bought = sum(fill["lots"] for fill in record["fills"] if fill["buyer"] == agent)
+        sold = sum(fill["lots"] for fill in record["fills"] if fill["seller"] == agent)
+        days.append(HedgeDay(step + 1, record["closing_lots"], bought, sold))
+    return HedgeTrace(
+        agent,
+        int(cell["seed"]),
+        cell["requested"]["one_way_commission"],
+        config["instrument"]["lot_size_micros"],
+        tuple(days),
+    )
+
+
+def _figure_windows_by_cell(evidence: dict, files: dict, cells: dict, config: dict) -> dict:
     windows = evidence["figure_windows"]
     fields = set()
+    by_cell = defaultdict(dict)
     if windows.keys() != set(evidence["figures"]):
         raise ValueError("positions and trades figure windows must cover the declared figures")
     for name, window in windows.items():
@@ -983,9 +1016,29 @@ def _verify_figures(evidence: dict, files: dict, cells: dict, config: dict) -> N
             raise ValueError(f"{name}: invalid validation figure window")
         if not _valid_figure(name, files[name]):
             raise ValueError(f"{name}: file contents do not match the declared PNG or SVG format")
+        by_cell[window["scenario_id"]][name] = window
         fields.update(kinds)
     if fields != {"positions", "trades"}:
         raise ValueError("missing interactive validation artifacts: positions and trades figures")
+    return by_cell
+
+
+def _verify_figures(
+    windows: dict, files: dict, cell: dict, config: dict, observations: dict
+) -> None:
+    for name, window in windows.items():
+        trace = _figure_trace(window, cell, observations, config)
+        expected = render_figure(
+            trace,
+            label=cell["scenario_id"],
+            measurements=tuple(window["measurements"]),
+            opening_anchor=window["first_step"] == config["burn_in_days"],
+            suffix=Path(name).suffix,
+        )
+        if files[name] != expected:
+            raise ValueError(
+                f"{name}: figure differs from the sampled market executions and positions"
+            )
 
 
 def verify_interactive_transfer(
@@ -1071,6 +1124,7 @@ def verify_interactive_transfer(
             )
         actions[identifier][key] = action
 
+    windows_by_cell = _figure_windows_by_cell(evidence, files, cells, config)
     journal_digests = set()
     for row in source_rows(source, cell_directory):
         identifier = row["scenario_id"]
@@ -1081,6 +1135,9 @@ def verify_interactive_transfer(
             raise ValueError(f"{identifier}: invalid or reused original journal SHA256")
         journal_digests.add(digest)
         observations = _verify_run(by_id.pop(identifier), row, cells[identifier], config)
+        _verify_figures(
+            windows_by_cell.get(identifier, {}), files, cells[identifier], config, observations
+        )
         if identifier in dl_ids:
             cell_actions = actions.pop(identifier, {})
             if observations.keys() != cell_actions.keys():
@@ -1091,7 +1148,6 @@ def verify_interactive_transfer(
                 _execution_orders(action, observations[key], config)
     if by_id:
         raise ValueError(f"missing {len(by_id)} original market cells, first is {min(by_id)}")
-    _verify_figures(evidence, files, cells, config)
 
 
 def main(argv: list[str] | None = None) -> None:

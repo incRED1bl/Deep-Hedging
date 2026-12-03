@@ -95,6 +95,7 @@ def run_demo(output: Path) -> None:
             executable,
             "--simulator-commit",
             commit,
+            "--record-build-info",
             "--hedge-orders",
             "--limit",
             str(len(DEMO_SEEDS) * len(registry.POLICIES) * len(registry.COST_BPS)),

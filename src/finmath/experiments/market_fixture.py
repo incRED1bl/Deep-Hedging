@@ -4,6 +4,7 @@
 import json
 import math
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,13 +12,40 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from finmath.market_journal import journal_days
-from finmath.metrics import METRICS_SCHEMA_VERSION, RunMetricsRow, realized_volatility
+from finmath.metrics import (
+    METRICS_SCHEMA_VERSION,
+    RunMetricsRow,
+    realized_volatility,
+    validate_no_trade_close,
+)
 
 if TYPE_CHECKING:
     from finmath.experiments.registry import Run
 
 POLICY_ARGUMENTS = {"bs": "bs", "leland": "leland", "band": "band", "dl": "neural"}
 FIXTURE_BAND_HALF_WIDTH = 0.05
+
+
+# Schema-v1 files written before shock scales were configurable used these four amplitudes.
+_DEFAULT_SHOCK_SCALES = {
+    "public_fundamental": 0.015,
+    "fundamentalist_private": 0.008,
+    "trend_private": 0.008,
+    "noise_private": 0.012,
+}
+
+
+def effective_shock_scales(settings: dict) -> dict[str, float]:
+    scales = settings.get("shock_scales", _DEFAULT_SHOCK_SCALES)
+    if (
+        not isinstance(scales, dict)
+        or scales.keys() != _DEFAULT_SHOCK_SCALES.keys()
+        or any(
+            type(v) not in (int, float) or not 0 <= v <= sys.float_info.max for v in scales.values()
+        )
+    ):
+        raise ValueError("invalid shock_scales in v1 market configuration")
+    return {key: float(value) for key, value in scales.items()}
 
 
 def _integer(value: object, label: str, *, minimum: int | None = None) -> int:
@@ -204,6 +232,7 @@ def summarize_journal(
 
     daily = []
     closes = []
+    previous_close = instrument["initial_close_ticks"]
     for step, entry in enumerate(journal_days(directory, final_step, complete=True)):
         included = step > burn_in
         if entry["included_in_metrics"] is not included:
@@ -211,6 +240,8 @@ def summarize_journal(
         close = _integer(entry["close_ticks"], "close ticks", minimum=1)
         if step == 0:
             metadata = entry["metadata"]
+            if effective_shock_scales(metadata) != effective_shock_scales(config):
+                raise ValueError("journal opening metadata: shock_scales differs from the scenario")
             for key in (
                 "seed",
                 "one_way_commission",
@@ -249,16 +280,18 @@ def summarize_journal(
         if diagnostics is not None:
             diagnostics.record(step, entry["postings"])
             diagnostics.record_hedge_orders(step, entry)
+        fills = [p for p in entry["postings"] if p["type"] == "fill"]
+        lots = _integer(entry["traded_lots"], "traded lots", minimum=0)
+        if lots != sum(_integer(fill["lots"], "filled lots", minimum=1) for fill in fills):
+            raise ValueError(f"journal {step}: traded lots differ from bilateral fills")
+        validate_no_trade_close(step, previous_close, close, lots)
+        previous_close = close
         if observe_day is not None:
             observe_day(entry)
         if step >= burn_in:
             closes.append(close)
         if not included:
             continue
-        fills = [p for p in entry["postings"] if p["type"] == "fill"]
-        lots = _integer(entry["traded_lots"], "traded lots", minimum=0)
-        if lots != sum(_integer(fill["lots"], "filled lots", minimum=1) for fill in fills):
-            raise ValueError(f"journal {step}: traded lots differ from bilateral fills")
         fees = 2 * sum(
             _money_units(fill["fee_per_side"], quote_currency, minimum=0) for fill in fills
         )
