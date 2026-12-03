@@ -245,7 +245,9 @@ def _replay_paths(seeds):
 
 
 @pytest.fixture
-def research_bundle(bundle, tmp_path_factory, request):
+def research_bundle(bundle, tmp_path_factory, request, monkeypatch):
+    # Exercise every policy and fee for one interactive seed. The planner tests cover all 50.
+    monkeypatch.setattr("finmath.market_handoff.VALIDATION_SEEDS", (30000,))
     directory, manifest = bundle
     release = tmp_path_factory.mktemp("release")
     generation_mode = getattr(request, "param", "exogenous_pretrain")
@@ -419,6 +421,21 @@ def _mock_interactive_transfer(directory, manifest, release_files):
     runs = []
     source_rows = []
     checkpoint_text = (directory / "checkpoint.json").read_text()
+    # Each seller writes a fresh 20-day call at its own phase in the rotation.
+    contracts = [
+        {
+            "id": 40 * issue + seller_index,
+            "issued_at": issue,
+            "expires_at": issue + 20,
+            "size_shares": 1,
+            "issue_close_ticks": 10_000,
+            "settled": True,
+            "net_pnl_cash_units": (1 if seller_index < 20 else -1) * 1_000_000_000,
+        }
+        for seller_index in range(40)
+        for issue in range(500 + seller_index % 20, 2481, 20)
+    ]
+    assert len(contracts) == 3962
     for cell in plan["cells"]:
         identifier = cell["scenario_id"]
         fee = cell["cost_bps"]
@@ -517,25 +534,14 @@ def _mock_interactive_transfer(directory, manifest, release_files):
             "effective_config_json": _bytes(effective).decode(),
             "observations": [sample],
             "journal_sha256": hashlib.sha256(identifier.encode()).hexdigest(),
-            "contract_outcomes": [
-                {
-                    "id": index,
-                    "issued_at": 500 if index < 9 else 2480,
-                    "expires_at": 520 if index < 9 else 2500,
-                    "size_shares": 1,
-                    "issue_close_ticks": 10_000,
-                    "settled": True,
-                    "net_pnl_cash_units": (1 if index < 5 else -1) * 1_000_000_000,
-                }
-                for index in range(10)
-            ],
+            "contract_outcomes": contracts,
             "ledger_totals": {
                 "hedger_requested_lots": demand,
                 "hedger_unfilled_lots": demand - filled,
                 "hedger_commission_cash_units": booked_fee,
                 "hedger_equity_burn_in_cash_units": 0,
                 "hedger_equity_terminal_cash_units": 500_000_000,
-                "complete_contracts_count": 10,
+                "complete_contracts_count": len(contracts),
                 "positive_cost_fills": int(fee > 0) * filled,
                 "zero_booked_fee_fills": 0,
                 "full_fill_orders": int(filled == demand),
@@ -561,8 +567,8 @@ def _mock_interactive_transfer(directory, manifest, release_files):
             "net_pnl_observed": 5.0,
             "net_pnl_per_hedger": 0.125,
             "lifetime_net_pnl": 5.5,
-            "complete_contracts_count": 10,
-            "incomplete_contracts_excluded": 2,
+            "complete_contracts_count": len(contracts),
+            "incomplete_contracts_excluded": 1038,  # 1000 pre-window and 38 still open.
             "hedging_error_mean": 0.0,
             "hedging_error_rmse": 0.1,
             "hedging_error_tail_loss": 0.1,
@@ -980,7 +986,7 @@ def _replace_sample_with_five_lot_fill(row):
             "duplicate original observation",
         ),
         (
-            lambda row: row["contract_outcomes"][1].update(id=0),
+            lambda row: row["contract_outcomes"][1].update(id=row["contract_outcomes"][0]["id"]),
             "inconsistent completed contract accounting",
         ),
         (
@@ -1011,6 +1017,39 @@ def test_market_transfer_verifies_original_runner_records(research_bundle, modif
     ).hexdigest()
     manifest["files"][evidence_path.name] = _write_json(evidence_path, evidence)
     with pytest.raises(ValueError, match=reason):
+        _load_research(research_bundle)
+
+
+@pytest.mark.parametrize("defect", ["missing", "foreign_id", "swapped_dates"])
+def test_freeze_rejects_repinned_contract_rotation_defects(research_bundle, defect):
+    directory, manifest, _ = research_bundle
+    source_path = directory / "market-source.json"
+    report_path = directory / "interactive-validation.json"
+    source = json.loads(source_path.read_bytes())
+    report = json.loads(report_path.read_bytes())
+    booked, run = source["runs"][0], report["runs"][0]
+    assert booked["scenario_id"] == run["scenario_id"]
+    contracts = booked["contract_outcomes"]
+    if defect == "missing":
+        # Drop a call settling on the terminal close and reconcile every reported aggregate.
+        contracts.remove(next(record for record in contracts if record["id"] == 99_200))
+        booked["ledger_totals"]["complete_contracts_count"] = len(contracts)
+        run["metrics"].update(
+            complete_contracts_count=len(contracts), hedging_error_mean=0.1 / 3961
+        )
+    elif defect == "foreign_id":
+        contracts[0]["id"] = 20_001  # Seller 1 is due on step 501, not 500.
+    else:
+        first, second = contracts[:2]
+        for field in ("issued_at", "expires_at"):
+            first[field], second[field] = second[field], first[field]
+
+    files = manifest["files"]
+    files[source_path.name] = _write_json(source_path, source)
+    report["source_sha256"] = files[source_path.name]
+    run["source_record_sha256"] = hashlib.sha256(_bytes(booked)).hexdigest()
+    files[report_path.name] = _write_json(report_path, report)
+    with pytest.raises(ValueError, match="missing or inconsistent completed contract accounting"):
         _load_research(research_bundle)
 
 
