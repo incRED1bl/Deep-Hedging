@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from finmath.hedge_diagnostics import HedgeDay, main, read_hedge_trace, render_svg
-from finmath.market_handoff import _verify_figures
+from finmath.market_handoff import _figure_windows_by_cell, _verify_figures
 
 
 @pytest.fixture
@@ -83,6 +83,18 @@ def test_svg_is_reproducible_and_reports_executed_shares(journal: Path) -> None:
     assert "Step 8: 0.41 shares" in labels
     assert "Step 8: Sold 0.2 shares" in labels
     assert not any(label.startswith("Step 7: Sold") for label in labels)
+
+
+def test_chunk_trace_recovers_complete_days_before_torn_suffix(journal: Path) -> None:
+    expected = read_hedge_trace(journal, agent=160, start=6, end=8)
+    with (journal / "0000000000.jsonl").open("wb") as stream:
+        for path in sorted(journal.glob("*.json")):
+            stream.write(json.dumps(json.loads(path.read_bytes())).encode() + b"\n")
+            path.unlink()
+        stream.write(b'{"step":9')
+    assert read_hedge_trace(journal, agent=160, start=6, end=8) == expected
+    with pytest.raises(ValueError, match="incomplete"):
+        read_hedge_trace(journal, agent=160, start=6, end=9)
 
 
 def test_missing_day_before_window_fails(journal: Path) -> None:
@@ -177,19 +189,15 @@ def test_verify_separate_panels_from_the_journal_cli(journal, monkeypatch):
             "closing_lots": closing,
             "fills": day["postings"],
         }
-    args = (
-        {"figures": list(files), "figure_windows": windows},
-        files,
-        {
-            scenario: {
-                "scenario_id": scenario,
-                "seed": "1702",
-                "requested": {"one_way_commission": 0.001},
-            }
-        },
-        {"burn_in_days": 5, "observed_days": 3, "instrument": {"lot_size_micros": 10_000}},
-        {scenario: observations},
-    )
+    cell = {
+        "scenario_id": scenario,
+        "seed": "1702",
+        "requested": {"one_way_commission": 0.001},
+    }
+    config = {"burn_in_days": 5, "observed_days": 3, "instrument": {"lot_size_micros": 10_000}}
+    evidence = {"figures": list(files), "figure_windows": windows}
+    by_cell = _figure_windows_by_cell(evidence, files, {scenario: cell}, config)
+    args = (by_cell[scenario], files, cell, config, observations)
     _verify_figures(*args)
     observations[6, 160]["opening_lots"] = 60
     with pytest.raises(ValueError, match="discontinuous figure position at close 6"):

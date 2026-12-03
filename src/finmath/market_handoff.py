@@ -29,6 +29,7 @@ from finmath.freeze_fixture import (
     VALIDATION_SEEDS,
 )
 from finmath.hedge_diagnostics import HedgeDay, HedgeTrace, render_figure
+from finmath.market_source import SOURCE_NAME, source_rows, stage_market_source
 from finmath.metrics import ContractOutcome, RunMetricsRow, aggregate_contract_errors
 from finmath.png import is_readable_png
 from finmath.training.replay import _directional_target_lots, _shares, features
@@ -44,7 +45,6 @@ PROTOCOL_POPULATION = {
 }
 EVIDENCE_NAME = "interactive-validation.json"
 ACTIONS_NAME = "actions.json"
-SOURCE_NAME = "market-source.json"
 EVIDENCE_PURPOSE = "interactive_market_validation"
 
 
@@ -419,7 +419,7 @@ def finalize_freeze(
     files.update(_evidence_files(evidence, evidence_sha256, missing_source=missing_source))
     if not _matches(SHA256, market_source_sha256):
         raise ValueError("supply the independent SHA256 of the producer's market-source.json")
-    files[SOURCE_NAME] = _file(market_source, market_source_sha256)
+
     plan = _object(files[PLAN_NAME], PLAN_NAME)
     manifest = {
         "schema_version": 1,
@@ -431,7 +431,8 @@ def finalize_freeze(
         "normalization_sha256": preparation["normalization_sha256"],
         "calibration_sha256": plan["provenance"]["calibration_sha256"],
         "handoff_sha256": handoff_sha256,
-        "files": {name: _sha(data) for name, data in files.items()},
+        "files": {name: _sha(data) for name, data in files.items()}
+        | {SOURCE_NAME: market_source_sha256},
     }
 
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -441,6 +442,7 @@ def finalize_freeze(
         manifest_data = _bytes(manifest)
         manifest_sha256 = _sha(manifest_data)
         _write_files(staged, files | {"manifest.json": manifest_data})
+        stage_market_source(market_source, market_source_sha256, staged)
         load_frozen(staged, manifest_sha256, release)
         _check_destination(output, handoff, release, evidence)
         staged.rename(output)
@@ -987,11 +989,10 @@ def _figure_trace(window: dict, cell: dict, observations: dict, config: dict) ->
     )
 
 
-def _verify_figures(
-    evidence: dict, files: dict, cells: dict, config: dict, observations: dict
-) -> None:
+def _figure_windows_by_cell(evidence: dict, files: dict, cells: dict, config: dict) -> dict:
     windows = evidence["figure_windows"]
     fields = set()
+    by_cell = defaultdict(dict)
     if windows.keys() != set(evidence["figures"]):
         raise ValueError("positions and trades figure windows must cover the declared figures")
     for name, window in windows.items():
@@ -1015,25 +1016,34 @@ def _verify_figures(
             raise ValueError(f"{name}: invalid validation figure window")
         if not _valid_figure(name, files[name]):
             raise ValueError(f"{name}: file contents do not match the declared PNG or SVG format")
-        identifier = window["scenario_id"]
-        trace = _figure_trace(window, cells[identifier], observations[identifier], config)
+        by_cell[window["scenario_id"]][name] = window
+        fields.update(kinds)
+    if fields != {"positions", "trades"}:
+        raise ValueError("missing interactive validation artifacts: positions and trades figures")
+    return by_cell
+
+
+def _verify_figures(
+    windows: dict, files: dict, cell: dict, config: dict, observations: dict
+) -> None:
+    for name, window in windows.items():
+        trace = _figure_trace(window, cell, observations, config)
         expected = render_figure(
             trace,
-            label=identifier,
-            measurements=tuple(kinds),
-            opening_anchor=first == config["burn_in_days"],
+            label=cell["scenario_id"],
+            measurements=tuple(window["measurements"]),
+            opening_anchor=window["first_step"] == config["burn_in_days"],
             suffix=Path(name).suffix,
         )
         if files[name] != expected:
             raise ValueError(
                 f"{name}: figure differs from the sampled market executions and positions"
             )
-        fields.update(kinds)
-    if fields != {"positions", "trades"}:
-        raise ValueError("missing interactive validation artifacts: positions and trades figures")
 
 
-def verify_interactive_transfer(files: dict, manifest: dict, release: Path) -> None:
+def verify_interactive_transfer(
+    files: dict, manifest: dict, release: Path, *, cell_directory: Path | None = None
+) -> None:
     """Check that the frozen evidence accounts for the complete, originally planned transfer."""
     config = _config(files[CONFIG_NAME])
     _match_release_config(config, release)
@@ -1071,7 +1081,8 @@ def verify_interactive_transfer(files: dict, manifest: dict, release: Path) -> N
         raise ValueError("interactive validation artifact SHA256 differs from the frozen files")
     source = _object(files[SOURCE_NAME], SOURCE_NAME)
     if (
-        source.get("schema_version") != 1
+        type(source.get("schema_version")) is not int
+        or source["schema_version"] not in (1, 2)
         or source.get("purpose") != "interactive_market_runner_source"
         or source.get("split") != "validation"
         or source.get("fixture_only") is not False
@@ -1084,53 +1095,59 @@ def verify_interactive_transfer(files: dict, manifest: dict, release: Path) -> N
             "original research market source differs from the validated plan and executable"
         )
     cells = {cell["scenario_id"]: cell for cell in plan["cells"]}
-    source_runs = {}
-    journal_digests = set()
-    for row in source["runs"]:
-        identifier = row["scenario_id"]
-        if identifier in source_runs or identifier not in cells:
-            raise ValueError(f"duplicate or unexpected original market cell: {identifier}")
-        digest = row["journal_sha256"]
-        if not _matches(SHA256, digest) or digest in journal_digests:
-            raise ValueError(f"{identifier}: invalid or reused original journal SHA256")
-        journal_digests.add(digest)
-        source_runs[identifier] = row
-    if missing := sorted(cells.keys() - source_runs.keys()):
-        raise ValueError(f"missing {len(missing)} original market cells, first is {missing[0]}")
-    runs = evidence.get("runs")
+    reports = evidence.get("runs")
     by_id = {}
-    if not isinstance(runs, list):
+    if not isinstance(reports, list):
         raise ValueError("missing interactive validation artifacts: completed market cell reports")
-    for run in runs:
+    for run in reports:
         identifier = run["scenario_id"]
         if identifier in by_id or identifier not in cells:
             raise ValueError(f"duplicate or unexpected market cell: {identifier}")
-        by_id[identifier] = _verify_run(run, source_runs[identifier], cells[identifier], config)
+        by_id[identifier] = run
     if missing := sorted(cells.keys() - by_id.keys()):
         raise ValueError(f"missing {len(missing)} completed market cells, first is {missing[0]}")
 
-    actions = _object(files[ACTIONS_NAME], ACTIONS_NAME)
     dl_ids = {key for key, cell in cells.items() if cell["policy"] == "dl"}
     if set(evidence["scenario_ids"]) != dl_ids:
         raise ValueError("declared interactive scenarios must cover all 250 planned DL cells")
-    expected_actions = {(identifier, *key) for identifier in dl_ids for key in by_id[identifier]}
-    seen_actions = set()
-    for action in actions["records"]:
+    actions = defaultdict(dict)
+    for action in _object(files[ACTIONS_NAME], ACTIONS_NAME)["records"]:
         identifier = action["scenario_id"]
-        key = (identifier, action["observation_step"], action["hedger_id"])
+        key = (action["observation_step"], action["hedger_id"])
         if (
-            key in seen_actions
-            or key not in expected_actions
+            identifier not in dl_ids
+            or key in actions[identifier]
             or action["fee_bps"] != cells[identifier]["cost_bps"]
         ):
             raise ValueError(
                 f"{identifier}: duplicate or mismatched DL action scenario, observation or fee"
             )
-        seen_actions.add(key)
-        _execution_orders(action, by_id[identifier][key[1:]], config)
-    if seen_actions != expected_actions:
-        raise ValueError("DL action coverage differs from the original interactive observations")
-    _verify_figures(evidence, files, cells, config, by_id)
+        actions[identifier][key] = action
+
+    windows_by_cell = _figure_windows_by_cell(evidence, files, cells, config)
+    journal_digests = set()
+    for row in source_rows(source, cell_directory):
+        identifier = row["scenario_id"]
+        if identifier not in by_id:
+            raise ValueError(f"duplicate or unexpected original market cell: {identifier}")
+        digest = row["journal_sha256"]
+        if not _matches(SHA256, digest) or digest in journal_digests:
+            raise ValueError(f"{identifier}: invalid or reused original journal SHA256")
+        journal_digests.add(digest)
+        observations = _verify_run(by_id.pop(identifier), row, cells[identifier], config)
+        _verify_figures(
+            windows_by_cell.get(identifier, {}), files, cells[identifier], config, observations
+        )
+        if identifier in dl_ids:
+            cell_actions = actions.pop(identifier, {})
+            if observations.keys() != cell_actions.keys():
+                raise ValueError(
+                    "DL action coverage differs from the original interactive observations"
+                )
+            for key, action in cell_actions.items():
+                _execution_orders(action, observations[key], config)
+    if by_id:
+        raise ValueError(f"missing {len(by_id)} original market cells, first is {min(by_id)}")
 
 
 def main(argv: list[str] | None = None) -> None:

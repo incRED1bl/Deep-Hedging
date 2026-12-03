@@ -41,6 +41,7 @@ def prepare_cell(handoff: Path, handoff_sha256: str, scenario_id: str, output: P
     elif cell["policy"] == "band":
         argv.extend(["--band-width", str(requested["band_half_width"])])
 
+    argv.append("--chunked-journal")
     target.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=target.parent) as temp:
         draft = Path(temp) / "cell"

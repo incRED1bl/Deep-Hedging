@@ -5,6 +5,7 @@ import io
 import json
 import math
 import platform
+import shutil
 import struct
 from dataclasses import replace
 from itertools import product
@@ -23,7 +24,9 @@ from finmath.market_handoff import (
     _plan_provenance,
     _verify_execution,
     _verify_run,
+    finalize_freeze,
 )
+from finmath.market_source import CELL_DIRECTORY, SOURCE_NAME, write_market_source
 from finmath.metrics import DailyMarketRecord, summarize_run
 
 _MOCK_FIGURE_TRACE = HedgeTrace(
@@ -738,6 +741,130 @@ def _load_research(research_bundle):
     directory, manifest, release = research_bundle
     pin = _write_json(directory / "manifest.json", manifest)
     return load_frozen(directory, pin, release)
+
+
+def test_freeze_loads_indexed_source_and_detects_per_cell_tampering(research_bundle):
+    directory, manifest, _ = research_bundle
+    path = directory / "market-source.json"
+    index = json.loads(path.read_bytes())
+    cells = directory / "market-source-cells"
+    cells.mkdir()
+    entries = []
+    for row in reversed(index["runs"]):
+        identifier = row["scenario_id"]
+        digest = _write_json(cells / f"{identifier}.json", row)
+        entries.append({"scenario_id": identifier, "sha256": digest})
+    index.update(schema_version=2, runs=entries)
+    manifest["files"][path.name] = _write_json(path, index)
+    report = directory / "interactive-validation.json"
+    evidence = json.loads(report.read_bytes())
+    evidence["source_sha256"] = manifest["files"][path.name]
+    manifest["files"][report.name] = _write_json(report, evidence)
+    _load_research(research_bundle)
+
+    # A well-formed SVG with updated digests must still match its cell's sampled executions.
+    figure = directory / evidence["figures"][0]
+    original_figure = figure.read_bytes()
+    figure.write_bytes(original_figure.replace(b"</svg>", b"<!-- changed --></svg>"))
+    assert figure.read_bytes() != original_figure
+    digest = hashlib.sha256(figure.read_bytes()).hexdigest()
+    evidence["artifact_sha256"][figure.name] = manifest["files"][figure.name] = digest
+    manifest["files"][report.name] = _write_json(report, evidence)
+    with pytest.raises(ValueError, match="figure differs from the sampled market executions"):
+        _load_research(research_bundle)
+    figure.write_bytes(original_figure)
+    digest = hashlib.sha256(original_figure).hexdigest()
+    evidence["artifact_sha256"][figure.name] = manifest["files"][figure.name] = digest
+    manifest["files"][report.name] = _write_json(report, evidence)
+
+    last = cells / (entries[-1]["scenario_id"] + ".json")
+    with last.open("ab") as stream:
+        stream.write(b" ")
+    with pytest.raises(ValueError, match="SHA256 differs"):
+        _load_research(research_bundle)
+    # An error in the first cell must reach the verifier before it reads the broken last cell.
+    first_id = entries[0]["scenario_id"]
+    next(run for run in evidence["runs"] if run["scenario_id"] == first_id)["status"] = "failed"
+    manifest["files"][report.name] = _write_json(report, evidence)
+    with pytest.raises(ValueError, match=f"{first_id}: applied inputs"):
+        _load_research(research_bundle)
+
+
+def test_finalize_stages_indexed_cells_and_retries_after_bad_cell(
+    research_bundle, tmp_path_factory
+):
+    directory, manifest, release = research_bundle
+    work = tmp_path_factory.mktemp("transfer")
+    handoff = work / "handoff"
+    candidate = handoff / "candidate"
+    candidate.mkdir(parents=True)
+    evidence = work / "evidence"
+    evidence.mkdir()
+    files = manifest["files"]
+    plan_files = {name: files[name] for name in ("market-plan.json", "market-config.json")}
+    for name in plan_files:
+        shutil.copyfile(directory / name, handoff / name)
+    prepared_files = {}
+    for name in ("checkpoint.json", "run.json", "selection.json", "dataset-pin.json"):
+        shutil.copyfile(directory / name, candidate / name)
+        prepared_files[name] = files[name]
+    for name in ("submission.json", "provenance.json", "validation-pnl.json"):
+        prepared_files[name] = _write_json(candidate / name, {})
+    preparation_pin = _write_json(
+        candidate / "preparation.json",
+        {
+            "schema_version": 1,
+            "purpose": "validation_selected_candidate",
+            "final_test_included": False,
+            "files": prepared_files,
+            "normalization_sha256": manifest["normalization_sha256"],
+            "kaggle": manifest["kaggle"],
+        },
+    )
+    handoff_pin = _write_json(
+        handoff / "handoff.json",
+        {
+            "schema_version": 1,
+            "purpose": "selected_candidate_market_handoff",
+            "split": "validation",
+            "final_test_included": False,
+            "candidate_preparation_sha256": preparation_pin,
+            "files": plan_files,
+        },
+    )
+    producer = work / "producer"
+    source = json.loads((directory / SOURCE_NAME).read_bytes())
+    rows = source.pop("runs")
+    source_pin = write_market_source(producer, source, iter(rows))
+    report = json.loads((directory / "interactive-validation.json").read_bytes())
+    report["source_sha256"] = source_pin
+    report_pin = _write_json(evidence / "interactive-validation.json", report)
+    for name in ["actions.json", *report["figures"]]:
+        shutil.copyfile(directory / name, evidence / name)
+    output = work / "freeze"
+
+    def finalize():
+        return finalize_freeze(
+            handoff,
+            handoff_pin,
+            release,
+            evidence,
+            report_pin,
+            output,
+            market_source=producer / SOURCE_NAME,
+            market_source_sha256=source_pin,
+        )
+
+    last = producer / CELL_DIRECTORY / (rows[-1]["scenario_id"] + ".json")
+    original = last.read_bytes()
+    last.write_bytes(original + b"\n")
+    with pytest.raises(ValueError, match="SHA256 differs"):
+        finalize()
+    assert not output.exists()
+    last.write_bytes(original)
+    result = finalize()
+    last.unlink()
+    assert load_frozen(output, result["manifest_sha256"], release)
 
 
 def test_loads_research_contract_with_mock_provenance(research_bundle):

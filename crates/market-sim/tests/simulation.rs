@@ -536,6 +536,60 @@ fn fresh_directory_journal_persists_ledger_postings_and_terminal_mark() {
     fs::remove_dir_all(path).unwrap();
 }
 
+#[test]
+fn chunked_journal_preserves_day_bytes_and_retries_a_failed_rollover() {
+    let mut scenario = parse_scenario(SCENARIO).unwrap();
+    scenario.burn_in = TradingDays::new(1);
+    scenario.observed_days = TradingDays::new(128);
+    let policy = ClassicalPolicy::new(
+        ClassicalMethod::BlackScholes,
+        scenario.funding_rate,
+        scenario.trading_days_per_year,
+    )
+    .unwrap();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("market-chunks-{}-{nonce}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let daily_path = root.join("daily");
+    let mut daily = JsonDirectoryJournal::new(&daily_path)
+        .unwrap()
+        .with_hedge_orders();
+    Simulation::streaming(scenario, &policy, &SeededShocks, &mut daily)
+        .unwrap()
+        .run()
+        .unwrap();
+
+    let chunk_path = root.join("chunks");
+    let mut chunks = JsonDirectoryJournal::chunked(&chunk_path)
+        .unwrap()
+        .with_hedge_orders();
+    let mut sim = Simulation::streaming(scenario, &policy, &SeededShocks, &mut chunks).unwrap();
+    while sim.state().step.get() < 127 {
+        sim.advance().unwrap();
+    }
+    let second = chunk_path.join("0000000128.jsonl");
+    fs::write(&second, b"existing evidence").unwrap();
+    assert!(matches!(sim.advance(), Err(SimulationError::Journal(_))));
+    assert_eq!(sim.state().step.get(), 127);
+    assert_eq!(fs::read(&second).unwrap(), b"existing evidence");
+    fs::remove_file(second).unwrap();
+    sim.run().unwrap();
+    assert_eq!(fs::read_dir(&chunk_path).unwrap().count(), 2);
+    for first in [0, 128] {
+        let expected = (first..=(first + 127).min(129))
+            .flat_map(|day| fs::read(daily_path.join(format!("{day:010}.json"))).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            fs::read(chunk_path.join(format!("{first:010}.jsonl"))).unwrap(),
+            expected
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 struct FixedTargets<'a>(&'a [f64]);
 
 impl HedgingPolicy for FixedTargets<'_> {

@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
+from finmath.market_journal import journal_days
 from finmath.metrics import (
     METRICS_SCHEMA_VERSION,
     RunMetricsRow,
@@ -218,13 +219,6 @@ def summarize_journal(
     quote_currency = instrument["quote_currency"]
     final_step = burn_in + observed
 
-    expected_names = {f"{step:010d}.json" for step in range(final_step + 1)}
-    actual_names = {path.name for path in directory.glob("*.json")}
-    if missing := expected_names - actual_names:
-        raise ValueError(f"journal missing {len(missing)} steps, first is {min(missing)}")
-    if extra := actual_names - expected_names:
-        raise ValueError(f"journal has unexpected step {min(extra)}")
-
     population = config["population"]
     first_hedger = sum(population.values()) - population["hedgers"]
     hedgers = range(first_hedger, first_hedger + population["hedgers"])
@@ -239,10 +233,7 @@ def summarize_journal(
     daily = []
     closes = []
     previous_close = instrument["initial_close_ticks"]
-    for step in range(final_step + 1):
-        entry = json.loads((directory / f"{step:010d}.json").read_bytes())
-        if entry["schema_version"] != 1 or entry["step"] != step:
-            raise ValueError(f"journal {step}: unexpected version or step number")
+    for step, entry in enumerate(journal_days(directory, final_step, complete=True)):
         included = step > burn_in
         if entry["included_in_metrics"] is not included:
             raise ValueError(f"journal {step}: burn-in marker differs from the scenario")
