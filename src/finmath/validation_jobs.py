@@ -7,7 +7,9 @@ import hashlib
 import json
 import os
 import subprocess
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
+from functools import cache
+from math import isclose
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -15,9 +17,12 @@ from finmath import kaggle_kernel, training_artifacts
 from finmath.data_release import parse_finite_json, sha256_file
 from finmath.freeze_fixture import normalization_sha256
 from finmath.kaggle_job import Job, read_job
+from finmath.mlp_checkpoint import MlpCheckpoint
 from finmath.training.preflight import REPLAY_HORIZON, TRAIN_SEEDS, VALIDATION_SEEDS
+from finmath.training.replay import ReplayConfig, ReplayEpisode, replay_episode
 from finmath.validation_selection import CHECKPOINTS, FEES_BPS, Checkpoint, Episode, ReplayResult
 
+PNL_ABS_TOLERANCE = 1e-10
 PLAN_NAME = "plan.json"
 CONFIG_NAME = "training-job.json"
 FAILURE_NAME = "kaggle-failure.json"
@@ -53,7 +58,7 @@ class RegistryJob:
 
 @dataclass(frozen=True)
 class CandidateRegistry:
-    """Candidate values are reconstructed from verified source files on every load."""
+    """Candidate P&L comes from replaying each exported policy on the pinned validation paths."""
 
     sha256: str
     dataset_pin: dict
@@ -331,6 +336,53 @@ def _checkpoint_conditions(run: dict) -> dict:
     }
 
 
+def _validation_episodes(job: Job, run: dict) -> dict[Episode, ReplayEpisode]:
+    release = kaggle_kernel.validate_release(job.local_path, job.release)
+    if (
+        run["config"]["replay_terms"] != asdict(release.terms)
+        or run["config"]["replay_instrument"] != release.data.instrument
+        or run["train_seeds"] != list(map(str, release.data.train.episode_seed))
+        or run["validation_seeds"] != list(map(str, release.data.validation.episode_seed))
+    ):
+        raise ValueError(
+            "training replay terms, instrument or seeds differ from the pinned release"
+        )
+    return release.validation_episodes()
+
+
+def _replayed_result(
+    job_id: str,
+    checkpoint: training_artifacts.VerifiedCheckpoint,
+    episodes: dict[Episode, ReplayEpisode],
+) -> ReplayResult:
+    model = MlpCheckpoint.loads(checkpoint.checkpoint)
+    terms = ReplayConfig(**checkpoint.run["config"]["replay_terms"])
+
+    # Different seeds can have identical paths. Share only identical inputs to this checkpoint.
+    @cache
+    def normalized_pnl(episode: ReplayEpisode, fee: int) -> float:
+        return replay_episode(
+            episode,
+            replace(terms, commission=fee / 10_000),
+            lambda row: model.target_fractions([row])[0],
+        ).normalized_pnl
+
+    pnl = {fee: {} for fee in FEES_BPS}
+    for record in json.loads(checkpoint.validation)["episodes"]:
+        key = int(record["seed"]), record["episode_id"]
+        for fee in FEES_BPS:
+            expected = record["normalized_pnl_by_fee_bps"][str(fee)]
+            actual = normalized_pnl(episodes[key], fee)
+            # Float64 CPU/GPU arithmetic may differ below the absolute ranking tie tolerance.
+            if not isclose(actual, expected, rel_tol=0.0, abs_tol=PNL_ABS_TOLERANCE):
+                raise ValueError(
+                    f"{job_id}, epoch {checkpoint.run['checkpoint_epoch']}, seed {key[0]}, "
+                    f"{fee} bps: exported checkpoint replay P&L {actual} differs from {expected}"
+                )
+            pnl[fee][key] = actual
+    return ReplayResult(pnl, checkpoint_sha256=checkpoint.sha256)
+
+
 def _registry_snapshot(plan_path: Path, path: Path) -> tuple[dict, CandidateRegistry]:
     plan, planned_jobs, plan_sha256 = _load_plan(plan_path)
     conditions = None
@@ -341,6 +393,7 @@ def _registry_snapshot(plan_path: Path, path: Path) -> tuple[dict, CandidateRegi
     rows = []
     results = {}
     seen_run_ids = set()
+    validation_episodes = None
     for job_plan, job in zip(plan["jobs"], planned_jobs, strict=True):
         job_id = job.job_id
         config = job.config
@@ -370,9 +423,12 @@ def _registry_snapshot(plan_path: Path, path: Path) -> tuple[dict, CandidateRegi
             if verified.receipt != receipt or sha256_file(config.receipt) != receipt_sha256:
                 raise ValueError(f"{job_id}: submission receipt changed during result verification")
             source |= {"status": "verified", "provenance_sha256": _sha(verified.provenance)}
-            current = _checkpoint_conditions(next(iter(verified.checkpoints.values())).run)
+            run = next(iter(verified.checkpoints.values())).run
+            current = _checkpoint_conditions(run)
             if conditions is not None and current != conditions:
                 raise ValueError(f"{job_id}: replay conditions, seeds or runtime differ")
+            if validation_episodes is None:
+                validation_episodes = _validation_episodes(config, run)
             conditions = current
         if has_failure:
             evidence_bytes = _regular_bytes(job.failure_path)
@@ -405,19 +461,7 @@ def _registry_snapshot(plan_path: Path, path: Path) -> tuple[dict, CandidateRegi
                 if normalization is not None and digest != normalization:
                     raise ValueError(f"{job_id}, epoch {epoch}: train normalization differs")
                 normalization = digest
-                episodes = json.loads(ckpt.validation)["episodes"]
-                pnl = {
-                    fee: {
-                        (int(episode["seed"]), episode["episode_id"]): episode[
-                            "normalized_pnl_by_fee_bps"
-                        ][str(fee)]
-                        for episode in episodes
-                    }
-                    for fee in FEES_BPS
-                }
-                if len(episodes) != len(EPISODES) or pnl[FEES_BPS[0]].keys() != EPISODES:
-                    raise ValueError(f"{job_id}, epoch {epoch}: validation episode keys differ")
-                results[key] = ReplayResult(pnl, checkpoint_sha256=ckpt.sha256)
+                results[key] = _replayed_result(job_id, ckpt, validation_episodes)
                 row |= {
                     "checkpoint_sha256": ckpt.sha256,
                     "validation_pnl": f"epoch-{epoch:03d}/validation-pnl.json",

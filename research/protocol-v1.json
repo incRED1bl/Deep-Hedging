@@ -111,6 +111,7 @@
       40002
     ]
   },
+  "calibration_holdout_first_seed": 10050,
   "final_test_seed_manifest": {
     "sha256": "2957b03f05e5e11f412e1df524da70dcc7ac0cfd9b9b72fa12bb3bf1755ad7ff",
     "count": 50,

@@ -105,7 +105,7 @@ def test_rejects_a_different_funding_rate(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("hedge_orders", [False, True])
 def test_protocol_row_uses_booked_fills_and_counts_actual_contracts(
-    tmp_path: Path, hedge_orders: bool
+    tmp_path: Path, synthetic_final_inputs, hedge_orders: bool
 ) -> None:
     config = {**CONFIG, "population": {"noise_traders": 2, "hedgers": 2}}
     run = Run(0, "bs", 5, config["seed"])
@@ -221,9 +221,9 @@ def test_protocol_row_uses_booked_fills_and_counts_actual_contracts(
         row.negative_equity_days is row.min_hedger_equity is None and row.equity_observed_days == 0
     )
     with pytest.raises(ValueError, match="fixture-only"):
-        analyze_protocol_matrix([metrics], expected_seeds=list(range(1000, 1050)))
+        analyze_protocol_matrix([metrics], **synthetic_final_inputs)
     with pytest.raises(ValueError, match="fixture-only"):
-        analyze_protocol_matrix([row], expected_seeds=list(range(1000, 1050)))
+        analyze_protocol_matrix([row], **synthetic_final_inputs)
     if not hedge_orders:
         with pytest.raises(ValueError, match="limit_hit_count"):
             RunMetricsRow.from_dict({**metrics, "fixture_only": False})
