@@ -166,8 +166,9 @@ uv run python -m finmath.statistics.cli \
   --output-markdown report.md
 ```
 
-Для `mode="final"` действуют две жёсткие защиты протокола:
-1. Обязательно передавать `--expected-seeds <path>` со списком 50 закреплённых uint64-seeds (в виде канонических десятичных строк), при этом CLI проверяет, что зарегистрированный протокол (`research/protocol-v1.json`) имеет `status="approved"` и `team_review_completed=true`, а SHA-256 переданного manifest совпадает с `final_test_seed_manifest.sha256` в протоколе. Запуск в режиме `--mode final` рассчитан на repository checkout, содержащий `research/protocol-v1.json` (работа из установленного wheel-пакета вне checkout зависит от упаковки `protocol-v1.json`, например в `#71`/`#86`).
+Для `mode="final"` действуют жёсткие защиты протокола (совместимые с контрактом `PR #86`/`PR #96`):
+1. Обязательно передавать `--expected-seeds <path>` (или алиас `--seed-manifest <path>`) со списком 50 закреплённых uint64-seeds (в виде канонических десятичных строк). CLI проверяет, что зарегистрированный протокол (`research/protocol-v1.json`) имеет `status="approved"` и `team_review_completed=true`, его SHA-256 совпадает с закреплённым `APPROVED_PROTOCOL_SHA256` в `finmath.statistics.cli`, а SHA-256 переданного manifest совпадает с `final_test_seed_manifest.sha256` в протоколе. Запуск в режиме `--mode final` рассчитан на repository checkout, содержащий `research/protocol-v1.json` (работа из установленного wheel-пакета вне checkout зависит от упаковки `protocol-v1.json`, например в `#71`/`#86`).
 2. Параметры bootstrap фиксируются из протокола (`20000` resamples и seed `71001`); переопределение `--bootstrap-resamples` или `--bootstrap-seed` значениями, отличными от протокольных, разрешено только для `--mode fixture` и отклоняется в `--mode final`.
+3. В `--mode final` итоговый `--output-json` и stdout JSON summary дополнительно фиксируют `protocol_sha256` и `seed_manifest_sha256`; при вызове `analyze_protocol_matrix` CLI автоматически передаёт `seed_manifest` вместо `expected_seeds`, если `analyze_protocol_matrix` принимает параметр `seed_manifest` (`PR #86`).
 
 Существующие выходные файлы не перезаписываются; если `--output-json` и `--output-markdown` не указаны, Markdown-отчёт печатается в `stdout`.

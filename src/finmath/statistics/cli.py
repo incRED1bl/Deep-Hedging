@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import os
 import sqlite3
@@ -43,6 +44,8 @@ _JSONL_SUFFIXES = frozenset({".jsonl", ".ndjson"})
 _JSON_SUFFIXES = frozenset({".json"})
 
 REGISTERED_PROTOCOL_PATH = Path(__file__).resolve().parents[3] / "research" / "protocol-v1.json"
+# Issue #1 has no team-approved revision yet. Pin its exact bytes when the team accepts it.
+APPROVED_PROTOCOL_SHA256: str | None = None
 _FINAL_SEED_COUNT = 50
 
 
@@ -154,17 +157,21 @@ def _is_exact_int(value: object, expected: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value == expected
 
 
-def _verify_and_load_final_manifest(manifest_path: Path) -> tuple[list[int], dict[str, Any]]:
+def _verify_and_load_final_manifest(
+    manifest_path: Path,
+) -> tuple[list[int], dict[str, Any], str, str]:
     """Verify the registered protocol and SHA256-pinned 50-seed manifest for final analysis."""
     protocol_path = _resolve_registered_protocol_path()
     protocol_bytes = protocol_path.read_bytes()
-    _ = hashlib.sha256(protocol_bytes).hexdigest()
+    protocol_sha256 = hashlib.sha256(protocol_bytes).hexdigest()
     protocol = parse_finite_json(protocol_bytes.decode("utf-8"), source=str(protocol_path))
     if not isinstance(protocol, dict):
         raise ValueError(f"{protocol_path}: registered protocol must be a JSON object")
 
     if protocol.get("status") != "approved" or protocol.get("team_review_completed") is not True:
         raise ValueError("final analysis requires team approval of the registered protocol")
+    if protocol_sha256 != APPROVED_PROTOCOL_SHA256:
+        raise ValueError("registered revision does not match the approved protocol SHA256")
 
     bootstrap = protocol.get("bootstrap")
     manifest_spec = protocol.get("final_test_seed_manifest")
@@ -214,7 +221,7 @@ def _verify_and_load_final_manifest(manifest_path: Path) -> tuple[list[int], dic
         raise ValueError(
             f"{manifest_path}: final seed manifest must contain exactly {_FINAL_SEED_COUNT} seeds"
         )
-    return seeds, protocol
+    return seeds, protocol, protocol_sha256, manifest_sha256
 
 
 def run_analysis(
@@ -222,6 +229,7 @@ def run_analysis(
     *,
     mode: str = "fixture",
     expected_seeds: Sequence[int] | None = None,
+    seed_manifest: str | Path | None = None,
     alpha: float = DEFAULT_ALPHA,
     ci_level: float = DEFAULT_CI_LEVEL,
     bootstrap_resamples: int = DEFAULT_BOOTSTRAP_RESAMPLES,
@@ -229,16 +237,21 @@ def run_analysis(
     c0_bps: int = DEFAULT_C0_BPS,
 ) -> ProtocolAnalysisResult:
     """Run protocol #1 confirmatory and descriptive analysis with explicit parameters."""
-    return analyze_protocol_matrix(
-        rows,
-        mode=mode,
-        expected_seeds=expected_seeds,
-        alpha=alpha,
-        ci_level=ci_level,
-        bootstrap_resamples=bootstrap_resamples,
-        bootstrap_seed=bootstrap_seed,
-        c0_bps=c0_bps,
-    )
+    kwargs: dict[str, Any] = {
+        "mode": mode,
+        "alpha": alpha,
+        "ci_level": ci_level,
+        "bootstrap_resamples": bootstrap_resamples,
+        "bootstrap_seed": bootstrap_seed,
+        "c0_bps": c0_bps,
+    }
+    if "seed_manifest" in inspect.signature(analyze_protocol_matrix).parameters and (
+        mode == "final" or seed_manifest is not None
+    ):
+        kwargs["seed_manifest"] = seed_manifest
+    else:
+        kwargs["expected_seeds"] = expected_seeds
+    return analyze_protocol_matrix(rows, **kwargs)
 
 
 def _format_float(value: float | None, *, fmt: str = ".6g") -> str:
@@ -380,9 +393,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--expected-seeds",
+        "--seed-manifest",
+        dest="expected_seeds",
         type=Path,
         default=None,
-        help="Path to pinned expected seeds JSON (.json); required when --mode final.",
+        help=(
+            "Path to pinned expected seeds / seed manifest JSON (.json); "
+            "required when --mode final."
+        ),
     )
     parser.add_argument(
         "--bootstrap-resamples",
@@ -430,8 +448,12 @@ def main(argv: list[str] | None = None) -> int:
             if out_path is not None and (out_path.exists() or out_path.is_symlink()):
                 raise FileExistsError(f"refusing to overwrite existing output file: {out_path}")
 
+        protocol_sha256: str | None = None
+        manifest_sha256: str | None = None
         if args.mode == "final":
-            expected_seeds, protocol = _verify_and_load_final_manifest(args.expected_seeds)
+            expected_seeds, protocol, protocol_sha256, manifest_sha256 = (
+                _verify_and_load_final_manifest(args.expected_seeds)
+            )
             protocol_resamples = protocol["bootstrap"]["resamples"]
             protocol_seed = protocol["bootstrap"]["seed"]
             if args.bootstrap_resamples not in (None, protocol_resamples):
@@ -445,15 +467,26 @@ def main(argv: list[str] | None = None) -> int:
                     f"{protocol_seed} in final mode"
                 )
             rows = load_metric_rows(args.input)
-            result = run_analysis(
-                rows,
-                mode="final",
-                expected_seeds=expected_seeds,
-                alpha=float(protocol["alpha"]),
-                ci_level=float(protocol["ci_level"]),
-                bootstrap_resamples=protocol_resamples,
-                bootstrap_seed=protocol_seed,
-            )
+            if "seed_manifest" in inspect.signature(analyze_protocol_matrix).parameters:
+                result = run_analysis(
+                    rows,
+                    mode="final",
+                    seed_manifest=args.expected_seeds,
+                    alpha=float(protocol["alpha"]),
+                    ci_level=float(protocol["ci_level"]),
+                    bootstrap_resamples=protocol_resamples,
+                    bootstrap_seed=protocol_seed,
+                )
+            else:
+                result = run_analysis(
+                    rows,
+                    mode="final",
+                    expected_seeds=expected_seeds,
+                    alpha=float(protocol["alpha"]),
+                    ci_level=float(protocol["ci_level"]),
+                    bootstrap_resamples=protocol_resamples,
+                    bootstrap_seed=protocol_seed,
+                )
         else:
             rows = load_metric_rows(args.input)
             expected_seeds = (
@@ -486,9 +519,12 @@ def main(argv: list[str] | None = None) -> int:
 
         outputs: dict[str, dict[str, str]] = {}
         if args.output_json is not None:
-            json_text = (
-                json.dumps(result.to_dict(), allow_nan=False, indent=2, sort_keys=True) + "\n"
-            )
+            report_dict = result.to_dict()
+            if args.mode == "final":
+                assert protocol_sha256 is not None and manifest_sha256 is not None
+                report_dict.setdefault("protocol_sha256", protocol_sha256)
+                report_dict.setdefault("seed_manifest_sha256", manifest_sha256)
+            json_text = json.dumps(report_dict, allow_nan=False, indent=2, sort_keys=True) + "\n"
             outputs["json"] = {
                 "path": str(args.output_json),
                 "sha256": _write_text_atomic(args.output_json, json_text),
@@ -500,7 +536,7 @@ def main(argv: list[str] | None = None) -> int:
                 "sha256": _write_text_atomic(args.output_markdown, md_content),
             }
 
-        summary = {
+        summary: dict[str, Any] = {
             "analysis_mode": result.analysis_mode,
             "n_seeds": result.n_seeds,
             "hypotheses": {
@@ -513,9 +549,13 @@ def main(argv: list[str] | None = None) -> int:
             },
             "outputs": outputs,
         }
+        if args.mode == "final":
+            assert protocol_sha256 is not None and manifest_sha256 is not None
+            summary["protocol_sha256"] = protocol_sha256
+            summary["seed_manifest_sha256"] = manifest_sha256
         sys.stdout.write(json.dumps(summary, allow_nan=False, indent=2, sort_keys=True) + "\n")
         return 0
-    except (ValueError, OSError, sqlite3.Error, json.JSONDecodeError) as error:
+    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, json.JSONDecodeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
 

@@ -273,8 +273,28 @@ def test_final_mode_protocol_and_manifest_enforcement(
     approved_protocol["final_test_seed_manifest"]["sha256"] = manifest_sha256
 
     approved_protocol_path = tmp_path / "approved-protocol-v1.json"
-    approved_protocol_path.write_text(json.dumps(approved_protocol), encoding="utf-8")
+    approved_protocol_bytes = json.dumps(approved_protocol).encode("utf-8")
+    approved_protocol_path.write_bytes(approved_protocol_bytes)
+    approved_protocol_sha256 = hashlib.sha256(approved_protocol_bytes).hexdigest()
     monkeypatch.setattr(cli, "REGISTERED_PROTOCOL_PATH", approved_protocol_path)
+
+    # (a2) Approved protocol with unpinned/mismatched APPROVED_PROTOCOL_SHA256 -> rejected
+    assert (
+        main(
+            [
+                "--input",
+                str(final_json),
+                "--mode",
+                "final",
+                "--expected-seeds",
+                str(seeds_path),
+            ]
+        )
+        == 1
+    )
+    assert "approved protocol sha256" in capsys.readouterr().err.lower()
+
+    monkeypatch.setattr(cli, "APPROVED_PROTOCOL_SHA256", approved_protocol_sha256)
 
     # (b) SHA256 mismatch on manifest -> rejected
     mismatched_seeds_path = tmp_path / "mismatched_seeds.json"
@@ -350,10 +370,14 @@ def test_final_mode_protocol_and_manifest_enforcement(
     final_summary = json.loads(capsys.readouterr().out)
     assert final_summary["analysis_mode"] == "final"
     assert final_summary["n_seeds"] == 50
+    assert final_summary["protocol_sha256"] == approved_protocol_sha256
+    assert final_summary["seed_manifest_sha256"] == manifest_sha256
     final_report = json.loads(final_out_json.read_text(encoding="utf-8"))
     assert final_report["analysis_mode"] == "final"
     assert final_report["bootstrap_resamples"] == 20_000
     assert final_report["bootstrap_seed"] == 71_001
+    assert final_report["protocol_sha256"] == approved_protocol_sha256
+    assert final_report["seed_manifest_sha256"] == manifest_sha256
 
 
 def test_cli_validation_errors(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -443,6 +467,15 @@ def test_cli_validation_errors(tmp_path: Path, capsys: pytest.CaptureFixture[str
         conn.commit()
     assert main(["--input", str(corrupt_db), "--mode", "fixture"]) == 1
     assert capsys.readouterr().err
+
+    # 5. Valid JSON missing required RunMetricsRow fields -> handled as validation error (exit 1)
+    missing_fields_json = tmp_path / "missing_fields.json"
+    missing_fields_json.write_text(
+        json.dumps([{"schema_version": 2, "policy": "dl"}]),
+        encoding="utf-8",
+    )
+    assert main(["--input", str(missing_fields_json), "--mode", "fixture"]) == 1
+    assert "error:" in capsys.readouterr().err
 
 
 def test_permutation_invariance_of_rows_and_expected_seeds() -> None:
@@ -618,3 +651,95 @@ def test_final_mode_missing_registered_protocol_returns_error(
     assert "repository checkout" in err
     assert "research/protocol-v1.json" in err
     assert str(missing_protocol_path) in err
+
+
+def test_final_mode_seed_manifest_forward_compatibility(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rng = random.Random(2030)
+    final_seeds = [2**63 + i for i in range(50)]
+    final_rows = _build_synthetic_matrix(
+        final_seeds, rng=rng, v_effect=-0.02, u_effect=-5.0, slope_effect=-0.01
+    )
+    final_json = tmp_path / "final_rows.json"
+    final_json.write_text(json.dumps(final_rows), encoding="utf-8")
+
+    manifest_bytes = json.dumps(
+        {"schema_version": 1, "seeds": [str(s) for s in final_seeds]}
+    ).encode("utf-8")
+    seeds_path = tmp_path / "final_seeds.json"
+    seeds_path.write_bytes(manifest_bytes)
+    manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+
+    repo_protocol = json.loads(cli.REGISTERED_PROTOCOL_PATH.read_text(encoding="utf-8"))
+    approved_protocol = dict(repo_protocol)
+    approved_protocol["status"] = "approved"
+    approved_protocol["team_review_completed"] = True
+    approved_protocol["final_test_seed_manifest"] = dict(repo_protocol["final_test_seed_manifest"])
+    approved_protocol["final_test_seed_manifest"]["sha256"] = manifest_sha256
+    approved_protocol_bytes = json.dumps(approved_protocol).encode("utf-8")
+    approved_protocol_path = tmp_path / "approved-protocol-v1.json"
+    approved_protocol_path.write_bytes(approved_protocol_bytes)
+    approved_protocol_sha256 = hashlib.sha256(approved_protocol_bytes).hexdigest()
+
+    monkeypatch.setattr(cli, "REGISTERED_PROTOCOL_PATH", approved_protocol_path)
+    monkeypatch.setattr(cli, "APPROVED_PROTOCOL_SHA256", approved_protocol_sha256)
+
+    recorded_calls: list[dict[str, object]] = []
+    real_analyze = analyze_protocol_matrix
+
+    def _stub_analyze_protocol_matrix(
+        rows: object,
+        *,
+        mode: str = "fixture",
+        seed_manifest: object = None,
+        alpha: float = 0.05,
+        ci_level: float = 0.95,
+        bootstrap_resamples: int = 20_000,
+        bootstrap_seed: int = 71_001,
+        c0_bps: int = 10,
+    ) -> object:
+        recorded_calls.append(
+            {
+                "mode": mode,
+                "seed_manifest": seed_manifest,
+                "alpha": alpha,
+                "ci_level": ci_level,
+                "bootstrap_resamples": bootstrap_resamples,
+                "bootstrap_seed": bootstrap_seed,
+                "c0_bps": c0_bps,
+            }
+        )
+        return real_analyze(
+            rows,  # type: ignore[arg-type]
+            mode=mode,
+            expected_seeds=final_seeds,
+            alpha=alpha,
+            ci_level=ci_level,
+            bootstrap_resamples=bootstrap_resamples,
+            bootstrap_seed=bootstrap_seed,
+            c0_bps=c0_bps,
+        )
+
+    monkeypatch.setattr(cli, "analyze_protocol_matrix", _stub_analyze_protocol_matrix)
+
+    final_out_json = tmp_path / "forward_compat_report.json"
+    exit_code = main(
+        [
+            "--input",
+            str(final_json),
+            "--mode",
+            "final",
+            "--seed-manifest",
+            str(seeds_path),
+            "--output-json",
+            str(final_out_json),
+        ]
+    )
+    assert exit_code == 0
+    assert len(recorded_calls) == 1
+    assert recorded_calls[0]["mode"] == "final"
+    assert recorded_calls[0]["seed_manifest"] == seeds_path
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["protocol_sha256"] == approved_protocol_sha256
+    assert summary["seed_manifest_sha256"] == manifest_sha256
