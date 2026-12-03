@@ -24,6 +24,70 @@ const SCENARIO: &str = include_str!("fixtures/integrated-scenario.json");
 const MODEL: &str = include_str!("fixtures/prototype-model.json");
 
 #[test]
+fn shock_scales_bind_the_seeded_path_and_opening_journal() {
+    use serde_json::{Value, json};
+
+    let mut config: Value = serde_json::from_str(SCENARIO).unwrap();
+    config["burn_in_days"] = json!(0);
+    config["observed_days"] = json!(8);
+    let run = |config: &Value| {
+        let scenario = parse_scenario(&config.to_string()).unwrap();
+        let policy = ClassicalPolicy::new(
+            ClassicalMethod::BlackScholes,
+            scenario.funding_rate,
+            scenario.trading_days_per_year,
+        )
+        .unwrap();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("market-shocks-{}-{nonce}", std::process::id()));
+        let mut journal = JsonDirectoryJournal::new(&path).unwrap();
+        Simulation::streaming(scenario, &policy, &SeededShocks, &mut journal)
+            .unwrap()
+            .run()
+            .unwrap();
+        let read = |step: u32| -> Value {
+            serde_json::from_reader(fs::File::open(path.join(format!("{step:010}.json"))).unwrap())
+                .unwrap()
+        };
+        let scales = read(0)["metadata"]["shock_scales"].clone();
+        let path_values: Vec<_> = (1..=8)
+            .map(|step| {
+                let day = read(step);
+                (
+                    day["close_ticks"].as_u64().unwrap(),
+                    day["traded_lots"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        fs::remove_dir_all(path).unwrap();
+        (scales, path_values)
+    };
+
+    let default_scales = json!({
+        "public_fundamental": 0.015, "fundamentalist_private": 0.008,
+        "trend_private": 0.008, "noise_private": 0.012,
+    });
+    let legacy = run(&config);
+    // The opening auction uses the fixture's initial volatility.
+    assert_eq!(legacy.1[0], (9940, 1084));
+    config["shock_scales"] = default_scales.clone();
+    assert_eq!(run(&config), legacy);
+    assert_eq!(legacy.0, default_scales);
+    for field in default_scales.as_object().unwrap().keys() {
+        config["shock_scales"] = default_scales.clone();
+        config["shock_scales"][field] = json!(0.0);
+        let candidate = run(&config);
+        assert_eq!(candidate.0, config["shock_scales"]);
+        assert_ne!(candidate.1, legacy.1, "{field}");
+        assert_eq!(run(&config), candidate, "{field}");
+    }
+}
+
+#[test]
 fn fractional_lot_fills_book_and_replay_subcent_commissions() {
     let scenario = parse_scenario(SCENARIO).unwrap();
     let instrument = scenario.instrument;

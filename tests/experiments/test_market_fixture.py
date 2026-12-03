@@ -74,6 +74,26 @@ def test_reads_actual_volume_fees_pnl_and_burn_in(tmp_path: Path) -> None:
     ]
 
 
+def test_opening_must_match_effective_shock_scales(tmp_path: Path) -> None:
+    write_journal(tmp_path)
+    scales = {
+        "public_fundamental": 0.04,
+        "fundamentalist_private": 0.008,
+        "trend_private": 0.008,
+        "noise_private": 0.012,
+    }
+    candidate = {**CONFIG, "shock_scales": scales}
+    with pytest.raises(ValueError, match="shock_scales differs"):
+        summarize_journal(tmp_path, candidate)
+    opening = tmp_path / "0000000000.json"
+    entry = json.loads(opening.read_bytes())
+    entry["metadata"]["shock_scales"] = scales
+    opening.write_text(json.dumps(entry))
+    summarize_journal(tmp_path, candidate)
+    with pytest.raises(ValueError, match="shock_scales differs"):
+        summarize_journal(tmp_path, CONFIG)
+
+
 @pytest.mark.parametrize("quiet_step", [1, 2, 3], ids=["burn-in", "first-observed", "later"])
 def test_journal_rejects_a_one_tick_move_without_fills(tmp_path: Path, quiet_step: int) -> None:
     write_journal(tmp_path)

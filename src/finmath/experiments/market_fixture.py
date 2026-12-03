@@ -4,6 +4,7 @@
 import json
 import math
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +23,28 @@ if TYPE_CHECKING:
 
 POLICY_ARGUMENTS = {"bs": "bs", "leland": "leland", "band": "band", "dl": "neural"}
 FIXTURE_BAND_HALF_WIDTH = 0.05
+
+
+# Schema-v1 files written before shock scales were configurable used these four amplitudes.
+_DEFAULT_SHOCK_SCALES = {
+    "public_fundamental": 0.015,
+    "fundamentalist_private": 0.008,
+    "trend_private": 0.008,
+    "noise_private": 0.012,
+}
+
+
+def effective_shock_scales(settings: dict) -> dict[str, float]:
+    scales = settings.get("shock_scales", _DEFAULT_SHOCK_SCALES)
+    if (
+        not isinstance(scales, dict)
+        or scales.keys() != _DEFAULT_SHOCK_SCALES.keys()
+        or any(
+            type(v) not in (int, float) or not 0 <= v <= sys.float_info.max for v in scales.values()
+        )
+    ):
+        raise ValueError("invalid shock_scales in v1 market configuration")
+    return {key: float(value) for key, value in scales.items()}
 
 
 def _integer(value: object, label: str, *, minimum: int | None = None) -> int:
@@ -226,6 +249,8 @@ def summarize_journal(
         close = _integer(entry["close_ticks"], "close ticks", minimum=1)
         if step == 0:
             metadata = entry["metadata"]
+            if effective_shock_scales(metadata) != effective_shock_scales(config):
+                raise ValueError("journal opening metadata: shock_scales differs from the scenario")
             for key in (
                 "seed",
                 "one_way_commission",
