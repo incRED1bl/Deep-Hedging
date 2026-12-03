@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 from test_validation_jobs import make_planned_bundles
-from test_validation_replay import TERMS, _static_classical_rows, _synthetic_release
+from test_validation_replay import _static_classical_rows
+from validation_fixtures import TERMS, _synthetic_release
 
 from finmath import market_handoff, validation_jobs, validation_replay
 from finmath.data_release import sha256_file
@@ -20,7 +21,7 @@ from finmath.validation_selection import FEES_BPS
 def test_planned_training_to_market_handoff(tmp_path, monkeypatch, capsys):
     terms = replace(TERMS, annual_funding_rate=0)
     release, pin, instrument = _synthetic_release(tmp_path, terms=terms)
-    # The producer's artifacts are static. Only the small policy-specific tests calculate paths.
+    # Classical policy behavior is covered separately. Checkpoint replay runs in full here.
     monkeypatch.setattr(validation_replay, "_classical_rows", _static_classical_rows)
     classical = tmp_path / "classical.json"
     assert (
