@@ -1,6 +1,6 @@
 """Generate or verify the shared Rust checkpoint oracle with CPython 3.12.
 
-Run with finmath from the portable checkpoint branch on PYTHONPATH.
+Run `uv run --locked python scripts/verify_checkpoint_order_parity.py` from the repository root.
 Pass --write to regenerate the checked-in JSON.
 """
 

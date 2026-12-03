@@ -26,4 +26,6 @@ sizes. Their results therefore supply no calibration values for our cohorts.
 
 Contribution for issue #3 by Daniil Parfenov (`@bani2016up`).
 Drafted with OpenAI Codex. The linked equations, figures and signal rules were
-checked during preparation. Independent review by Lev (`@Levonidor`) is pending.
+checked during preparation. Independent review by Lev (`@Levonidor`) and Tim (`@incRED1bl`)
+was completed in [PR #66](https://github.com/incRED1bl/Deep-Hedging/pull/66)
+(2026-12-02, merged to `main` as `b0fb545`).

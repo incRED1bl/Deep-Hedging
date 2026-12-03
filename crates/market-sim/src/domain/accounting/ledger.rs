@@ -140,6 +140,8 @@ pub struct Ledger {
     funding_account: AgentId,
     issued: IssuedIds,
     active: BTreeMap<ContractId, OptionContract>,
+    #[cfg(test)]
+    pub(crate) active_call_scans: std::cell::Cell<usize>,
     managed: BTreeMap<AgentId, ContractId>,
     funding_state: FundingState,
     postings: Vec<Posting>,
@@ -188,6 +190,8 @@ impl Ledger {
             funding_account,
             issued: IssuedIds::default(),
             active: BTreeMap::new(),
+            #[cfg(test)]
+            active_call_scans: std::cell::Cell::new(0),
             managed: BTreeMap::new(),
             funding_state: FundingState::Unfunded,
             postings,
@@ -269,6 +273,8 @@ impl Ledger {
     }
 
     pub fn active_calls(&self) -> impl Iterator<Item = &OptionContract> {
+        #[cfg(test)]
+        self.active_call_scans.set(self.active_call_scans.get() + 1);
         self.active.values()
     }
 
@@ -469,16 +475,7 @@ impl Ledger {
         terminal_close: PriceTicks,
         marks: &BTreeMap<ContractId, PremiumPerShare>,
     ) -> Result<Money, AccountingError> {
-        let portfolio = *self
-            .portfolio(agent)
-            .ok_or(AccountingError::UnknownAgent(agent))?;
-        let starting_portfolio = self.opening[agent_index(agent)];
-        let mut change = self.amount(portfolio.cash)? - self.amount(starting_portfolio.cash)?;
-        if portfolio.net_lots != starting_portfolio.net_lots || terminal_close != opening_close {
-            change += self.stock_value(portfolio.net_lots, terminal_close)?
-                - self.stock_value(starting_portfolio.net_lots, opening_close)?;
-        }
-
+        let mut change = self.cash_and_stock_pnl(agent, opening_close, terminal_close)?;
         for (&id, mark) in marks {
             if !self.active.contains_key(&id) {
                 return Err(AccountingError::UnknownMark(id));
@@ -500,6 +497,53 @@ impl Ledger {
             }
         }
         self.money(change)
+    }
+
+    // AI assistance: OpenAI Codex (single-pass cohort valuation and parity checks).
+    /// Quote each live call once and return P&L in the requested participant order.
+    pub(crate) fn cohort_pnl<E: From<AccountingError>>(
+        &self,
+        agents: &[AgentId],
+        opening_close: PriceTicks,
+        terminal_close: PriceTicks,
+        mut quote: impl FnMut(&OptionContract) -> Result<PremiumPerShare, E>,
+    ) -> Result<Vec<(AgentId, Money)>, E> {
+        let mut option_values = vec![0_i128; self.portfolios.len()];
+        for contract in self.active_calls() {
+            let mark = self.amount(quote(contract)?.get())?;
+            let value = mark * i128::from(contract.size().get());
+            // At most one live call per u32 seller, each with a u32 size and i64 mark.
+            option_values[agent_index(contract.buyer())] += value;
+            option_values[agent_index(contract.seller())] -= value;
+        }
+        agents
+            .iter()
+            .map(|&agent| {
+                let change = self.cash_and_stock_pnl(agent, opening_close, terminal_close)?;
+                let marked = change
+                    .checked_add(option_values[agent_index(agent)])
+                    .ok_or(AccountingError::from(DomainError::Overflow))?;
+                Ok((agent, self.money(marked)?))
+            })
+            .collect()
+    }
+
+    fn cash_and_stock_pnl(
+        &self,
+        agent: AgentId,
+        opening_close: PriceTicks,
+        terminal_close: PriceTicks,
+    ) -> Result<i128, AccountingError> {
+        let portfolio = *self
+            .portfolio(agent)
+            .ok_or(AccountingError::UnknownAgent(agent))?;
+        let starting_portfolio = self.opening[agent_index(agent)];
+        let mut change = self.amount(portfolio.cash)? - self.amount(starting_portfolio.cash)?;
+        if portfolio.net_lots != starting_portfolio.net_lots || terminal_close != opening_close {
+            change += self.stock_value(portfolio.net_lots, terminal_close)?
+                - self.stock_value(starting_portfolio.net_lots, opening_close)?;
+        }
+        Ok(change)
     }
 
     fn ensure_posting_step(&self, step: MarketStep) -> Result<(), AccountingError> {

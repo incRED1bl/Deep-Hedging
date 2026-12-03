@@ -56,10 +56,12 @@ REPLAY_SOURCES = (
     "finance/_extended_black_scholes.py",
     "finance/accounting.py",
     "finance/black_scholes.py",
+    "mlp_checkpoint.py",
     "strategies/classical/__init__.py",
     "training/preflight.py",
     "training/replay.py",
     "training_input.py",
+    "validation_jobs.py",
     "validation_replay.py",
     "validation_selection.py",
 )
@@ -162,19 +164,7 @@ def run_classical_replay(release: Path, pin: Path, output: Path) -> dict:
     _check_destination(release, output)
     verified = preflight_training_release(release, pin)
     validation = verified.data.validation
-    episodes = {
-        (int(seed), "0"): ReplayEpisode(
-            tuple(map(float, spot)), tuple(map(float, vol)), float(strike), premium
-        )
-        for seed, spot, vol, strike, premium in zip(
-            validation.episode_seed,
-            validation.spot,
-            validation.vol_observed,
-            validation.strike,
-            verified.validation_premiums,
-            strict=True,
-        )
-    }
+    episodes = verified.validation_episodes()
     manifest = (release / "manifest.json").read_bytes().decode("utf-8")
     release_hashes = _manifest_hashes(manifest, verified.pin)
     for field, filename in RELEASE_FILES.items():

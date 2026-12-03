@@ -23,12 +23,14 @@ jobs="$work/jobs"
 pyr() { uv run --locked --group release python "$@"; }
 job_remote() { uv run --locked --group release --group kaggle python scripts/kaggle_job.py "$@"; }
 
-pyr -m finmath.validation_jobs plan --template "$work/training-job.json" --output-dir "$jobs"
-pyr -m finmath.validation_jobs validate-plan --plan "$jobs/plan.json"
-for cfg in "$jobs"/w*/training-job.json; do
-  pyr scripts/kaggle_job.py --config "$cfg" prepare || break
-  pyr scripts/kaggle_job.py --config "$cfg" validate || break
-done
+(
+  pyr -m finmath.validation_jobs plan --template "$work/training-job.json" --output-dir "$jobs" || exit $?
+  pyr -m finmath.validation_jobs validate-plan --plan "$jobs/plan.json" || exit $?
+  for cfg in "$jobs"/w*/training-job.json; do
+    pyr scripts/kaggle_job.py --config "$cfg" prepare || exit $?
+    pyr scripts/kaggle_job.py --config "$cfg" validate || exit $?
+  done
+)
 ```
 
 Генерация создаёт четыре каталога для ширин 32/64 и learning rates 0.0003/0.001. В каждом job закреплены seed 40000, 100 эпох и 20 контрольных точек. Стадии `prepare` и `validate` сверяют локальный выпуск с внешним pin. На этом шаге отправок в Kaggle нет.
@@ -38,11 +40,13 @@ done
 Следующий блок предназначен для ручного запуска после выдачи доступа к опубликованному train/validation release #21. Он отправляет по одному job и скачивает результат точной kernel version. При ошибке цикл останавливается. Для продолжения выберите единственный нужный конфиг из плана. Если отправка уже произошла, восстановите receipt через `recover --version N` либо продолжите `download` с существующим receipt. Повторный запуск всего цикла для восстановления не нужен.
 
 ```bash
-for cfg in "$jobs"/w*/training-job.json; do
-  job_remote --config "$cfg" submit || break
-  job_remote --config "$cfg" download || break
-  pyr scripts/kaggle_job.py --config "$cfg" verify || break
-done
+(
+  for cfg in "$jobs"/w*/training-job.json; do
+    job_remote --config "$cfg" submit || exit $?
+    job_remote --config "$cfg" download || exit $?
+    pyr scripts/kaggle_job.py --config "$cfg" verify || exit $?
+  done
+)
 ```
 
 Терминальный сбой можно зарегистрировать через read-only API по оригинальному receipt, например командой `uv run --locked --group release --group kaggle python -m finmath.validation_jobs record-failure --plan "$jobs/plan.json" --job w32-lr-0003`. Сохраните исходный снимок ответа Kaggle с receipt. При независимой приёмке его происхождение можно проверить по той же версии в Kaggle. У неприсланных результатов статус `unreported`. Для повторного сбора после поступления данных выберите новое имя файла реестра.
@@ -84,6 +88,9 @@ pyr -m finmath.market_handoff prepare --registry "$work/registry.json" \
 pyr scripts/prepare_market_cell.py --handoff "$work/handoff" --handoff-sha256 "$handoff_sha" \
   --scenario-id validation-30017-band-10bps --output-dir "$work/cell-30017-band-10bps"
 ```
+
+After running the generated command, use the [cell evidence exporter](market-handoff.md#export-a-completed-validation-cell)
+to check the original actions, executions, contract outcomes and daily equity.
 
 ## Отдельно воспроизвести обучающий smoke
 
