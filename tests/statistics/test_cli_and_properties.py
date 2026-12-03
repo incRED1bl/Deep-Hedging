@@ -230,7 +230,9 @@ def test_final_mode_protocol_and_manifest_enforcement(
     final_json = tmp_path / "final_rows.json"
     final_json.write_text(json.dumps(final_rows), encoding="utf-8")
 
-    manifest_bytes = json.dumps({"seeds": [str(s) for s in final_seeds]}).encode("utf-8")
+    manifest_bytes = json.dumps(
+        {"schema_version": 1, "seeds": [str(s) for s in final_seeds]}
+    ).encode("utf-8")
     seeds_path = tmp_path / "final_seeds.json"
     seeds_path.write_bytes(manifest_bytes)
     manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()

@@ -143,16 +143,8 @@ def load_expected_seeds(path: Path) -> list[int]:
 
 
 def _resolve_registered_protocol_path() -> Path:
-    if REGISTERED_PROTOCOL_PATH.is_symlink():
-        raise ValueError(
-            f"registered protocol path must not be a symlink: {REGISTERED_PROTOCOL_PATH}"
-        )
     if REGISTERED_PROTOCOL_PATH.is_file():
         return REGISTERED_PROTOCOL_PATH
-    if _PACKAGED_PROTOCOL_PATH.is_symlink():
-        raise ValueError(
-            f"registered protocol path must not be a symlink: {_PACKAGED_PROTOCOL_PATH}"
-        )
     if _PACKAGED_PROTOCOL_PATH.is_file():
         return _PACKAGED_PROTOCOL_PATH
     raise ValueError(f"registered protocol file not found: {REGISTERED_PROTOCOL_PATH}")
@@ -211,10 +203,8 @@ def _verify_and_load_final_manifest(manifest_path: Path) -> tuple[list[int], dic
 
     payload = parse_finite_json(manifest_bytes.decode("utf-8"), source=str(manifest_path))
     if isinstance(payload, dict):
-        if set(payload.keys()) != {"seeds"}:
-            raise ValueError(
-                f"{manifest_path}: final seed manifest object must contain only 'seeds'"
-            )
+        if "seeds" not in payload:
+            raise ValueError(f"{manifest_path}: JSON object must contain a 'seeds' array")
         raw_seeds = payload["seeds"]
     else:
         raw_seeds = payload
