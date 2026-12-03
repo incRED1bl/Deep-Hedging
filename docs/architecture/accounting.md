@@ -37,4 +37,13 @@ The auction fixture starts a hedger with `$200` and two shares worth `$100` each
 | $100.00 | $0.00 | $107.20 | $300.00 | $7.20 |
 | $90.00 | $0.00 | $107.20 | $270.00 | -$22.80 |
 
-The integration fixture replays each case from actual auction fills and cash postings. The separate Python/DL reference comparison remains pending under [issue #5](https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/issues/5).
+The Rust ledger integration test replays these 20-day cases from actual auction fills and cash postings. Python and Rust also check a shared two-day fixture with a partial fill, fees, funding, and expiry settlement. [Finance reference](../finance-reference.md)
+
+The booked DL replay tests reconcile a partial buy followed by a sale, funding, and payoffs with independently specified fills at all five commission rates. Run the accounting checks from the repository root.
+
+```sh
+uv run --locked pytest tests/finance/test_accounting.py tests/training/test_replay.py
+cargo test --locked -p market-sim --test accounting_fills --test finance_reference
+```
+
+The booked replay checks use fixed price paths and prescribed fill fractions. Interactive market validation checks order admission, auction-driven fills and prices, and position carry across contract rolls. [DL replay](../dl-replay.md)

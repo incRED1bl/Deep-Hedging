@@ -5,6 +5,7 @@ import math
 import shutil
 import statistics
 import subprocess
+import sys
 from itertools import pairwise
 from pathlib import Path
 
@@ -25,6 +26,8 @@ ROOT = Path(__file__).resolve().parents[1]
         "final seed",
         "missing close",
         "extra close",
+        "no numpy",
+        "template",
         "legacy config",
         "unknown model",
         "stale exporter",
@@ -43,7 +46,12 @@ def test_replay_payload_stages_verified_paths_or_rejects_bad_inputs(
         config = tmp_path / "config.json"
         config.write_text(json.dumps(settings))
     calibration = tmp_path / "calibration.json"
-    calibration.write_text('{"status":"uncalibrated_fixture"}', encoding="utf-8")
+    calibration.write_text(
+        '{"status":"REPLACE_WITH_STATUS"}'
+        if defect == "template"
+        else '{"status":"uncalibrated_fixture"}',
+        encoding="utf-8",
+    )
     card = tmp_path / "DATA_CARD.md"
     card.write_text("# Fixture\n\nSynthetic calibration-path smoke test.\n", encoding="utf-8")
     train = tmp_path / "train.json"
@@ -54,9 +62,11 @@ def test_replay_payload_stages_verified_paths_or_rejects_bad_inputs(
     binary.write_bytes(b"fixture Rust executable")
 
     calls = []
+    probes = []
 
     def export(command, **kwargs):
         if command[1] == "--observed-volatility-model":
+            probes.append(command)
             model = (
                 "ewma_094" if defect == "stale exporter" else "rolling_sample_sd_log_returns_20_v1"
             )
@@ -77,6 +87,8 @@ def test_replay_payload_stages_verified_paths_or_rejects_bad_inputs(
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(subprocess, "run", export)
+    if defect == "no numpy":
+        monkeypatch.setitem(sys.modules, "numpy", None)
     target = tmp_path / "payload"
     options = dict(
         executable=binary,
@@ -91,14 +103,17 @@ def test_replay_payload_stages_verified_paths_or_rejects_bad_inputs(
             "final seed": "validation: seeds must be within",
             "missing close": "expected seed 20001, close 519",
             "extra close": "contains extra observations",
+            "no numpy": "requires NumPy from the uv release group",
+            "template": r"calibration\.json: template placeholder",
             "stale exporter": "observed_volatility_model",
             "unknown model": "observed_volatility_model",
         }[defect]
         with pytest.raises(ValueError, match=message):
             generate_payload(target, **options)
         assert not target.exists()
-        if defect in {"final seed", "stale exporter", "unknown model"}:
+        if defect in {"final seed", "no numpy", "template", "stale exporter", "unknown model"}:
             assert not calls
+            assert len(probes) == int(defect == "stale exporter")
         return
 
     generate_payload(target, **options)
