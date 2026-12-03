@@ -48,7 +48,7 @@ def prepare_cell(handoff: Path, handoff_sha256: str, scenario_id: str, output: P
         (draft / "config.json").write_bytes(config_bytes)
         _check_destination(target, handoff)
         draft.rename(target)
-    return argv
+    return [*argv, "--hedge-orders"]
 
 
 def main() -> None:

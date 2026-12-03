@@ -11,8 +11,8 @@ use crate::domain::accounting::ledger::{AccountingError, Ledger, Posting, Rotati
 use crate::domain::accounting::{Portfolio, PremiumPerShare};
 use crate::domain::classical::CallPricing;
 use crate::domain::hedging::{
-    CallExposure, CallObservation, HedgingPolicy, Moneyness, Observation, PolicyError,
-    PolicyProvenance, TargetPosition,
+    CallExposure, CallObservation, HedgingPolicy, Moneyness, NeuralDecision, Observation,
+    PolicyError, PolicyProvenance, TargetPosition,
 };
 use crate::domain::units::{
     AgentId, CashUnits, ContractId, DomainError, Money, NetLots, PriceTicks, TradingDays,
@@ -126,6 +126,7 @@ pub struct Simulation<'a> {
     opening: Vec<Portfolio>,
     observations: Vec<Observation>,
     targets: Vec<TargetPosition>,
+    decisions: Vec<Option<NeuralDecision>>,
 }
 
 impl<'a> Simulation<'a> {
@@ -202,6 +203,7 @@ impl<'a> Simulation<'a> {
             opening,
             observations: Vec::with_capacity(hedgers.len()),
             targets: Vec::with_capacity(hedgers.len()),
+            decisions: Vec::new(),
             pnl_baseline: vec![Money::new(currency, CashUnits::new(0)); hedgers.len()],
             hedgers,
         })
@@ -265,11 +267,20 @@ impl<'a> Simulation<'a> {
                 target_shares: shares_held,
             });
         }
-        self.policy
-            .targets(&self.observations, &mut self.targets)
-            .map_err(SimulationError::Policy)?;
+        let diagnostics = self.journal.records_hedge_orders();
+        if diagnostics {
+            self.decisions.resize(self.hedgers.len(), None);
+            self.policy.targets_with_decisions(
+                &self.observations,
+                &mut self.targets,
+                &mut self.decisions,
+            )
+        } else {
+            self.policy.targets(&self.observations, &mut self.targets)
+        }
+        .map_err(SimulationError::Policy)?;
         collect_positions(&self.opening, &mut self.positions);
-        let mut prepared = if self.journal.records_hedge_orders() {
+        let mut prepared = if diagnostics {
             self.market
                 .prepare_with_hedge_orders(self.shocks, &self.positions, &self.targets, true)
         } else {
@@ -293,30 +304,36 @@ impl<'a> Simulation<'a> {
                         scenario.trading_days_per_year,
                     )?;
                     ledger.settle_expiring(next.step, next.close)?;
-                    let value_at_close = |ledger| {
-                        value_hedgers(scenario, next, ledger, &self.hedgers, &self.pnl_baseline)
-                    };
-                    let terminal = if last {
-                        Some(value_at_close(ledger)?)
-                    } else {
+                    if !last {
                         self.rotation
                             .issue_due_with(ledger, next.step, next.close, || {
                                 quote_call(scenario, next, next.close, scenario.call.maturity)
                                     .map_err(SimulationError::from)
                             })?;
+                    }
+                    let at_cutoff = next.step.get() == scenario.burn_in.get();
+                    let valuation = if last || at_cutoff || diagnostics {
+                        Some(value_hedgers(
+                            scenario,
+                            next,
+                            ledger,
+                            &self.hedgers,
+                            &self.pnl_baseline,
+                        )?)
+                    } else {
                         None
                     };
-                    let (baseline, burn_in_marks) = if next.step.get() == scenario.burn_in.get() {
-                        let cutoff = value_at_close(ledger)?;
+                    let (baseline, burn_in_marks) = if at_cutoff {
+                        let cutoff = valuation.as_ref().expect("burn-in valuation");
                         (
                             Some(
                                 cutoff
                                     .lifetime_hedger_pnl
-                                    .into_iter()
-                                    .map(|(_, pnl)| pnl)
+                                    .iter()
+                                    .map(|(_, pnl)| *pnl)
                                     .collect(),
                             ),
-                            Some(cutoff.live_call_marks),
+                            Some(cutoff.live_call_marks.clone()),
                         )
                     } else {
                         (None, None)
@@ -325,8 +342,19 @@ impl<'a> Simulation<'a> {
                     collect_positions(ledger.portfolios(), &mut self.positions);
                     let mut hedge_orders = std::mem::take(&mut prepared.hedge_orders);
                     let (market, record) = prepared.finish(&self.positions)?;
-                    for order in &mut hedge_orders {
-                        order.closing_lots = self.positions[order.agent.get() as usize];
+                    if diagnostics {
+                        let pnl = &valuation
+                            .as_ref()
+                            .expect("diagnostic valuation")
+                            .lifetime_hedger_pnl;
+                        for ((order, decision), &(agent, pnl)) in
+                            hedge_orders.iter_mut().zip(&self.decisions).zip(pnl)
+                        {
+                            debug_assert_eq!(order.agent, agent);
+                            order.neural_decision = *decision;
+                            order.closing_lifetime_pnl = Some(pnl);
+                            order.closing_lots = self.positions[agent.get() as usize];
+                        }
                     }
                     self.journal
                         .publish_with_hedge_orders(
@@ -336,7 +364,7 @@ impl<'a> Simulation<'a> {
                                 metadata: None,
                                 postings: ledger.postings()[posting_start..].to_vec(),
                                 burn_in_marks,
-                                terminal,
+                                terminal: valuation.filter(|_| last),
                             },
                             &hedge_orders,
                         )
