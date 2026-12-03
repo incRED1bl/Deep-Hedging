@@ -14,6 +14,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import pytest
 
 from finmath.freeze_fixture import load_fixture, load_frozen
+from finmath.hedge_diagnostics import HedgeDay, HedgeTrace, render_figure
 from finmath.market_handoff import (
     _bytes,
     _execution_orders,
@@ -23,6 +24,10 @@ from finmath.market_handoff import (
     _verify_run,
 )
 from finmath.metrics import DailyMarketRecord, summarize_run
+
+_MOCK_FIGURE_TRACE = HedgeTrace(
+    160, 30000, 0.0, 10_000, (HedgeDay(500, 30, 0, 0), HedgeDay(501, 31, 1, 0))
+)
 
 
 def _write_json(path, data):
@@ -411,9 +416,6 @@ def research_bundle(bundle, tmp_path_factory, request, frozen_train_seeds, monke
             }
         manifest["files"][name] = _write_json(path, payload)
 
-    figure = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
-    (directory / "positions-and-trades.svg").write_bytes(figure)
-    manifest["files"]["positions-and-trades.svg"] = hashlib.sha256(figure).hexdigest()
     manifest["files"]["dataset-pin.json"] = _write_json(
         directory / "dataset-pin.json",
         {
@@ -638,6 +640,15 @@ def _mock_interactive_transfer(directory, manifest, release_files):
     actions["records"] = records
     files["actions.json"] = _write_json(action_path, actions)
     figure = "positions-and-trades.svg"
+    figure_data = render_figure(
+        _MOCK_FIGURE_TRACE,
+        label=records[0]["scenario_id"],
+        measurements=("positions", "trades"),
+        opening_anchor=True,
+        suffix=".svg",
+    )
+    (directory / figure).write_bytes(figure_data)
+    files[figure] = hashlib.sha256(figure_data).hexdigest()
     source_path = directory / "market-source.json"
     files[source_path.name] = _write_json(
         source_path,
@@ -1007,6 +1018,20 @@ def test_research_requires_the_pinned_calibration(research_bundle):
         (
             lambda e: next(iter(e["figure_windows"].values())).update(last_step=2501),
             "invalid validation figure window",
+        ),
+        (
+            lambda e: next(iter(e["figure_windows"].values())).update(last_step=502),
+            "missing figure observation",
+        ),
+        (
+            lambda e: next(iter(e["figure_windows"].values())).update(hedger_id=161),
+            "missing figure observation",
+        ),
+        (
+            lambda e: next(iter(e["figure_windows"].values())).update(
+                scenario_id="validation-30000-bs-0bps"
+            ),
+            "differs from the sampled market",
         ),
     ],
 )
@@ -1585,20 +1610,27 @@ def test_research_rejects_relabelled_fixture_without_original_runner_source(rese
         _load_research(research_bundle)
 
 
-def test_research_rejects_text_with_a_figure_extension(research_bundle):
+@pytest.mark.parametrize(
+    "contents, error",
+    [
+        ("arbitrary text", "file contents do not match"),
+        ('<svg xmlns="http://www.w3.org/2000/svg"/>', "differs from the sampled market"),
+    ],
+)
+def test_research_rejects_unrelated_figure_contents(research_bundle, contents, error):
     directory, manifest, _ = research_bundle
     figure = directory / "positions-and-trades.svg"
-    figure.write_text("arbitrary text", encoding="utf-8")
+    figure.write_text(contents, encoding="utf-8")
     manifest["files"][figure.name] = hashlib.sha256(figure.read_bytes()).hexdigest()
     evidence_path = directory / "interactive-validation.json"
     evidence = json.loads(evidence_path.read_bytes())
     evidence["artifact_sha256"][figure.name] = manifest["files"][figure.name]
     manifest["files"][evidence_path.name] = _write_json(evidence_path, evidence)
-    with pytest.raises(ValueError, match="file contents do not match"):
+    with pytest.raises(ValueError, match=error):
         _load_research(research_bundle)
 
 
-def test_load_frozen_rejects_a_repinned_png_header(research_bundle):
+def test_load_frozen_checks_png_against_the_sampled_executions(research_bundle):
     directory, manifest, _ = research_bundle
     files = manifest["files"]
     report_path = directory / "interactive-validation.json"
@@ -1618,8 +1650,32 @@ def test_load_frozen_rejects_a_repinned_png_header(research_bundle):
         report["artifact_sha256"][png.name] = files[png.name]
         files[report_path.name] = _write_json(report_path, report)
 
-    save_png(image)
+    def render(trace):
+        return render_figure(
+            trace,
+            label=report["figure_windows"][png.name]["scenario_id"],
+            measurements=("positions", "trades"),
+            opening_anchor=True,
+            suffix=".png",
+        )
+
+    canonical = render(_MOCK_FIGURE_TRACE)
+    # A handoff generated on macOS must regenerate byte-for-byte on the Linux CI runner.
+    assert hashlib.sha256(canonical).hexdigest() == (
+        "79e3826c18939da25d7286a150dcae394ac5511db15e48c6c89dc624cd25a80d"
+    )
+    save_png(canonical)
     _load_research(research_bundle)
+    wrong_trace = HedgeTrace(
+        160, 30000, 0.0, 10_000, (HedgeDay(500, 30, 0, 0), HedgeDay(501, 29, 0, 1))
+    )
+    save_png(render(wrong_trace))
+    with pytest.raises(ValueError, match="differs from the sampled market"):
+        _load_research(research_bundle)
+
+    save_png(image)
+    with pytest.raises(ValueError, match="differs from the sampled market"):
+        _load_research(research_bundle)
     save_png(image[:16])
     with pytest.raises(ValueError, match="file contents do not match"):
         _load_research(research_bundle)
