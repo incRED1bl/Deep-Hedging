@@ -382,6 +382,7 @@ def _selection_report(registry: CandidateRegistry, classical: dict, digest: str)
             audit(row, ("band", row["width"], fee))
 
     baselines = {}
+    comparison_blockers = []
     for method in BASELINES:
         by_fee = {}
         for fee in FEES_BPS:
@@ -390,11 +391,20 @@ def _selection_report(registry: CandidateRegistry, classical: dict, digest: str)
             row = _evaluate(result, (fee,), episodes)
             audit(row, key)
             by_fee[str(fee)] = row
-        risks = [row["risk"] for row in by_fee.values() if row["status"] == "eligible"]
-        mean = fsum(risk / len(FEES_BPS) for risk in risks) if len(risks) == len(FEES_BPS) else None
+        incomplete = [fee for fee, row in by_fee.items() if row["status"] != "eligible"]
+        if incomplete:
+            mean = None
+            comparison_blockers.append(
+                f"incomplete {method} baseline at {', '.join(incomplete)} bps"
+            )
+        else:
+            mean = fsum(row["risk"] / len(FEES_BPS) for row in by_fee.values())
         baselines[method] = {"risk": mean, "by_fee_bps": by_fee}
 
     return report | {
+        "comparison_status": "incomplete" if comparison_blockers else "complete",
+        "status": "blocked" if comparison_blockers else report["status"],
+        "blockers": report["blockers"] + comparison_blockers,
         "provenance": provenance
         | {
             "registry_sha256": registry.sha256,
@@ -429,6 +439,7 @@ def select_validation(
     report = _selection_report(registry, classical, digest)
     return _publish(output, report) | {
         "status": report["status"],
+        "comparison_status": report["comparison_status"],
         "blockers": report["blockers"],
     }
 

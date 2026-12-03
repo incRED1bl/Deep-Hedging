@@ -46,7 +46,7 @@ def write_journal(directory: Path, *, traded_lots: int = 2, funding_rate: float 
             "included_in_metrics": step > 1,
             "close_ticks": close,
             "metadata": opening if step == 0 else None,
-            "traded_lots": traded_lots if step == 3 else 0,
+            "traded_lots": {1: 2, 3: traded_lots}.get(step, 0),
             "postings": [fill] if step in {1, 3} else [],
             "terminal": None,
         }
@@ -72,6 +72,40 @@ def test_reads_actual_volume_fees_pnl_and_burn_in(tmp_path: Path) -> None:
         {"step": 2, "close_ticks": 10_500, "traded_lots": 0, "fee_units": 0},
         {"step": 3, "close_ticks": 10_710, "traded_lots": 2, "fee_units": 210_000},
     ]
+
+
+@pytest.mark.parametrize("quiet_step", [1, 2, 3], ids=["burn-in", "first-observed", "later"])
+def test_journal_rejects_a_one_tick_move_without_fills(tmp_path: Path, quiet_step: int) -> None:
+    write_journal(tmp_path)
+    path = tmp_path / f"{quiet_step:010d}.json"
+    entry = json.loads(path.read_bytes())
+    previous = json.loads((tmp_path / f"{quiet_step - 1:010d}.json").read_bytes())
+    entry.update(close_ticks=previous["close_ticks"] + 1, traded_lots=0, postings=[])
+    path.write_text(json.dumps(entry))
+    with pytest.raises(ValueError, match=rf"no-trade step {quiet_step}"):
+        summarize_journal(tmp_path, CONFIG)
+
+
+def test_consecutive_quiet_days_keep_zero_returns(tmp_path: Path) -> None:
+    write_journal(tmp_path)
+    path = tmp_path / "0000000003.json"
+    entry = json.loads(path.read_bytes())
+    entry.update(close_ticks=10_500, traded_lots=0, postings=[])
+    path.write_text(json.dumps(entry))
+    metrics, daily = summarize_journal(tmp_path, CONFIG)
+    assert [day["close_ticks"] for day in daily] == [10_500, 10_500]
+    assert metrics["no_trade_share"] == 1
+    assert metrics["annualized_realized_volatility"] == metrics["executed_shares_per_day"] == 0
+
+
+def test_burn_in_price_change_needs_a_booked_fill(tmp_path: Path) -> None:
+    write_journal(tmp_path)
+    path = tmp_path / "0000000001.json"
+    entry = json.loads(path.read_bytes())
+    entry["postings"] = []
+    path.write_text(json.dumps(entry))
+    with pytest.raises(ValueError, match="journal 1: traded lots differ"):
+        summarize_journal(tmp_path, CONFIG)
 
 
 def test_rejects_wrong_config_missing_steps_and_invalid_volume(tmp_path: Path) -> None:
@@ -147,6 +181,7 @@ def test_protocol_row_uses_booked_fills_and_counts_actual_contracts(
             entry["metadata"].update(population=config["population"], policy={"method": "bs"})
             entry["postings"] = [{"type": "call_issue", "contract": first}]
         elif step == 1:
+            entry["traded_lots"] = 10
             entry["postings"] = [
                 fill(2, 3, 10, 10_500, 4000),
                 {"type": "call_issue", "contract": second},
