@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import inspect
 import json
 import os
@@ -142,6 +143,13 @@ def load_expected_seeds(path: Path) -> list[int]:
         raw_seeds = payload
 
     return parse_seeds(raw_seeds, source=path.name)
+
+
+def _load_final_protocol_module() -> Any | None:
+    try:
+        return importlib.import_module("finmath.statistics.final_protocol")
+    except ImportError:
+        return None
 
 
 def _resolve_registered_protocol_path() -> Path:
@@ -451,42 +459,72 @@ def main(argv: list[str] | None = None) -> int:
         protocol_sha256: str | None = None
         manifest_sha256: str | None = None
         if args.mode == "final":
-            expected_seeds, protocol, protocol_sha256, manifest_sha256 = (
-                _verify_and_load_final_manifest(args.expected_seeds)
-            )
-            protocol_resamples = protocol["bootstrap"]["resamples"]
-            protocol_seed = protocol["bootstrap"]["seed"]
-            if args.bootstrap_resamples not in (None, protocol_resamples):
-                raise ValueError(
-                    f"--bootstrap-resamples cannot differ from protocol value "
-                    f"{protocol_resamples} in final mode"
-                )
-            if args.bootstrap_seed not in (None, protocol_seed):
-                raise ValueError(
-                    f"--bootstrap-seed cannot differ from protocol value "
-                    f"{protocol_seed} in final mode"
-                )
-            rows = load_metric_rows(args.input)
-            if "seed_manifest" in inspect.signature(analyze_protocol_matrix).parameters:
+            final_protocol_mod = _load_final_protocol_module()
+            if final_protocol_mod is not None:
+                registered = final_protocol_mod.load_final_protocol(args.expected_seeds)
+                if args.bootstrap_resamples not in (None, registered.bootstrap_resamples):
+                    raise ValueError(
+                        f"--bootstrap-resamples cannot differ from protocol value "
+                        f"{registered.bootstrap_resamples} in final mode"
+                    )
+                if args.bootstrap_seed not in (None, registered.bootstrap_seed):
+                    raise ValueError(
+                        f"--bootstrap-seed cannot differ from protocol value "
+                        f"{registered.bootstrap_seed} in final mode"
+                    )
+                rows = load_metric_rows(args.input)
                 result = run_analysis(
                     rows,
                     mode="final",
                     seed_manifest=args.expected_seeds,
-                    alpha=float(protocol["alpha"]),
-                    ci_level=float(protocol["ci_level"]),
-                    bootstrap_resamples=protocol_resamples,
-                    bootstrap_seed=protocol_seed,
+                    alpha=float(registered.alpha),
+                    ci_level=float(registered.ci_level),
+                    bootstrap_resamples=registered.bootstrap_resamples,
+                    bootstrap_seed=registered.bootstrap_seed,
+                )
+                protocol_sha256 = (
+                    getattr(result, "protocol_sha256", None) or registered.protocol_sha256
+                )
+                manifest_sha256 = (
+                    getattr(result, "seed_manifest_sha256", None) or registered.seed_manifest_sha256
                 )
             else:
-                result = run_analysis(
-                    rows,
-                    mode="final",
-                    expected_seeds=expected_seeds,
-                    alpha=float(protocol["alpha"]),
-                    ci_level=float(protocol["ci_level"]),
-                    bootstrap_resamples=protocol_resamples,
-                    bootstrap_seed=protocol_seed,
+                expected_seeds, protocol, protocol_sha256, manifest_sha256 = (
+                    _verify_and_load_final_manifest(args.expected_seeds)
                 )
+                protocol_resamples = protocol["bootstrap"]["resamples"]
+                protocol_seed = protocol["bootstrap"]["seed"]
+                if args.bootstrap_resamples not in (None, protocol_resamples):
+                    raise ValueError(
+                        f"--bootstrap-resamples cannot differ from protocol value "
+                        f"{protocol_resamples} in final mode"
+                    )
+                if args.bootstrap_seed not in (None, protocol_seed):
+                    raise ValueError(
+                        f"--bootstrap-seed cannot differ from protocol value "
+                        f"{protocol_seed} in final mode"
+                    )
+                rows = load_metric_rows(args.input)
+                if "seed_manifest" in inspect.signature(analyze_protocol_matrix).parameters:
+                    result = run_analysis(
+                        rows,
+                        mode="final",
+                        seed_manifest=args.expected_seeds,
+                        alpha=float(protocol["alpha"]),
+                        ci_level=float(protocol["ci_level"]),
+                        bootstrap_resamples=protocol_resamples,
+                        bootstrap_seed=protocol_seed,
+                    )
+                else:
+                    result = run_analysis(
+                        rows,
+                        mode="final",
+                        expected_seeds=expected_seeds,
+                        alpha=float(protocol["alpha"]),
+                        ci_level=float(protocol["ci_level"]),
+                        bootstrap_resamples=protocol_resamples,
+                        bootstrap_seed=protocol_seed,
+                    )
         else:
             rows = load_metric_rows(args.input)
             expected_seeds = (

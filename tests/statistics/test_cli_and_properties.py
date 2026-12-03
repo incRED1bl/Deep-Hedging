@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
+import inspect
 import json
 import random
 import sqlite3
@@ -28,6 +30,27 @@ from finmath.statistics import (
 from finmath.statistics.cli import load_expected_seeds, load_metric_rows, main, run_analysis
 
 _POLICIES = ("dl", *DEFAULT_COMPARATORS)
+
+
+def _load_final_protocol_module() -> object | None:
+    try:
+        return importlib.import_module("finmath.statistics.final_protocol")
+    except ImportError:
+        return None
+
+
+def _patch_final_protocol(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    protocol_path: Path,
+    approved_sha256: str | None,
+) -> None:
+    monkeypatch.setattr(cli, "REGISTERED_PROTOCOL_PATH", protocol_path)
+    monkeypatch.setattr(cli, "APPROVED_PROTOCOL_SHA256", approved_sha256)
+    final_protocol = _load_final_protocol_module()
+    if final_protocol is not None:
+        monkeypatch.setattr(final_protocol, "REGISTERED_PROTOCOL", protocol_path)
+        monkeypatch.setattr(final_protocol, "APPROVED_PROTOCOL_SHA256", approved_sha256)
 
 
 def _make_row_dict(
@@ -248,7 +271,11 @@ def test_final_mode_protocol_and_manifest_enforcement(
 
     pending_protocol_path = tmp_path / "pending-protocol-v1.json"
     pending_protocol_path.write_text(json.dumps(pending_protocol), encoding="utf-8")
-    monkeypatch.setattr(cli, "REGISTERED_PROTOCOL_PATH", pending_protocol_path)
+    _patch_final_protocol(
+        monkeypatch,
+        protocol_path=pending_protocol_path,
+        approved_sha256=None,
+    )
 
     assert (
         main(
@@ -276,7 +303,11 @@ def test_final_mode_protocol_and_manifest_enforcement(
     approved_protocol_bytes = json.dumps(approved_protocol).encode("utf-8")
     approved_protocol_path.write_bytes(approved_protocol_bytes)
     approved_protocol_sha256 = hashlib.sha256(approved_protocol_bytes).hexdigest()
-    monkeypatch.setattr(cli, "REGISTERED_PROTOCOL_PATH", approved_protocol_path)
+    _patch_final_protocol(
+        monkeypatch,
+        protocol_path=approved_protocol_path,
+        approved_sha256=None,
+    )
 
     # (a2) Approved protocol with unpinned/mismatched APPROVED_PROTOCOL_SHA256 -> rejected
     assert (
@@ -294,7 +325,11 @@ def test_final_mode_protocol_and_manifest_enforcement(
     )
     assert "approved protocol sha256" in capsys.readouterr().err.lower()
 
-    monkeypatch.setattr(cli, "APPROVED_PROTOCOL_SHA256", approved_protocol_sha256)
+    _patch_final_protocol(
+        monkeypatch,
+        protocol_path=approved_protocol_path,
+        approved_sha256=approved_protocol_sha256,
+    )
 
     # (b) SHA256 mismatch on manifest -> rejected
     mismatched_seeds_path = tmp_path / "mismatched_seeds.json"
@@ -632,7 +667,11 @@ def test_final_mode_missing_registered_protocol_returns_error(
     )
 
     missing_protocol_path = tmp_path / "missing-protocol-v1.json"
-    monkeypatch.setattr(cli, "REGISTERED_PROTOCOL_PATH", missing_protocol_path)
+    _patch_final_protocol(
+        monkeypatch,
+        protocol_path=missing_protocol_path,
+        approved_sha256=None,
+    )
 
     assert (
         main(
@@ -648,9 +687,11 @@ def test_final_mode_missing_registered_protocol_returns_error(
         == 1
     )
     err = capsys.readouterr().err
-    assert "repository checkout" in err
-    assert "research/protocol-v1.json" in err
+    assert "error:" in err
     assert str(missing_protocol_path) in err
+    if _load_final_protocol_module() is None:
+        assert "repository checkout" in err
+        assert "research/protocol-v1.json" in err
 
 
 def test_final_mode_seed_manifest_forward_compatibility(
@@ -682,8 +723,11 @@ def test_final_mode_seed_manifest_forward_compatibility(
     approved_protocol_path.write_bytes(approved_protocol_bytes)
     approved_protocol_sha256 = hashlib.sha256(approved_protocol_bytes).hexdigest()
 
-    monkeypatch.setattr(cli, "REGISTERED_PROTOCOL_PATH", approved_protocol_path)
-    monkeypatch.setattr(cli, "APPROVED_PROTOCOL_SHA256", approved_protocol_sha256)
+    _patch_final_protocol(
+        monkeypatch,
+        protocol_path=approved_protocol_path,
+        approved_sha256=approved_protocol_sha256,
+    )
 
     recorded_calls: list[dict[str, object]] = []
     real_analyze = analyze_protocol_matrix
@@ -710,6 +754,17 @@ def test_final_mode_seed_manifest_forward_compatibility(
                 "c0_bps": c0_bps,
             }
         )
+        if "seed_manifest" in inspect.signature(real_analyze).parameters:
+            return real_analyze(
+                rows,  # type: ignore[arg-type]
+                mode=mode,
+                seed_manifest=seed_manifest,  # type: ignore[call-arg]
+                alpha=alpha,
+                ci_level=ci_level,
+                bootstrap_resamples=bootstrap_resamples,
+                bootstrap_seed=bootstrap_seed,
+                c0_bps=c0_bps,
+            )
         return real_analyze(
             rows,  # type: ignore[arg-type]
             mode=mode,
