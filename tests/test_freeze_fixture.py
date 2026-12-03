@@ -6,6 +6,7 @@ import json
 import math
 import platform
 import struct
+from dataclasses import replace
 from itertools import product
 from pathlib import Path
 from zipfile import ZipFile
@@ -1255,19 +1256,31 @@ def test_load_frozen_accepts_runner_rounding_for_sampled_market_activity(researc
     }
     burn_in = run["metrics"]["burn_in_days"]
     observed_days = run["metrics"]["observed_days"]
+    quiet_day = DailyMarketRecord(
+        step=burn_in,
+        close_price=100.0,
+        bilateral_executed_shares=0.0,
+        hedger_executed_shares=0.0,
+        hedger_commission_paid=0.0,
+        hedger_total_equity=0.0,
+        hedger_requested_shares=0.0,
+        hedger_unfilled_shares=0.0,
+        limit_hits=0,
+        open_calls_shares=0.0,
+        positive_cost_fills=0,
+        zero_booked_fee_fills=0,
+    )
     daily_records = []
     for step in range(burn_in, burn_in + observed_days + 1):
         if step not in daily:
-            daily_records.append(
-                DailyMarketRecord(step=step, close_price=100.0, bilateral_executed_shares=0.0)
-            )
+            daily_records.append(replace(quiet_day, step=step))
             continue
         sampled_fill = daily[step]
         shares = sampled_fill["lots"] * 10_000 / 1_000_000
         daily_records.append(
-            DailyMarketRecord(
+            replace(
+                quiet_day,
                 step=step,
-                close_price=100.0,
                 bilateral_executed_shares=shares,
                 hedger_executed_shares=shares,
                 hedger_requested_shares=shares,
