@@ -1,5 +1,10 @@
 # AI assistance: OpenAI ChatGPT. The reference and simulated statistics are synthetic.
+import json
+import shutil
+import subprocess
+import sys
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
 
@@ -146,3 +151,128 @@ def test_rank_and_holdout_require_valid_fred_snapshot_digests(invalid_digest: ob
         evaluate_holdout(invalid_meta, holdout, invalid_selection)
     with pytest.raises(ValueError, match="valid FRED snapshot SHA256"):
         evaluate_holdout(meta, holdout, invalid_selection)
+
+
+def _run_cli(
+    tmp_path: Path, action: str, *inputs: dict, protocol: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    paths = []
+    for index, data in enumerate(inputs):
+        path = tmp_path / f"{index}.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        paths.append(path)
+    command = [sys.executable, "-m", "finmath.calibration.objective", action, *paths]
+    if protocol is not None:
+        command.extend(["--protocol", protocol])
+    return subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("action", "fit_seed", "holdout_seed", "invalid_stage"),
+    [
+        ("rank", "9999", None, "fit"),
+        ("rank", "10050", None, "fit"),
+        ("rank", "20000", None, "fit"),
+        ("holdout", "10000", "10049", "holdout"),
+        ("holdout", "10000", "10100", "holdout"),
+        ("holdout", "10000", "30000", "holdout"),
+        ("holdout", "10051", "10050", "fit"),
+        ("holdout", "20000", "10050", "fit"),
+    ],
+)
+def test_research_cli_rejects_seeds_outside_stage(
+    tmp_path: Path, action: str, fit_seed: str, holdout_seed: str | None, invalid_stage: str
+) -> None:
+    meta = {
+        "source": {"raw_sha256": "a" * 64},
+        "splits": {"calibration": snapshot(), "holdout": snapshot()},
+    }
+    if action == "rank":
+        grid = {"seeds": [fit_seed], "candidates": {"base": {fit_seed: snapshot()}}}
+        result = _run_cli(tmp_path, action, meta, grid)
+    else:
+        selection = {
+            "selected": "base",
+            "selected_config_sha256": "c" * 64,
+            "reference_sha256": "a" * 64,
+            "seeds": [fit_seed],
+        }
+        holdout = {
+            "candidate": "base",
+            "seeds": [holdout_seed],
+            "simulations": {holdout_seed: snapshot()},
+        }
+        result = _run_cli(tmp_path, action, meta, holdout, selection)
+    assert result.returncode == 1
+    assert invalid_stage in result.stderr
+    assert result.stdout == ""
+
+
+def test_research_cli_accepts_each_inclusive_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    meta = {
+        "source": {"raw_sha256": "a" * 64},
+        "splits": {"calibration": snapshot(), "holdout": snapshot()},
+    }
+    fit_seeds = ["10000", "10049"]
+    grid = {"seeds": fit_seeds, "candidates": {"base": {seed: snapshot() for seed in fit_seeds}}}
+    rank = _run_cli(tmp_path, "rank", meta, grid)
+    assert rank.returncode == 0, rank.stderr
+    selection = json.loads(rank.stdout)
+    assert selection["seeds"] == fit_seeds
+    holdout_seeds = ["10099", "10050"]
+    holdout = {
+        "candidate": "base",
+        "seeds": holdout_seeds,
+        "simulations": {seed: snapshot() for seed in holdout_seeds},
+    }
+    score = _run_cli(tmp_path, "holdout", meta, holdout, selection)
+    assert score.returncode == 0, score.stderr
+    report = json.loads(score.stdout)
+    assert report["seeds"] == holdout_seeds
+    assert report["loss"] == 0
+
+
+def test_cli_reads_namespace_and_split_from_the_supplied_protocol(tmp_path: Path) -> None:
+    meta = {"source": {"raw_sha256": "a" * 64}, "splits": {"calibration": snapshot()}}
+    protocol = tmp_path / "study.json"
+    protocol.write_text(
+        json.dumps(
+            {
+                "seed_ranges_inclusive": {"calibration": [10010, 10089]},
+                "calibration_holdout_first_seed": 10040,
+            }
+        ),
+        encoding="utf-8",
+    )
+    for seed in ("10009", "10040"):
+        grid = {"seeds": [seed], "candidates": {"base": {seed: snapshot()}}}
+        result = _run_cli(tmp_path, "rank", meta, grid, protocol=protocol)
+        assert result.returncode == 1
+        assert "[10010, 10039]" in result.stderr
+
+
+def test_exploratory_score_accepts_fixture_seeds() -> None:
+    assert evaluate(snapshot(), {"42": snapshot()}, ["42"])["loss"] == 0
+
+
+def test_standalone_package_ranks_using_the_bundled_protocol(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site = tmp_path / "site"
+    package = Path(__file__).resolve().parents[2] / "src/finmath"
+    shutil.copytree(package, site / "finmath")
+    monkeypatch.setenv("PYTHONPATH", str(site))
+    monkeypatch.chdir(tmp_path)
+    meta = {"source": {"raw_sha256": "a" * 64}, "splits": {"calibration": snapshot()}}
+    grid = {"seeds": ["10000"], "candidates": {"base": {"10000": snapshot()}}}
+    result = _run_cli(tmp_path, "rank", meta, grid)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["selected"] == "base"
