@@ -34,6 +34,7 @@ from finmath.market_evidence import (
     verify_interactive_transfer,
     verify_market_release_config,
 )
+from finmath.market_source import stage_market_source
 from finmath.training_artifacts import prepare_freeze
 from finmath.validation_evidence import (
     CHECKPOINT_GRID,
@@ -214,7 +215,7 @@ def finalize_freeze(
     )
     if not matches_pattern(SHA256, market_source_sha256):
         raise ValueError("supply the independent SHA256 of the producer's market-source.json")
-    files[SOURCE_NAME] = read_evidence_file(market_source, market_source_sha256)
+
     plan = parse_evidence_object(files[PLAN_NAME], PLAN_NAME)
     manifest = {
         "schema_version": 1,
@@ -226,7 +227,8 @@ def finalize_freeze(
         "normalization_sha256": preparation["normalization_sha256"],
         "calibration_sha256": plan["provenance"]["calibration_sha256"],
         "handoff_sha256": handoff_sha256,
-        "files": {name: sha256_bytes(data) for name, data in files.items()},
+        "files": {name: sha256_bytes(data) for name, data in files.items()}
+        | {SOURCE_NAME: market_source_sha256},
     }
 
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -236,6 +238,7 @@ def finalize_freeze(
         manifest_data = encode_evidence(manifest)
         manifest_sha256 = sha256_bytes(manifest_data)
         _write_files(staged, files | {"manifest.json": manifest_data})
+        stage_market_source(market_source, market_source_sha256, staged)
         load_frozen(staged, manifest_sha256, release)
         check_output_destination(output, handoff, release, evidence)
         staged.rename(output)

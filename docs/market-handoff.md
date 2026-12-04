@@ -28,17 +28,49 @@ uv run --locked --group release python -m finmath.market_handoff prepare \
 Узкие точки входа примера Rust принимают значения явно.
 
 ```bash
-run_scenario "$EFFECTIVE_CONFIG" band "$JOURNAL" --band-width 0.025
-run_scenario "$EFFECTIVE_CONFIG" neural "$JOURNAL" --checkpoint "$HANDOFF/candidate/checkpoint.json"
+run_scenario "$EFFECTIVE_CONFIG" band "$JOURNAL" --band-width 0.025 --hedge-orders
+run_scenario "$EFFECTIVE_CONFIG" neural "$JOURNAL" --checkpoint "$HANDOFF/candidate/checkpoint.json" --hedge-orders
 ```
 
 Укажите полуширину из конкретной ячейки. В opening journal проверяются `metadata.policy.half_width` и точный `metadata.policy.checkpoint_json`. `--checkpoint` принимает переносимый checkpoint v2. Для старого режима fixture остаётся явный позиционный путь к синтетической модели.
+
+### Export a completed validation cell
+
+Run the exact `run_scenario` arguments emitted by `scripts/prepare_market_cell.py`.
+The generated command enables `--hedge-orders`. Use the completed journal as the input to the exporter.
+
+```bash
+uv run --locked --group release python -m finmath.market_cell_export \
+  --handoff "$HANDOFF" --handoff-sha256 "$HANDOFF_SHA256" \
+  --scenario-id "$SCENARIO_ID" --cell-dir "$CELL_DIR" --output "$CELL_EVIDENCE"
+```
+
+The exporter writes one source row in `source.json`, one completed report row in `run.json`,
+and the corresponding `records` array in `actions.json`. These feed the matrix artifacts below.
+Each action pairs the original six inputs and sigmoid output with the absolute target sent to the
+executor at close t, and the order, limits and booked fills from auction t+1.
+The exporter checks the cell against the handoff contract and replays its sampled checkpoint actions.
+
+For figures, add `--figure-window HEDGER_ID FIRST_STEP LAST_STEP` for each window in the cell.
+Use the same hedger and inclusive close bounds as `figure_windows` in the report.
+For example, `--figure-window 160 500 520` retains decisions from close 500 through close 519.
+Close 500 is the opening balance for the observed window. A later starting close also needs the
+preceding decision to account for its auction. The export keeps every decision needed by the
+windows, including closes with no fills, alongside the fill-outcome samples.
+
+Each seller holds one short call at a time. At expiry the booked payoff settles that call.
+The successor's premium equals its mark at issuance. The change in the seller's marked ledger
+P&L between the issue and expiry closes therefore includes the contract cash flows and marks
+carried stock at both boundaries. This supplies every eligible contract row on the validation
+protocol's zero-funding baseline. Daily marked equity also supplies the individual equity diagnostics.
 
 ### Входы интерактивной проверки
 
 Лев и Даня передают исходный экспорт исследовательского runner #15 и значение его SHA256 из их проверенного канала. Отдельно проверяющий интерактивную validation передаёт файл отчёта, действия, графики и значение SHA256 отчёта. Отчёт и исходный экспорт привязаны к одному плану и исполняемому файлу, а хеши опубликованы независимо от файлов. Эти pins обнаруживают замену полученных байтов. Подлинность запуска и опубликованных commitments подтверждают владельцы runner. Проверка читает экспортированные записи и commitments полных журналов. Полные журналы ячеек остаются у владельцев runner.
 
 #### Исходный экспорт `market-source.json`
+
+For the chunked journal, indexed source v2 and measured resource usage, see [Market journal and source storage](market-evidence-storage.md).
 
 Профиль версии `schema_version=1` имеет поля `purpose=interactive_market_runner_source`, `split=validation`, `fixture_only=false`, `final_test_included=false`, `source_commit`, `executable_sha256`, `plan_sha256` и `runs`. Экспорт содержит ровно 1 000 строк с уникальными идентификаторами.
 
@@ -69,10 +101,22 @@ run_scenario "$EFFECTIVE_CONFIG" neural "$JOURNAL" --checkpoint "$HANDOFF/candid
 - В `runs` ровно 1 000 завершённых строк с `scenario_id`, `status=completed`, `effective_config_sha256`, `journal_sha256`, `source_record_sha256`, `applied` в форме `requested` и `metrics` по существующей [схеме RunMetricsRow v2](metrics-and-statistics.md). Хеш `source_record_sha256` вычисляется той же канонической сериализацией, что и хеш конфига, над исходной строкой `market-source.json`.
 - Сделки из выборки задают нижнюю границу для `executed_shares_per_day` и `dollar_volume_per_day`. Каждая двусторонняя сделка учитывается один раз. Одна сделка на 0,01 акции стоимостью 1 USD за окно в 2 000 дней даёт минимум 0,000005 акции и 0,0005 USD в день. При таком наблюдении `no_trade_day_share` не может превышать 1 999/2 000. Для обоих средних объёмов допускается округление вниз на восемь соседних значений binary64 при переводе дневных объёмов в акции и валюту, суммировании и делении на длину окна. Долю дней без торгов сверяют по целому числу дней с исполнениями. Дополнительные сделки вне выборки могут увеличить оборот и число торговых дней.
 - `scenario_ids` в отчёте — 250 идентификаторов DL-ячеек. В каждой записи `actions.json` добавляются `observation_step` и `hedger_id` к `scenario_id`, `fee_bps`, `features` и `target_fraction` из #17. Покрываются все заявленные DL-наблюдения без дублей.
-- `figure_windows` задаёт для каждого имени графика `scenario_id`, `hedger_id`, `first_step`, `last_step` и список `measurements` с `positions` и/или `trades`. Весь набор должен показывать позиции и сделки. Изображения проходят сверку хешей, формата и границ declared window.
+- Each `figure_windows` entry names a planned `scenario_id`, a `hedger_id`, inclusive `first_step` and `last_step`, and the `measurements` to plot. Separate figures may cover `positions` and `trades`. The complete set must cover both.
 - `limitations` раскрывает ограничения переноса. Критерий отбора checkpoint не пересчитывается по интерактивным результатам. Проверка P&L, исполнения и лимитов не предъявляет порога к эффекту на волатильность или победе над BS.
 
 ### Приёмка и freeze
+
+Render each declared SVG or PNG from the original journal. Use the exact scenario ID as the label. This command plots agent 160 over closes 500–520 in the zero-fee DL cell.
+
+```bash
+uv run --locked --group release python -m finmath.hedge_diagnostics "$JOURNAL" \
+  --handoff --agent 160 --start 500 --end 520 --label validation-30000-dl-0bps \
+  --measurements positions trades --output "$EVIDENCE_DIR/positions-and-trades.svg"
+```
+
+Include a checked observation for every pictured auction, including auctions without fills. Auction `t+1` uses fills and closing holdings from observation `t`. Consecutive holdings must reconcile. At the burn-in boundary, close 500 supplies the opening position and the first observed auction is 501. The example requires observations 500–519. A window of closes 510–520 requires observations 509–519.
+
+Freeze regenerates the declared panels from these observations and compares the image bytes. For PNG use a `.png` filename with the same command. The locked rasterizer and bundled font determine the PNG output. Record the team's visual review and interpretation separately in the review of the handoff.
 
 ```bash
 uv run --locked --group release python -m finmath.market_handoff finalize \

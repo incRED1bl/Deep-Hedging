@@ -68,9 +68,30 @@ pub enum PolicyProvenance<'a> {
     Custom,
 }
 
+/// Raw model inputs and output from the inference that supplied the executor's target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NeuralDecision {
+    pub features: [f64; 6],
+    pub target_fraction: f64,
+}
+
 pub trait HedgingPolicy {
     fn provenance(&self) -> PolicyProvenance<'_> {
         PolicyProvenance::Custom
+    }
+
+    /// Evaluate once and retain the original neural decisions for a diagnostic journal.
+    fn targets_with_decisions(
+        &self,
+        observations: &[Observation],
+        targets: &mut [TargetPosition],
+        decisions: &mut [Option<NeuralDecision>],
+    ) -> Result<(), PolicyError> {
+        if decisions.len() != observations.len() {
+            return Err(PolicyError::BatchLengthMismatch);
+        }
+        decisions.fill(None);
+        self.targets(observations, targets)
     }
 
     /// Write one absolute position per observation in the same order.

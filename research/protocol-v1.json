@@ -2,7 +2,7 @@
   "schema_version": 1,
   "protocol_version": "1.0-draft",
   "status": "pending-team-review",
-  "date": "2026-11-27",
+  "date": "2026-12-03",
   "population": {
     "fundamentalists": 60,
     "trend_traders": 50,
@@ -111,6 +111,7 @@
       40002
     ]
   },
+  "calibration_holdout_first_seed": 10050,
   "final_test_seed_manifest": {
     "sha256": "2957b03f05e5e11f412e1df524da70dcc7ac0cfd9b9b72fa12bb3bf1755ad7ff",
     "count": 50,
@@ -154,5 +155,25 @@
     "four_person_team": true,
     "evidence": "user-confirmation-in-chat-2026-11-27"
   },
-  "team_review_completed": false
+  "team_review_completed": false,
+  "revisions": [
+    {
+      "version": "1.0-draft",
+      "date": "2026-11-27",
+      "pr": "PR #32",
+      "summary": "Initial specification of hypotheses H1-H3, commission grid, metrics, Holm correction, seed-block bootstrap, and seed ranges prior to experiments."
+    },
+    {
+      "version": "1.0-draft+vol",
+      "date": "2026-12-02",
+      "pr": "PR #67",
+      "summary": "Aligned Rust engine and replay exporter with rolling_sample_sd_log_returns_20_v1 (20-day rolling sample SD, ddof=1, warm-up 0.20)."
+    },
+    {
+      "version": "1.0-draft+contract",
+      "date": "2026-12-03",
+      "pr": "PR #101",
+      "summary": "Added calibration_holdout_first_seed (10050) specification, updated completed technical prerequisites (#2, #5, #10, #13, PR #67), and added executable protocol-to-code contract tests while keeping team ratification (#1) and DL loss/selection approval (#9) pending explicit recorded sign-offs."
+    }
+  ]
 }

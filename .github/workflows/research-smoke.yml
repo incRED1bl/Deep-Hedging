@@ -27,6 +27,8 @@ jobs:
           version: "0.13.9"
           enable-cache: true
           cache-dependency-glob: uv.lock
+      - name: Install the repository Rust toolchain
+        run: rustup toolchain install --no-self-update
       - name: Install the locked dependencies
         run: |
           uv python install
@@ -49,5 +51,44 @@ jobs:
           if not table or table not in Path("README.md").read_text():
               raise SystemExit("Refresh the README table from comparison.md.")
           PY
+      - name: Verify the simulator build provenance
+        run: |
+          uv run --offline --no-sync python - <<'PY_CHECK'
+          import hashlib
+          import json
+          import os
+          import sqlite3
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          database = Path(os.environ["RUNNER_TEMP"]) / "research-demo/runs.sqlite"
+          with sqlite3.connect(database) as db:
+              (manifest,) = db.execute("SELECT manifest_json FROM provenance").fetchone()
+          simulator = json.loads(manifest)["simulator"]
+          executable = Path("target/release/examples/run_scenario")
+          version, *details = subprocess.check_output(["rustc", "-vV"], text=True).splitlines()
+          target = next(line.removeprefix("host: ") for line in details if line.startswith("host: "))
+          pin = tomllib.loads(Path("rust-toolchain.toml").read_text())["toolchain"]["channel"]
+          assert version.split()[1] == pin
+          assert simulator["executable_sha256"] == hashlib.sha256(executable.read_bytes()).hexdigest()
+          assert simulator["build"] == {
+              "rustc_version": version,
+              "target": target,
+              "profile": {
+                  "base": "release",
+                  "opt_level": "3",
+                  "debug_info": False,
+                  "debug_assertions": False,
+              },
+          }
+          PY_CHECK
       - name: Reproduce the published hedge figures
         run: uv run --offline --no-sync python scripts/check_hedge_figures.py target/release/examples/run_scenario
+      - name: Compare one replay path with its market journal
+        run: |
+          cargo build --offline --locked --release -p market-sim --example export_replay_paths
+          uv run --offline --no-sync python scripts/check_replay_export.py \
+            target/release/examples/export_replay_paths target/release/examples/run_scenario
+      - name: Retry a failed simulator journal
+        run: uv run --offline --no-sync python scripts/check_journal_retry.py target/release/examples/run_scenario

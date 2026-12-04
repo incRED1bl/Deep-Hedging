@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 from test_validation_jobs import make_planned_bundles
-from test_validation_replay import TERMS, _static_classical_rows, _synthetic_release
+from test_validation_replay import _static_classical_rows
+from validation_fixtures import TERMS, _synthetic_release
 
 from finmath import market_handoff, validation_jobs, validation_replay
 from finmath.data_release import sha256_file
@@ -34,7 +35,7 @@ def test_market_cell_exporter_handoff_helpers_are_available():
 def test_planned_training_to_market_handoff(tmp_path, monkeypatch, capsys):
     terms = replace(TERMS, annual_funding_rate=0)
     release, pin, instrument = _synthetic_release(tmp_path, terms=terms)
-    # The producer's artifacts are static. Only the small policy-specific tests calculate paths.
+    # Classical policy behavior is covered separately. Checkpoint replay runs in full here.
     monkeypatch.setattr(validation_replay, "_classical_rows", _static_classical_rows)
     classical = tmp_path / "classical.json"
     assert (
@@ -145,6 +146,7 @@ def test_planned_training_to_market_handoff(tmp_path, monkeypatch, capsys):
         )
         assert sha256_file(Path(argv[0])) == cell["effective_config_sha256"]
         assert not Path(argv[2]).exists()
+        assert "--chunked-journal" in argv
         if policy == "dl":
             assert argv[1] == "neural"
             assert argv[3] == "--checkpoint"
@@ -153,6 +155,7 @@ def test_planned_training_to_market_handoff(tmp_path, monkeypatch, capsys):
             assert argv[1] == "band"
             assert argv[3] == "--band-width"
             assert float(argv[4]) == selected["band_width_by_fee_bps"]["10"]
+        assert "--hedge-orders" in argv[3:]
     assert not (output / "interactive-validation.json").exists()
 
     with pytest.raises(SystemExit) as blocked:

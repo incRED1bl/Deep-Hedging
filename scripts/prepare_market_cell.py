@@ -16,6 +16,7 @@ def prepare_cell(handoff: Path, handoff_sha256: str, scenario_id: str, output: P
     target = output.resolve()
     argv = [str(target / "config.json"), method, str(target / "journal"), *policy_args]
 
+    argv.append("--chunked-journal")
     target.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=target.parent) as temp:
         draft = Path(temp) / "cell"
@@ -23,7 +24,7 @@ def prepare_cell(handoff: Path, handoff_sha256: str, scenario_id: str, output: P
         (draft / "config.json").write_bytes(config_bytes)
         check_output_destination(target, handoff)
         draft.rename(target)
-    return argv
+    return [*argv, "--hedge-orders"]
 
 
 def main() -> None:
