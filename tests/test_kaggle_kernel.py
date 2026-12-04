@@ -51,12 +51,14 @@ MOUNT = "/kaggle/input/exogenous-release"
 
 @pytest.fixture(autouse=True)
 def offline_tools(monkeypatch):
+    run_cli = k._run_cli
+
     def unexpected_call(*args, **kwargs):
         pytest.fail("unexpected Kaggle CLI or dependency check")
 
-    monkeypatch.setattr(k, "_kaggle", unexpected_call)
     monkeypatch.setattr(k, "_run_cli", unexpected_call)
     monkeypatch.setattr(k, "_require_cli", unexpected_call)
+    return run_cli
 
 
 @pytest.fixture
@@ -434,6 +436,35 @@ def test_default_prepares_and_validates_without_kaggle_or_trainer(
     assert calls == [(tmp_path / "local-only", RELEASE)] * 2
 
 
+def test_training_metadata_example_matches_prepared_job(committed_sources, tmp_path, monkeypatch):
+    _, commit = committed_sources
+    templates = Path(__file__).resolve().parents[1] / "kaggle/templates"
+    job = json.loads((templates / "training-job.json.example").read_bytes())
+    job["source_commit"] = commit
+    job["kernel"]["owner"] = "example"
+    job["dataset"].update(RELEASE, local_path="release", mount=MOUNT)
+    config = tmp_path / "training-job.json"
+    config.write_text(json.dumps(job))
+
+    # Use the real preparation path without requiring the full research dataset.
+    monkeypatch.setattr(k, "validate_release", lambda directory, release: None)
+    workflow.main(["--config", str(config), "prepare"])
+    staged_metadata = json.loads((tmp_path / job["paths"]["stage"] / k.METADATA).read_bytes())
+
+    example = (templates / "kernel-metadata.json.example").read_text()
+    substitutions = {
+        "REPLACE_WITH_TIM_KAGGLE_USERNAME": job["kernel"]["owner"],
+        "REPLACE_WITH_KERNEL_SLUG": job["kernel"]["slug"],
+        "REPLACE_WITH_KERNEL_TITLE_MATCHING_SLUG": job["kernel"]["title"],
+        "REPLACE_WITH_DATASET_OWNER": RELEASE["dataset"].split("/")[0],
+        "REPLACE_WITH_FROZEN_TRAIN_VALIDATION_SLUG": RELEASE["release_id"],
+        "REPLACE_WITH_DATASET_VERSION": str(RELEASE["dataset_version"]),
+    }
+    for placeholder, value in substitutions.items():
+        example = example.replace(placeholder, value)
+    assert json.loads(example) == staged_metadata
+
+
 def test_prepare_rejects_bad_config_before_local_or_remote_work(release_job, tmp_path):
     config, job = release_job
     job["training"]["epochs"] = 4
@@ -496,6 +527,98 @@ def test_release_submit_checks_local_and_published_exact_version(
         assert calls == ["local", "local"] + (["datasets"] if error == "remote" else [])
         assert not job.receipt.exists()
         assert not k._pending(job.receipt).exists()
+
+
+@pytest.fixture
+def submit_cli(release_job, tmp_path, monkeypatch, offline_tools):
+    config, _ = release_job
+    job = workflow.read_job(config)
+    monkeypatch.setattr(k, "validate_release", lambda *_: None)
+    monkeypatch.setattr(k, "_verify_published_release", lambda *_: None)
+    monkeypatch.setattr(k, "_require_cli", lambda: None)
+    monkeypatch.setattr(k, "_run_cli", offline_tools)
+    record = job.prepare()
+
+    # Run an offline stand-in for python -m kaggle through the real submit command.
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("PUSH_FAILURE", "")
+    calls = tmp_path / "pushes"
+    (tmp_path / "kaggle.py").write_text(
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        "assert sys.argv[1:4] == ['kernels', 'push', '-p']\n"
+        f"with Path({str(calls)!r}).open('a') as log: log.write('push\\n')\n"
+        "if os.environ['PUSH_FAILURE'] == 'timeout': time.sleep(60)\n"
+        "if os.environ['PUSH_FAILURE'] == 'nonzero': sys.exit('private diagnostic')\n"
+        f"print({PUSH_SUCCESS!r})\n"
+    )
+    return ["--config", str(config)], job, record, calls
+
+
+@pytest.mark.parametrize("failure", ["missing-executable", "unreadable-package"])
+def test_submit_cli_retries_after_local_launch_failure(
+    submit_cli, tmp_path, monkeypatch, capsys, failure
+):
+    args, job, record, calls = submit_cli
+    with monkeypatch.context() as missing:
+        if failure == "missing-executable":
+            missing.setattr(k, "sys", SimpleNamespace(executable=str(tmp_path / "missing-python")))
+        else:
+
+            def unreadable_package():
+                raise PermissionError("private diagnostic")
+
+            missing.setattr(k, "_require_cli", unreadable_package)
+        with pytest.raises(SystemExit) as failed:
+            workflow.main([*args, "submit"])
+    assert failed.value.code == 1
+    message = capsys.readouterr().err
+    assert "could not start" in message and "retry submit" in message
+    assert "private diagnostic" not in message
+    assert not job.receipt.exists()
+    assert not k._pending(job.receipt).exists()
+    assert not calls.exists()
+
+    workflow.main([*args, "submit"])
+    assert json.loads(capsys.readouterr().out) == record | {"kernel_version": 3}
+    assert calls.read_text().splitlines() == ["push"]
+
+
+@pytest.mark.parametrize("failure", ["nonzero", "timeout", "lost-output"])
+def test_submit_cli_recovers_after_ambiguous_push(
+    submit_cli, monkeypatch, offline_tools, capsys, failure
+):
+    args, job, record, calls = submit_cli
+    monkeypatch.setenv("PUSH_FAILURE", failure)
+    if failure == "timeout":
+        monkeypatch.setattr(k, "_run_cli", lambda *args, **kw: offline_tools(*args, timeout=3))
+    if failure == "lost-output":
+        communicate = subprocess.Popen.communicate
+
+        def lose_push_output(process, *args, **kwargs):
+            output = communicate(process, *args, **kwargs)
+            if process.args[1:5] == ["-m", "kaggle", "kernels", "push"]:
+                raise OSError("private diagnostic")
+            return output
+
+        monkeypatch.setattr(subprocess.Popen, "communicate", lose_push_output)
+
+    with pytest.raises(SystemExit) as failed:
+        workflow.main([*args, "submit"])
+    assert failed.value.code == 1
+    message = capsys.readouterr().err
+    assert not job.receipt.exists()
+    assert "unconfirmed" in message and "recover" in message
+    assert "private diagnostic" not in message
+    assert k._read(k._pending(job.receipt)) == record
+    with pytest.raises(SystemExit):
+        workflow.main([*args, "submit"])
+    assert "unconfirmed" in capsys.readouterr().err
+
+    _mock_remote_version(monkeypatch, job.stage, changes={"docker_image": IMAGE})
+    workflow.main([*args, "recover", "--version", "3"])
+    assert json.loads(capsys.readouterr().out) == record | {"kernel_version": 3}
+    assert calls.read_text().splitlines() == ["push"]
 
 
 @pytest.mark.parametrize(
@@ -806,6 +929,7 @@ def test_staged_fixture_runs_when_torch_is_available(staged, tmp_path):
             payload = archive.read(name)
             assert hashlib.sha256(payload).hexdigest() == provenance["files"][name]["sha256"]
             (output / name).write_bytes(payload)
+    assert json.loads((output / "run.json").read_bytes())["runtime"]["device"] == "cpu"
     report = audit_fixture(output)
     assert (report["split"], report["status"]) == ("fixture", "blocked")
     assert sum(row["status"] == "eligible" for row in report["model_candidates"]) == 1

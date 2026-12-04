@@ -414,25 +414,41 @@ mod tests {
 
     #[test]
     fn requested_fractional_lots_are_rounded_without_the_position_limit() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            target_shares: f64,
+            max_abs_position_lots: u64,
+            requested_lots: i64,
+            submitted_lots: u64,
+        }
+
+        let cases: Vec<Case> = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/position-limited-orders.json"
+        ))
+        .unwrap();
         let spec = instrument(10_000, 1);
         let price = PriceTicks::new(100).unwrap();
         let held = NetLots::new(0);
-        for (target, requested, cap) in [(0.06, 6, 5), (0.09, 9, 5), (500.01, 50_001, 50_000)] {
-            let cap = Lots::new(cap).unwrap();
-            let limits = OrderLimits::new(cap, cap).unwrap();
+        let max_order = Lots::new(100_000).unwrap();
+        for case in cases {
+            let cap = Lots::new(case.max_abs_position_lots).unwrap();
+            let limits = OrderLimits::new(max_order, cap).unwrap();
             for (sign, side) in [(1_i64, Side::Buy), (-1, Side::Sell)] {
                 let target = TargetPosition {
-                    target_shares: Shares::new(target * sign as f64).unwrap(),
+                    target_shares: Shares::new(case.target_shares * sign as f64).unwrap(),
                 };
                 assert_eq!(
                     OrderLimits::requested_hedge_lots(spec, held, target),
-                    i128::from(requested * sign)
+                    i128::from(case.requested_lots * sign)
                 );
                 let order = limits
                     .hedge_order(spec, AgentId::new(0), held, target, price)
                     .unwrap()
                     .unwrap();
-                assert_eq!((order.side(), order.lots()), (side, cap));
+                assert_eq!(
+                    (order.side(), order.lots().get()),
+                    (side, case.submitted_lots)
+                );
             }
         }
     }

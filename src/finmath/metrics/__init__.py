@@ -76,45 +76,64 @@ def _check_hedger_count(value: int) -> None:
 
 @dataclass(frozen=True)
 class DailyMarketRecord:
-    """Committed end-of-day state for a single market step."""
+    """Committed end-of-day state. An omitted diagnostic was not observed."""
 
     step: int
     close_price: float
     bilateral_executed_shares: float
-    hedger_executed_shares: float = 0.0
-    hedger_commission_paid: float = 0.0
-    hedger_total_equity: float = 0.0
+    hedger_executed_shares: float | None = None
+    hedger_commission_paid: float | None = None
+    hedger_total_equity: float | None = None
     hedger_min_equity: float | None = None
     # Requested shares here are submitted to the auction after risk limits.
-    hedger_requested_shares: float = 0.0
-    hedger_unfilled_shares: float = 0.0
-    limit_hits: int = 0
-    open_calls_shares: float = 0.0
+    hedger_requested_shares: float | None = None
+    hedger_unfilled_shares: float | None = None
+    limit_hits: int | None = None
+    open_calls_shares: float | None = None
     dollar_volume: float | None = None
-    positive_cost_fills: int = 0
-    zero_booked_fee_fills: int = 0
+    positive_cost_fills: int | None = None
+    zero_booked_fee_fills: int | None = None
 
     def __post_init__(self) -> None:
         _check_int(self.step, "step", minimum=0)
         _check_positive(self.close_price, "close_price")
         _check_nonnegative(self.bilateral_executed_shares, "bilateral_executed_shares")
-        _check_nonnegative(self.hedger_executed_shares, "hedger_executed_shares")
-        _check_nonnegative(self.hedger_commission_paid, "hedger_commission_paid")
-        _check_finite(self.hedger_total_equity, "hedger_total_equity")
-        if self.hedger_min_equity is not None:
-            _check_finite(self.hedger_min_equity, "hedger_min_equity")
-        req = _check_nonnegative(self.hedger_requested_shares, "hedger_requested_shares")
-        unfilled = _check_nonnegative(self.hedger_unfilled_shares, "hedger_unfilled_shares")
-        if unfilled > req + 1e-12:
+        for name in (
+            "hedger_executed_shares",
+            "hedger_commission_paid",
+            "hedger_requested_shares",
+            "hedger_unfilled_shares",
+            "open_calls_shares",
+            "dollar_volume",
+        ):
+            value = getattr(self, name)
+            if value is not None:
+                _check_nonnegative(value, name)
+        for name in ("hedger_total_equity", "hedger_min_equity"):
+            value = getattr(self, name)
+            if value is not None:
+                _check_finite(value, name)
+        for name in ("limit_hits", "positive_cost_fills", "zero_booked_fee_fills"):
+            value = getattr(self, name)
+            if value is not None:
+                _check_int(value, name)
+        if (
+            self.hedger_requested_shares is not None
+            and self.hedger_unfilled_shares is not None
+            and self.hedger_unfilled_shares > self.hedger_requested_shares + 1e-12
+        ):
             raise ValueError("hedger_unfilled_shares cannot exceed hedger_requested_shares")
-        _check_int(self.limit_hits, "limit_hits", minimum=0)
-        _check_nonnegative(self.open_calls_shares, "open_calls_shares")
-        if self.dollar_volume is not None:
-            _check_nonnegative(self.dollar_volume, "dollar_volume")
-        pos_fills = _check_int(self.positive_cost_fills, "positive_cost_fills", minimum=0)
-        zero_fills = _check_int(self.zero_booked_fee_fills, "zero_booked_fee_fills", minimum=0)
-        if zero_fills > pos_fills:
+        if (
+            self.positive_cost_fills is not None
+            and self.zero_booked_fee_fills is not None
+            and self.zero_booked_fee_fills > self.positive_cost_fills
+        ):
             raise ValueError("zero_booked_fee_fills cannot exceed positive_cost_fills")
+
+    def _require[T](self, value: T | None, field: str) -> T:
+        if value is None:
+            raise ValueError(f"missing {field} at step {self.step}")
+        return value
 
 
 @dataclass(frozen=True)
@@ -484,6 +503,14 @@ def aggregate_contract_errors(
     )
 
 
+def validate_no_trade_close(
+    step: int, previous_close: float, close: float, executed_volume: float
+) -> None:
+    """A zero-volume auction carries its previous close forward exactly."""
+    if executed_volume == 0 and close != previous_close:
+        raise ValueError(f"no-trade step {step}: close changed from {previous_close} to {close}")
+
+
 def summarize_run(
     *,
     policy: str,
@@ -512,6 +539,13 @@ def summarize_run(
             raise ValueError(f"duplicate daily record for step {rec.step}")
         by_step[rec.step] = rec
 
+    for rec in by_step.values():
+        previous = by_step.get(rec.step - 1)
+        if previous is not None:
+            validate_no_trade_close(
+                rec.step, previous.close_price, rec.close_price, rec.bilateral_executed_shares
+            )
+
     window_end = burn_in_days + observed_days
     if burn_in_days not in by_step:
         raise ValueError(f"missing anchor close record at burn-in boundary step {burn_in_days}")
@@ -527,7 +561,10 @@ def summarize_run(
     vol = realized_volatility(close_series, days_per_year=days_per_year)
 
     executed_shares = fsum(rec.bilateral_executed_shares for rec in observed) / observed_days
-    hedger_shares = fsum(rec.hedger_executed_shares for rec in observed) / observed_days
+    hedger_shares = (
+        fsum(rec._require(rec.hedger_executed_shares, "hedger_executed_shares") for rec in observed)
+        / observed_days
+    )
     dollar_vol = (
         fsum(
             rec.dollar_volume
@@ -537,13 +574,19 @@ def summarize_run(
         )
         / observed_days
     )
-    total_commission = fsum(rec.hedger_commission_paid for rec in observed)
+    total_commission = fsum(
+        rec._require(rec.hedger_commission_paid, "hedger_commission_paid") for rec in observed
+    )
 
-    end_record = observed[-1]
-    net_pnl_observed = end_record.hedger_total_equity - anchor.hedger_total_equity
+    anchor_equity = anchor._require(anchor.hedger_total_equity, "hedger_total_equity")
+    terminal = observed[-1]
+    terminal_equity = terminal._require(terminal.hedger_total_equity, "hedger_total_equity")
+    net_pnl_observed = terminal_equity - anchor_equity
     net_pnl_per_hedger = net_pnl_observed / hedger_count
     lifetime_net_pnl = (
-        end_record.hedger_total_equity - by_step[0].hedger_total_equity if 0 in by_step else None
+        terminal_equity - by_step[0].hedger_total_equity
+        if 0 in by_step and by_step[0].hedger_total_equity is not None
+        else None
     )
 
     contract_summary = aggregate_contract_errors(
@@ -564,11 +607,15 @@ def summarize_run(
     no_trade_days = sum(1 for rec in observed if rec.bilateral_executed_shares == 0.0)
     no_trade_share = no_trade_days / observed_days
 
-    total_requested = fsum(rec.hedger_requested_shares for rec in observed)
-    total_unfilled = fsum(rec.hedger_unfilled_shares for rec in observed)
+    total_requested = fsum(
+        rec._require(rec.hedger_requested_shares, "hedger_requested_shares") for rec in observed
+    )
+    total_unfilled = fsum(
+        rec._require(rec.hedger_unfilled_shares, "hedger_unfilled_shares") for rec in observed
+    )
     unfilled_share = total_unfilled / total_requested if total_requested > 0.0 else None
 
-    limit_hits = sum(rec.limit_hits for rec in observed)
+    limit_hits = sum(rec._require(rec.limit_hits, "limit_hits") for rec in observed)
 
     min_equities = [rec.hedger_min_equity for rec in observed if rec.hedger_min_equity is not None]
     equity_observed_days = len(min_equities)
@@ -577,11 +624,21 @@ def summarize_run(
         sum(eq < 0 for eq in min_equities) if equity_observed_days == observed_days else None
     )
 
-    mean_open_calls = fsum(rec.open_calls_shares for rec in observed) / observed_days
+    mean_open_calls = (
+        fsum(rec._require(rec.open_calls_shares, "open_calls_shares") for rec in observed)
+        / observed_days
+    )
 
-    pos_fills = sum(rec.positive_cost_fills for rec in observed)
-    zero_fee_fills = sum(rec.zero_booked_fee_fills for rec in observed)
-    zero_booked_fee_share = zero_fee_fills / pos_fills if cost_bps > 0 and pos_fills > 0 else None
+    zero_booked_fee_share = None
+    if cost_bps > 0:
+        pos_fills = sum(
+            rec._require(rec.positive_cost_fills, "positive_cost_fills") for rec in observed
+        )
+        zero_fee_fills = sum(
+            rec._require(rec.zero_booked_fee_fills, "zero_booked_fee_fills") for rec in observed
+        )
+        if pos_fills > 0:
+            zero_booked_fee_share = zero_fee_fills / pos_fills
 
     return RunMetricsRow(
         policy=policy,
@@ -626,4 +683,5 @@ __all__ = [
     "aggregate_contract_errors",
     "realized_volatility",
     "summarize_run",
+    "validate_no_trade_close",
 ]

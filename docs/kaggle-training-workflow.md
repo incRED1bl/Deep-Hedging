@@ -59,6 +59,9 @@ uv run --locked --group release --group kaggle python scripts/kaggle_job.py --co
 
 Повторный `submit` после тайм-аута может создать второй job. Для восстановления используется `recover`.
 
+If `submit` reports `could not start Kaggle CLI`, fix the local Python environment and run the same `submit` command again.
+The workflow releases the pending marker when the CLI fails to start. A timeout, nonzero exit, or unrecognized response keeps the marker in place.
+
 Kaggle может вернуть источник данных как `owner/slug`. Тогда `recover` отдельно скачивает manifest закреплённой версии и проверяет его SHA256. Проверка смонтированных данных выполняется внутри job. Receipt хранит запрошенный digest. Kaggle CLI 2.2.5 передаёт серверу и `docker_image`, и `docker_image_pinning_type`. Режим `original` сохраняет окружение создания notebook. Для нового kernel совпадение с произвольным историческим digest требует отдельной проверки. [Реализация CLI](https://github.com/Kaggle/kaggle-cli/blob/v2.2.5/src/kaggle/api/kaggle_api_extended.py#L7274-L7284), [описание закрепления окружения Kaggle](https://www.kaggle.com/general/114059)
 
 ## Статус, логи и скачивание

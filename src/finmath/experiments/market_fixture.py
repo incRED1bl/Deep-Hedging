@@ -4,18 +4,48 @@
 import json
 import math
 import subprocess
+import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
-from finmath.metrics import METRICS_SCHEMA_VERSION, RunMetricsRow, realized_volatility
+from finmath.market_journal import journal_days
+from finmath.metrics import (
+    METRICS_SCHEMA_VERSION,
+    RunMetricsRow,
+    realized_volatility,
+    validate_no_trade_close,
+)
 
 if TYPE_CHECKING:
     from finmath.experiments.registry import Run
 
 POLICY_ARGUMENTS = {"bs": "bs", "leland": "leland", "band": "band", "dl": "neural"}
 FIXTURE_BAND_HALF_WIDTH = 0.05
+
+
+# Schema-v1 files written before shock scales were configurable used these four amplitudes.
+_DEFAULT_SHOCK_SCALES = {
+    "public_fundamental": 0.015,
+    "fundamentalist_private": 0.008,
+    "trend_private": 0.008,
+    "noise_private": 0.012,
+}
+
+
+def effective_shock_scales(settings: dict) -> dict[str, float]:
+    scales = settings.get("shock_scales", _DEFAULT_SHOCK_SCALES)
+    if (
+        not isinstance(scales, dict)
+        or scales.keys() != _DEFAULT_SHOCK_SCALES.keys()
+        or any(
+            type(v) not in (int, float) or not 0 <= v <= sys.float_info.max for v in scales.values()
+        )
+    ):
+        raise ValueError("invalid shock_scales in v1 market configuration")
+    return {key: float(value) for key, value in scales.items()}
 
 
 def _integer(value: object, label: str, *, minimum: int | None = None) -> int:
@@ -171,7 +201,13 @@ class _JournalDiagnostics:
 
 
 def summarize_journal(
-    directory: Path, config: dict, *, run: "Run | None" = None, model: bytes | None = None
+    directory: Path,
+    config: dict,
+    *,
+    run: "Run | None" = None,
+    model: bytes | None = None,
+    band_half_width: float | None = FIXTURE_BAND_HALF_WIDTH,
+    observe_day: Callable[[dict], None] | None = None,
 ) -> tuple[dict, list[dict]]:
     """Read a v1 journal; an identified run also produces a fixture-only v2 metrics row."""
     burn_in = _integer(config["burn_in_days"], "burn-in length", minimum=0)
@@ -182,13 +218,6 @@ def summarize_journal(
     cash_scale = 10 ** _integer(instrument["cash_decimal_places"], "cash precision", minimum=0)
     quote_currency = instrument["quote_currency"]
     final_step = burn_in + observed
-
-    expected_names = {f"{step:010d}.json" for step in range(final_step + 1)}
-    actual_names = {path.name for path in directory.glob("*.json")}
-    if missing := expected_names - actual_names:
-        raise ValueError(f"journal missing {len(missing)} steps, first is {min(missing)}")
-    if extra := actual_names - expected_names:
-        raise ValueError(f"journal has unexpected step {min(extra)}")
 
     population = config["population"]
     first_hedger = sum(population.values()) - population["hedgers"]
@@ -203,16 +232,16 @@ def summarize_journal(
 
     daily = []
     closes = []
-    for step in range(final_step + 1):
-        entry = json.loads((directory / f"{step:010d}.json").read_bytes())
-        if entry["schema_version"] != 1 or entry["step"] != step:
-            raise ValueError(f"journal {step}: unexpected version or step number")
+    previous_close = instrument["initial_close_ticks"]
+    for step, entry in enumerate(journal_days(directory, final_step, complete=True)):
         included = step > burn_in
         if entry["included_in_metrics"] is not included:
             raise ValueError(f"journal {step}: burn-in marker differs from the scenario")
         close = _integer(entry["close_ticks"], "close ticks", minimum=1)
         if step == 0:
             metadata = entry["metadata"]
+            if effective_shock_scales(metadata) != effective_shock_scales(config):
+                raise ValueError("journal opening metadata: shock_scales differs from the scenario")
             for key in (
                 "seed",
                 "one_way_commission",
@@ -229,8 +258,8 @@ def summarize_journal(
                 policy = metadata["policy"]
                 if policy["method"] != POLICY_ARGUMENTS[run.policy]:
                     raise ValueError("journal policy differs from the requested run")
-                if run.policy == "band" and policy["half_width"] != FIXTURE_BAND_HALF_WIDTH:
-                    raise ValueError("journal band width differs from the requested fixture width")
+                if run.policy == "band" and policy["half_width"] != band_half_width:
+                    raise ValueError("journal band width differs from the requested width")
                 if run.policy == "dl" and model is not None:
                     if policy["checkpoint_json"].encode("utf-8") != model:
                         raise ValueError("journal checkpoint differs from the requested model")
@@ -251,14 +280,18 @@ def summarize_journal(
         if diagnostics is not None:
             diagnostics.record(step, entry["postings"])
             diagnostics.record_hedge_orders(step, entry)
-        if step >= burn_in:
-            closes.append(close)
-        if not included:
-            continue
         fills = [p for p in entry["postings"] if p["type"] == "fill"]
         lots = _integer(entry["traded_lots"], "traded lots", minimum=0)
         if lots != sum(_integer(fill["lots"], "filled lots", minimum=1) for fill in fills):
             raise ValueError(f"journal {step}: traded lots differ from bilateral fills")
+        validate_no_trade_close(step, previous_close, close, lots)
+        previous_close = close
+        if observe_day is not None:
+            observe_day(entry)
+        if step >= burn_in:
+            closes.append(close)
+        if not included:
+            continue
         fees = 2 * sum(
             _money_units(fill["fee_per_side"], quote_currency, minimum=0) for fill in fills
         )

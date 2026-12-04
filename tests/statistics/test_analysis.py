@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import random
+from hashlib import sha256
 from math import sqrt
+from pathlib import Path
 
 import pytest
 
@@ -12,6 +14,7 @@ from finmath.metrics import RunMetricsRow
 from finmath.statistics import (
     analyze_protocol_matrix,
     distribution_diagnostics,
+    final_protocol,
     holm_adjust,
     paired_t_test,
     seed_block_bootstrap,
@@ -107,6 +110,14 @@ def test_paired_t_test_matches_hand_calculation_and_coverage_types() -> None:
     assert res.bonferroni_t_ci.lower < res.t_ci.lower
 
 
+def test_paired_t_test_preserves_small_upper_tail() -> None:
+    # Fifty differences have mean 20 and standard error 1.
+    res = paired_t_test([13.0, 27.0] * 25, [0.0] * 50, alternative="greater")
+    assert res.statistic == pytest.approx(20.0)
+    # I_(49/449)(49/2, 1/2) / 2, evaluated with mpmath at 70 decimal places.
+    assert res.p_raw == pytest.approx(1.6122074741867349e-25, rel=1e-12, abs=0)
+
+
 def test_degenerate_zero_variance_and_zero_comparator_mean_follow_protocol() -> None:
     # All differences exactly zero -> statistic=0, p=1, t-CI undefined
     zero_res = paired_t_test([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
@@ -188,7 +199,9 @@ def test_seed_block_bootstrap_resamples_whole_blocks_deterministically() -> None
     assert b1["const"].upper == pytest.approx(0.05)
 
 
-def test_analyze_protocol_matrix_full_4x5x50_synthetic_and_rejects_incomplete() -> None:
+def test_analyze_protocol_matrix_full_4x5x50_synthetic_and_rejects_incomplete(
+    synthetic_final_inputs,
+) -> None:
     rng = random.Random(12345)
     seeds = list(range(1000, 1050))
     costs = (0, 5, 10, 20, 40)
@@ -226,11 +239,24 @@ def test_analyze_protocol_matrix_full_4x5x50_synthetic_and_rejects_incomplete() 
             )
 
     assert len(rows) == 1000
-    result = analyze_protocol_matrix(
-        rows, expected_seeds=seeds, bootstrap_resamples=1000, bootstrap_seed=71001
-    )
+    result = analyze_protocol_matrix(rows, **synthetic_final_inputs)
 
     assert result.n_seeds == 50
+    assert (result.alpha, result.ci_level, result.bootstrap_resamples, result.bootstrap_seed) == (
+        0.05,
+        0.95,
+        20_000,
+        71_001,
+    )
+    report = result.to_dict()
+    assert (
+        report["protocol_sha256"]
+        == sha256(final_protocol.REGISTERED_PROTOCOL.read_bytes()).hexdigest()
+    )
+    assert (
+        report["seed_manifest_sha256"]
+        == sha256(synthetic_final_inputs["seed_manifest"].read_bytes()).hexdigest()
+    )
     assert result.multiple_testing == "holm-3-hypotheses"
     assert result.bootstrap_unit == "whole-market-seed-block"
     assert [h.hypothesis_id for h in result.hypotheses] == ["H1", "H2", "H3"]
@@ -251,11 +277,11 @@ def test_analyze_protocol_matrix_full_4x5x50_synthetic_and_rejects_incomplete() 
 
     # Removing one cell must fail loudly (no silent complete-case filtering)
     with pytest.raises(ValueError, match="incomplete matrix"):
-        analyze_protocol_matrix(rows[:-1], expected_seeds=seeds, bootstrap_resamples=100)
+        analyze_protocol_matrix(rows[:-1], **synthetic_final_inputs)
 
     # Duplicate run key must fail loudly
     with pytest.raises(ValueError, match="duplicate"):
-        analyze_protocol_matrix([*rows, rows[0]], expected_seeds=seeds, bootstrap_resamples=100)
+        analyze_protocol_matrix([*rows, rows[0]], **synthetic_final_inputs)
 
 
 def test_decimal_constant_differences_do_not_create_significance():
@@ -271,7 +297,7 @@ def test_decimal_constant_differences_do_not_create_significance():
 
 
 @pytest.mark.parametrize("missing", ["seed", "band", "leland", "cell"])
-def test_final_matrix_requires_manifest_blocks_and_all_policies(missing):
+def test_final_matrix_requires_manifest_blocks_and_all_policies(missing, synthetic_final_inputs):
     seeds = list(range(1000, 1050))
     rows = [
         _make_row(policy=p, cost_bps=c, seed=s, vol=0.2, turnover=100)
@@ -286,7 +312,7 @@ def test_final_matrix_requires_manifest_blocks_and_all_policies(missing):
     else:
         rows = [r for r in rows if r.policy != missing]
     with pytest.raises(ValueError, match="incomplete matrix"):
-        analyze_protocol_matrix(rows, expected_seeds=seeds, bootstrap_resamples=10)
+        analyze_protocol_matrix(rows, **synthetic_final_inputs)
 
 
 def test_fixture_mode_is_explicit_and_final_requires_manifest():
@@ -296,12 +322,20 @@ def test_fixture_mode_is_explicit_and_final_requires_manifest():
         for c in (0, 5, 10, 20, 40)
         for s in (1000, 1001)
     ]
-    with pytest.raises(ValueError, match="expected_seeds"):
+    with pytest.raises(ValueError, match="manifest"):
         analyze_protocol_matrix(rows)
-    with pytest.raises(ValueError, match="50"):
+    with pytest.raises(ValueError, match="manifest"):
         analyze_protocol_matrix(rows, expected_seeds=[1000, 1001])
-    result = analyze_protocol_matrix(rows, mode="fixture", bootstrap_resamples=10)
+    result = analyze_protocol_matrix(
+        rows, mode="fixture", alpha=0.5, ci_level=0.5, bootstrap_resamples=1, bootstrap_seed=0
+    )
     assert result.to_dict()["analysis_mode"] == "fixture"
+    assert (result.alpha, result.ci_level, result.bootstrap_resamples, result.bootstrap_seed) == (
+        0.5,
+        0.5,
+        1,
+        0,
+    )
 
 
 def _protocol_rows() -> tuple[list[RunMetricsRow], list[int]]:
@@ -312,6 +346,19 @@ def _protocol_rows() -> tuple[list[RunMetricsRow], list[int]]:
         for c in (0, 5, 10, 20, 40)
         for s in seeds
     ], seeds
+
+
+def test_final_rejects_an_unverified_seed_list_and_exploratory_settings():
+    rows, seeds = _protocol_rows()
+    with pytest.raises(ValueError, match="manifest"):
+        analyze_protocol_matrix(
+            rows,
+            expected_seeds=seeds,
+            alpha=0.5,
+            ci_level=0.5,
+            bootstrap_resamples=1,
+            bootstrap_seed=0,
+        )
 
 
 @pytest.mark.parametrize(
@@ -325,10 +372,12 @@ def _protocol_rows() -> tuple[list[RunMetricsRow], list[int]]:
 )
 @pytest.mark.parametrize("as_mapping", [False, True])
 @pytest.mark.parametrize("affected_policy", ["dl", "all"])
-def test_final_analysis_rejects_nonprotocol_run_metadata(field, value, as_mapping, affected_policy):
+def test_final_analysis_rejects_nonprotocol_run_metadata(
+    field, value, as_mapping, affected_policy, synthetic_final_inputs
+):
     from dataclasses import replace
 
-    rows, seeds = _protocol_rows()
+    rows, _ = _protocol_rows()
     # The same daily volatility looks smaller for DL if it is annualized with D=1.
     rows = [
         replace(
@@ -342,11 +391,13 @@ def test_final_analysis_rejects_nonprotocol_run_metadata(field, value, as_mappin
     ]
     inputs = [r.to_dict() for r in rows] if as_mapping else rows
     with pytest.raises(ValueError, match=field):
-        analyze_protocol_matrix(inputs, expected_seeds=seeds, bootstrap_resamples=10)
+        analyze_protocol_matrix(inputs, **synthetic_final_inputs)
 
 
 @pytest.mark.parametrize("missing", ["one_dl", "one_bs", "one_both", "all_dl"])
-def test_missing_rmse_keeps_all_contrasts_and_whole_seed_population(missing):
+def test_missing_rmse_keeps_all_contrasts_and_whole_seed_population(
+    missing, synthetic_final_inputs
+):
     rows, seeds = _protocol_rows()
     rows = [
         _make_row(
@@ -372,7 +423,7 @@ def test_missing_rmse_keeps_all_contrasts_and_whole_seed_population(missing):
         else r
         for r in rows
     ]
-    result = analyze_protocol_matrix(rows, expected_seeds=seeds, bootstrap_resamples=10)
+    result = analyze_protocol_matrix(rows, **synthetic_final_inputs)
     assert result.seeds == tuple(seeds)
     assert all(h.n_seeds == 50 for h in result.hypotheses)
     assert len(result.descriptive_contrasts) == 75
@@ -427,3 +478,150 @@ def test_analysis_validates_preexisting_typed_rows_before_using_them():
     object.__setattr__(row, "schema_version", 1)
     with pytest.raises(ValueError, match="schema"):
         analyze_protocol_matrix([row], mode="fixture", bootstrap_resamples=10)
+
+
+@pytest.mark.parametrize(
+    "setting,value",
+    [
+        ("alpha", 0.5),
+        ("ci_level", 0.5),
+        ("bootstrap_resamples", 1),
+        ("bootstrap_seed", 0),
+    ],
+)
+def test_final_requires_each_registered_setting(synthetic_final_inputs, setting, value):
+    rows, _ = _protocol_rows()
+    with pytest.raises(ValueError, match=setting):
+        analyze_protocol_matrix(rows, **synthetic_final_inputs, **{setting: value})
+
+
+def test_final_rejects_changed_manifest_bytes(synthetic_final_inputs):
+    rows, _ = _protocol_rows()
+    manifest = synthetic_final_inputs["seed_manifest"]
+    manifest.write_bytes(manifest.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="manifest SHA256"):
+        analyze_protocol_matrix(rows, **synthetic_final_inputs)
+
+
+def test_edited_protocol_cannot_reuse_the_approval_of_another_revision(synthetic_final_inputs):
+    rows, _ = _protocol_rows()
+    path = final_protocol.REGISTERED_PROTOCOL
+    protocol = json.loads(path.read_bytes())
+    protocol["alpha"] = 0.5
+    path.write_text(json.dumps(protocol), encoding="utf-8")
+    with pytest.raises(ValueError, match="approved protocol SHA256"):
+        analyze_protocol_matrix(rows, **synthetic_final_inputs)
+
+
+def test_analysis_uses_the_registered_protocol_from_the_package(tmp_path, monkeypatch):
+    registered = Path(__file__).resolve().parents[2] / "research/protocol-v1.json"
+    assert final_protocol.REGISTERED_PROTOCOL.read_bytes() == registered.read_bytes()
+    monkeypatch.chdir(tmp_path)
+    local_protocol = tmp_path / "research/protocol-v1.json"
+    local_protocol.parent.mkdir()
+    local_protocol.write_bytes(b"invalid")
+    assert final_protocol.REGISTERED_PROTOCOL.read_bytes() == registered.read_bytes()
+
+
+@pytest.mark.parametrize(
+    "approval",
+    [
+        {"status": "pending-team-review"},
+        {"team_review_completed": False},
+    ],
+)
+def test_draft_protocol_cannot_open_final_manifest(synthetic_final_inputs, approval):
+    path = final_protocol.REGISTERED_PROTOCOL
+    protocol = json.loads(path.read_bytes())
+    protocol.update(approval)
+    path.write_text(json.dumps(protocol), encoding="utf-8")
+    with pytest.raises(ValueError, match="team approval"):
+        analyze_protocol_matrix([], seed_manifest=path.parent / "absent")
+
+
+@pytest.mark.parametrize(
+    "values,error",
+    [
+        ([str(i) for i in range(49)], "exactly 50"),
+        (["0"] * 50, "duplicate"),
+        ([0], "decimal seed strings"),
+        ([str(2**64)], "u64 range"),
+    ],
+)
+def test_final_checks_authenticated_manifest_contents(
+    synthetic_final_inputs, values, error, monkeypatch
+):
+    manifest = synthetic_final_inputs["seed_manifest"]
+    manifest.write_text(json.dumps(values), encoding="utf-8")
+    path = final_protocol.REGISTERED_PROTOCOL
+    protocol = json.loads(path.read_bytes())
+    protocol["final_test_seed_manifest"]["sha256"] = sha256(manifest.read_bytes()).hexdigest()
+    path.write_text(json.dumps(protocol), encoding="utf-8")
+    monkeypatch.setattr(
+        final_protocol, "APPROVED_PROTOCOL_SHA256", sha256(path.read_bytes()).hexdigest()
+    )
+    with pytest.raises(ValueError, match=error):
+        analyze_protocol_matrix([], **synthetic_final_inputs)
+
+
+def test_final_cli_writes_verified_analysis(synthetic_final_inputs, tmp_path, capsys):
+    from finmath.statistics.__main__ import main
+
+    rows, _ = _protocol_rows()
+    rows_path = tmp_path / "metrics.json"
+    rows_path.write_text(json.dumps([row.to_dict() for row in rows]), encoding="utf-8")
+    main(
+        ["--rows", str(rows_path), "--seed-manifest", str(synthetic_final_inputs["seed_manifest"])]
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["analysis_mode"] == "final"
+    assert (
+        report["protocol_sha256"]
+        == sha256(final_protocol.REGISTERED_PROTOCOL.read_bytes()).hexdigest()
+    )
+    assert (
+        report["seed_manifest_sha256"]
+        == sha256(synthetic_final_inputs["seed_manifest"].read_bytes()).hexdigest()
+    )
+    assert report["bootstrap_seed"] == 71001
+    assert report["n_seeds"] == 50
+
+
+def test_final_uses_the_registered_values_and_exact_uint64_seed_set(
+    synthetic_final_inputs, monkeypatch
+):
+    from dataclasses import replace
+
+    rows, seeds = _protocol_rows()
+    last_seed = 2**64 - 1
+    manifest = synthetic_final_inputs["seed_manifest"]
+    manifest.write_text(
+        json.dumps({"seeds": [str(seed) for seed in [*seeds[:-1], last_seed]]}), encoding="utf-8"
+    )
+    path = final_protocol.REGISTERED_PROTOCOL
+    protocol = json.loads(path.read_bytes())
+    protocol.update(alpha=0.1, ci_level=0.9)
+    protocol["bootstrap"].update(resamples=15, seed=3)
+    protocol["final_test_seed_manifest"]["sha256"] = sha256(manifest.read_bytes()).hexdigest()
+    path.write_text(json.dumps(protocol), encoding="utf-8")
+    monkeypatch.setattr(
+        final_protocol, "APPROVED_PROTOCOL_SHA256", sha256(path.read_bytes()).hexdigest()
+    )
+
+    with pytest.raises(ValueError, match="20 missing, 20 unexpected"):
+        analyze_protocol_matrix(rows, **synthetic_final_inputs)
+    rows = [replace(row, seed=last_seed) if row.seed == seeds[-1] else row for row in rows]
+    report = analyze_protocol_matrix(rows, **synthetic_final_inputs).to_dict()
+    assert report["seeds"][-1] == str(last_seed)
+    assert (
+        report["alpha"],
+        report["ci_level"],
+        report["bootstrap_resamples"],
+        report["bootstrap_seed"],
+    ) == (
+        0.1,
+        0.9,
+        15,
+        3,
+    )
+    assert all(h["alpha"] == 0.1 and h["t_ci"]["level"] == 0.9 for h in report["hypotheses"])

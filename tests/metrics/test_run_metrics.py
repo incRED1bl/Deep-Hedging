@@ -189,6 +189,23 @@ def test_summarize_run_excludes_burn_in_and_matches_hand_calculation() -> None:
     assert row.zero_booked_fee_share == pytest.approx(2 / 25)
 
 
+@pytest.mark.parametrize("quiet_step", [1, 2, 3], ids=["burn-in", "first-observed", "later"])
+def test_no_trade_close_must_equal_the_previous_step(quiet_step: int) -> None:
+    # A small price change still counts. The input need not arrive in step order.
+    daily = [
+        DailyMarketRecord(
+            step=step,
+            close_price=100.0 if step < quiet_step else 100.00000001,
+            bilateral_executed_shares=0.0 if step == quiet_step else 1.0,
+        )
+        for step in (2, 0, 3, 1)
+    ]
+    with pytest.raises(ValueError, match=rf"no-trade step {quiet_step}"):
+        summarize_run(
+            policy="bs", cost_bps=0, seed=1000, daily_records=daily, burn_in_days=1, observed_days=2
+        )
+
+
 def test_zero_complete_contracts_returns_na_not_zero_risk() -> None:
     incomplete = [
         ContractOutcome(issue_step=0, expiry_step=505, size_shares=100, issue_spot=100, net_pnl=10),
@@ -233,12 +250,90 @@ def test_contract_tail_loss_uses_ceil_of_five_percent() -> None:
     assert summary.hedging_error_tail_loss == pytest.approx((0.25 + 0.24) / 2)
 
 
+def _quiet_day(step: int, *, omit: tuple[str, ...] = ()) -> DailyMarketRecord:
+    diagnostics = {
+        "hedger_total_equity": 0.0,
+        "hedger_executed_shares": 0.0,
+        "hedger_commission_paid": 0.0,
+        "hedger_requested_shares": 0.0,
+        "hedger_unfilled_shares": 0.0,
+        "limit_hits": 0,
+        "open_calls_shares": 0.0,
+        "positive_cost_fills": 0,
+        "zero_booked_fee_fills": 0,
+    }
+    return DailyMarketRecord(
+        step=step,
+        close_price=100.0,
+        bilateral_executed_shares=0.0,
+        **{name: value for name, value in diagnostics.items() if name not in omit},
+    )
+
+
+def _quiet_run(records: list[DailyMarketRecord], *, cost_bps: int = 5) -> RunMetricsRow:
+    return summarize_run(
+        policy="bs",
+        cost_bps=cost_bps,
+        seed=1000,
+        daily_records=records,
+        burn_in_days=1,
+        observed_days=2,
+    )
+
+
+@pytest.mark.parametrize(
+    ("step", "field"),
+    [
+        (1, "hedger_total_equity"),
+        (3, "hedger_total_equity"),
+        (2, "limit_hits"),
+        (2, "hedger_executed_shares"),
+        (2, "hedger_commission_paid"),
+        (2, "hedger_requested_shares"),
+        (2, "hedger_unfilled_shares"),
+        (2, "open_calls_shares"),
+        (2, "positive_cost_fills"),
+        (2, "zero_booked_fee_fills"),
+    ],
+)
+def test_missing_daily_observation_cannot_produce_a_research_row(step: int, field: str) -> None:
+    records = [_quiet_day(i, omit=(field,) if i == step else ()) for i in range(4)]
+    with pytest.raises(ValueError, match=rf"{field}.*step {step}"):
+        _quiet_run(records)
+
+
+def test_observed_zeros_and_optional_equity_have_distinct_results() -> None:
+    records = [
+        DailyMarketRecord(step=0, close_price=99.0, bilateral_executed_shares=3.0),
+        DailyMarketRecord(
+            step=1, close_price=100.0, bilateral_executed_shares=1.0, hedger_total_equity=0.0
+        ),
+        _quiet_day(2, omit=("hedger_total_equity",)),
+        _quiet_day(3),
+    ]
+    row = _quiet_run(records)
+    assert row.limit_hit_count == 0
+    assert row.net_pnl_observed == row.net_pnl_per_hedger == row.total_commission_paid == 0
+    assert row.unfilled_hedge_demand_share is None
+    assert row.zero_booked_fee_share is None
+    assert row.lifetime_net_pnl is None
+    assert RunMetricsRow.from_dict(row.to_dict()) == row
+
+
+def test_zero_cost_run_can_omit_fee_fill_counts() -> None:
+    records = [
+        _quiet_day(i, omit=("positive_cost_fills", "zero_booked_fee_fills")) for i in range(4)
+    ]
+    row = _quiet_run(records, cost_bps=0)
+    assert row.zero_booked_fee_share is None
+    assert row.lifetime_net_pnl == 0
+
+
 def test_row_serialization_preserves_exact_uint64_seed_and_rejects_nan() -> None:
     big_seed = (1 << 63) + 987_654_321
     daily = [
-        DailyMarketRecord(step=0, close_price=100.0, bilateral_executed_shares=10.0),
-        DailyMarketRecord(step=1, close_price=101.0, bilateral_executed_shares=10.0),
-        DailyMarketRecord(step=2, close_price=102.0, bilateral_executed_shares=10.0),
+        replace(_quiet_day(i), close_price=100.0 + i, bilateral_executed_shares=10.0)
+        for i in range(3)
     ]
     row = summarize_run(
         policy="bs",
@@ -298,12 +393,8 @@ def test_validation_rejects_missing_or_duplicate_steps_and_bad_inputs() -> None:
 @pytest.mark.parametrize("minima", [(None, None), (-10.0, None), (-10.0, 2.0)])
 def test_equity_diagnostics_require_daily_minimum_coverage(minima):
     daily = [
-        DailyMarketRecord(
-            step=i,
-            close_price=100,
-            bilateral_executed_shares=0,
-            hedger_executed_shares=0,
-            hedger_commission_paid=0,
+        replace(
+            _quiet_day(i),
             hedger_total_equity=10,
             hedger_min_equity=None if i == 0 else minima[i - 1],
         )
@@ -328,6 +419,13 @@ def test_equity_diagnostics_require_daily_minimum_coverage(minima):
     assert RunMetricsRow.from_dict(row.to_dict()) == row
 
 
+def _measured_days() -> list[DailyMarketRecord]:
+    return [
+        replace(_quiet_day(step), bilateral_executed_shares=1, hedger_min_equity=1 - step)
+        for step in range(3)
+    ]
+
+
 def test_summarize_run_rejects_unrepresentable_hedger_count():
     with pytest.raises(ValueError, match="hedger_count"):
         summarize_run(
@@ -337,7 +435,7 @@ def test_summarize_run_rejects_unrepresentable_hedger_count():
             burn_in_days=0,
             observed_days=2,
             hedger_count=10**400,
-            daily_records=[DailyMarketRecord(i, 100, 1, hedger_min_equity=1 - i) for i in range(3)],
+            daily_records=_measured_days(),
             contracts=[ContractOutcome(0, 2, 1, 100, 2)],
         )
 
@@ -350,7 +448,7 @@ def measured_row() -> RunMetricsRow:
         seed=7,
         burn_in_days=0,
         observed_days=2,
-        daily_records=[DailyMarketRecord(i, 100, 1, hedger_min_equity=1 - i) for i in range(3)],
+        daily_records=_measured_days(),
         contracts=[ContractOutcome(0, 2, 1, 100, 2)],
     )
 
