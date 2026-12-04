@@ -9,10 +9,19 @@ Use a submission tag after another team member reproduces the control run and an
 
 Place the approved files under `research/submission/` in the submission PR.
 Export the final report and slides to PDF using the authors' original layout.
-Include the public results table as UTF-8 CSV with unique column names, and the frozen simulation configuration as `scenario.json`.
-The release contains the exact reviewed bytes of each file.
+Include the frozen base configuration as `scenario.json` and the reviewed final
+analysis output from #19 as `analysis.json`. Use the final-mode JSON output from
+the [registered protocol analysis](metrics-and-statistics.md). The analyzer
+writes `protocol_sha256` and `seed_manifest_sha256` after verifying both inputs.
+Use a revision that emits both digests. Include the output in the submission PR
+after final-test evaluation, when the protocol permits publishing the seed manifest.
 
-Add `provenance.json` in the same directory with these fields:
+The packager checks that the scenario passes the simulator's JSON parser.
+It checks that the final analysis matches the team-approved protocol at the
+experiment commit. It also recomputes the Holm correction across all three
+hypotheses before generating or verifying the CSV.
+
+Add `provenance.json` in the same directory with these fields.
 
 | Field | Value |
 | --- | --- |
@@ -21,13 +30,33 @@ Add `provenance.json` in the same directory with these fields:
 | `dataset.sha256` | Lowercase SHA256 of the dataset manifest in the [data release contract](data-and-kaggle.md). |
 | `model.id`, `model.version` | Frozen checkpoint identifier and version as strings. |
 | `model.sha256` | Lowercase SHA256 of the checkpoint bytes used by the simulator. |
+| `scenario_sha256`, `analysis_sha256` | Lowercase SHA256 digests of the exact reviewed `scenario.json` and `analysis.json` bytes. |
 
-Use public identifiers for private artifacts. The packager copies only the four named submission files
-and the listed provenance fields. Raw data, model weights, credentials, and local paths stay outside the bundle.
+Use public identifiers for private artifacts. Review the pins alongside the
+independently reproduced control run and analysis. The release manifest records
+the analysis, protocol and seed manifest digests. The release bundle contains
+the four submission assets and that manifest. Full diagnostics, raw data, model
+weights, credentials and local paths stay outside the bundle.
 
-## Check the bundle locally
+## Export and check the table
 
-From the intended submission commit, with Python 3.12 and Git installed, run:
+From the repository root, with Python 3.12 and Git installed, export the public
+table from the reviewed analysis.
+
+```sh
+python3.12 scripts/package_research_release.py --export-results research/submission/results.csv
+```
+
+The UTF-8 CSV contains exactly three rows in H1, H2, H3 order. The columns are
+the hypothesis ID, endpoint, contrast, alternative, seed count, effect estimate,
+test statistic, raw and Holm-adjusted p-values, marginal t and seed-block bootstrap
+interval bounds, estimability and rejection. The exporter uses full numeric precision,
+lowercase booleans and blank cells for undefined statistics or t-interval bounds.
+Packaging checks every cell against this projection. Descriptive analyses and
+sensitivity results belong in the report.
+
+With the Rust toolchain installed, package the exact reviewed bytes from the
+intended submission commit. Cargo builds the scenario validator with `Cargo.lock`.
 
 ```sh
 python3.12 scripts/package_research_release.py --output dist/submission
