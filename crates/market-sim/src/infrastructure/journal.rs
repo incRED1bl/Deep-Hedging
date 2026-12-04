@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -15,10 +15,56 @@ use crate::domain::classical::ClassicalMethod;
 use crate::domain::hedging::PolicyProvenance;
 use crate::domain::units::{AgentId, ContractId, Money};
 
-/// Publish each completed day with an atomic hard link in a fresh directory.
+// AI assistance: OpenAI Codex. The simulation tests compare exact bytes across a failed rollover.
+const CHUNK_DAYS: u64 = 128;
+
+#[derive(Default)]
+struct Chunks {
+    next_step: u64,
+    file: Option<File>,
+    committed_len: u64,
+    repair_suffix: bool,
+}
+
+impl Chunks {
+    fn append(&mut self, directory: &Path, step: u64, record: &[u8]) -> io::Result<()> {
+        if step != self.next_step {
+            return Err(io::Error::other(
+                "chunked journal requires consecutive steps from zero",
+            ));
+        }
+        if self.file.is_none() {
+            self.file = Some(File::create_new(
+                directory.join(format!("{step:010}.jsonl")),
+            )?);
+            self.committed_len = 0;
+        }
+        let file = self.file.as_mut().expect("chunk file was opened");
+        // A short write may leave an uncommitted suffix. Retry from the last
+        // complete newline; readers never accept an unterminated record.
+        if self.repair_suffix {
+            file.set_len(self.committed_len)?;
+            file.seek(SeekFrom::Start(self.committed_len))?;
+            self.repair_suffix = false;
+        }
+        if let Err(error) = file.write_all(record) {
+            self.repair_suffix = true;
+            return Err(error);
+        }
+        self.committed_len += record.len() as u64;
+        self.next_step += 1;
+        if self.next_step.is_multiple_of(CHUNK_DAYS) {
+            self.file = None;
+        }
+        Ok(())
+    }
+}
+
+/// Publish completed days in a fresh directory as individual files or JSON Lines chunks.
 pub struct JsonDirectoryJournal {
     directory: PathBuf,
     record_hedge_orders: bool,
+    chunks: Option<Chunks>,
 }
 
 impl JsonDirectoryJournal {
@@ -28,7 +74,15 @@ impl JsonDirectoryJournal {
         Ok(Self {
             directory,
             record_hedge_orders: false,
+            chunks: None,
         })
+    }
+
+    /// Append the exact daily records to files of up to 128 consecutive steps.
+    pub fn chunked(directory: impl AsRef<Path>) -> io::Result<Self> {
+        let mut journal = Self::new(directory)?;
+        journal.chunks = Some(Chunks::default());
+        Ok(journal)
     }
 
     /// Include each hedger's requested, submitted and filled lots on trading days.
@@ -38,14 +92,12 @@ impl JsonDirectoryJournal {
     }
 
     fn write_record(
-        &self,
+        &mut self,
         day: &DayRecord,
         policy: Option<PolicyProvenance<'_>>,
         hedge_orders: Option<&[HedgeOrderRecord]>,
     ) -> io::Result<()> {
-        let committed = self
-            .directory
-            .join(format!("{:010}.json", day.market.state.step.get()));
+        let step = day.market.state.step.get();
         let mut record = day_json(day, policy);
         if let Some(hedge_orders) = hedge_orders {
             record["hedge_orders"] =
@@ -53,6 +105,10 @@ impl JsonDirectoryJournal {
         }
         let mut bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
         bytes.push(b'\n');
+        if let Some(chunks) = &mut self.chunks {
+            return chunks.append(&self.directory, step.into(), &bytes);
+        }
+        let committed = self.directory.join(format!("{step:010}.json"));
         let staged = committed.with_extension("staged");
         let mut file = File::create_new(&staged)?;
         let written = file.write_all(&bytes);
@@ -203,6 +259,12 @@ fn metadata_json(metadata: RunMetadata, policy: Option<PolicyProvenance<'_>>) ->
             "noise_traders": scenario.population.noise_traders,
             "hedgers": scenario.population.hedgers,
         },
+        "shock_scales": {
+            "public_fundamental": scenario.shock_scales.public_fundamental,
+            "fundamentalist_private": scenario.shock_scales.fundamentalist_private,
+            "trend_private": scenario.shock_scales.trend_private,
+            "noise_private": scenario.shock_scales.noise_private,
+        },
         "limits": {
             "max_order_lots": scenario.limits.max_order_lots().get(),
             "max_abs_position_lots": scenario.limits.max_abs_position_lots().get(),
@@ -290,4 +352,53 @@ fn cash(money: Money) -> Value {
     let code =
         std::str::from_utf8(&currency).expect("currency identifiers contain uppercase ASCII");
     json!({"currency": code, "units": money.amount().get()})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn retry_replaces_a_torn_suffix_without_repeating_the_previous_step() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("market-append-{}-{nonce}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let mut chunks = Chunks::default();
+        chunks.append(&directory, 0, b"{\"step\":0}\n").unwrap();
+        let path = directory.join("0000000000.jsonl");
+        assert!(chunks.append(&directory, 0, b"{\"step\":0}\n").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{\"step\":0}\n");
+
+        // Leave bytes from an interrupted day, then make the actual write fail
+        // through a read-only handle. The retry has to truncate and seek.
+        let mut writer = chunks.file.take().unwrap();
+        writer.write_all(b"{\"uncommitted_payload\":").unwrap();
+        chunks.file = Some(File::open(&path).unwrap());
+        assert!(chunks.append(&directory, 1, b"{\"step\":1}\n").is_err());
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            b"{\"step\":0}\n{\"uncommitted_payload\":"
+        );
+        chunks.file = Some(writer);
+        // Continue through the next rollover to check that retry kept the step count.
+        let mut expected = b"{\"step\":0}\n".to_vec();
+        for step in 1..=CHUNK_DAYS {
+            let record = format!("{{\"step\":{step}}}\n");
+            chunks.append(&directory, step, record.as_bytes()).unwrap();
+            if step < CHUNK_DAYS {
+                expected.extend_from_slice(record.as_bytes());
+            } else {
+                let next_chunk = directory.join(format!("{step:010}.jsonl"));
+                assert_eq!(fs::read(next_chunk).unwrap(), record.as_bytes());
+            }
+        }
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        drop(chunks);
+        fs::remove_dir_all(directory).unwrap();
+    }
 }

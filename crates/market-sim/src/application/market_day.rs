@@ -155,7 +155,9 @@ impl MarketDay {
         let mut next = self.clone();
         let anchor = (self.scenario.initial_close.get() as f64).ln();
         let public_shock = self.shock(shocks, None, ShockKind::Fundamental);
-        next.log_fundamental += 0.01 * (anchor - self.log_fundamental) + 0.015 * public_shock;
+        next.log_fundamental += 0.01 * (anchor - self.log_fundamental)
+            + self.scenario.shock_scales.public_fundamental * public_shock;
+        check_signal_range(next.log_fundamental)?;
         let fundamental_gap = next.log_fundamental - (close.get() as f64).ln();
         let last_log_return = gross_return.get().ln();
 
@@ -172,6 +174,7 @@ impl MarketDay {
             let decision = agent.decide(
                 fundamental_gap,
                 last_log_return,
+                &self.scenario.shock_scales,
                 || self.shock(shocks, Some(id), ShockKind::AgentSignal),
                 || targets.next().expect("one target per hedger"),
             );
@@ -249,6 +252,7 @@ impl MarketDay {
         let close = self.state.close;
         match decision {
             AgentDecision::Background(signal) => {
+                check_signal_range(signal)?;
                 let fraction = (signal / FULL_ORDER_SIGNAL).clamp(-1.0, 1.0);
                 let limit = relative_limit(
                     close,
@@ -387,6 +391,14 @@ impl PreparedDay {
             positions,
         };
         Ok((self.next, record))
+    }
+}
+
+fn check_signal_range(value: f64) -> Result<(), DomainError> {
+    if value.is_finite() {
+        Ok(())
+    } else {
+        Err(DomainError::Overflow)
     }
 }
 

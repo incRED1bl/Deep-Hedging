@@ -70,6 +70,8 @@ protocol's zero-funding baseline. Daily marked equity also supplies the individu
 
 #### Исходный экспорт `market-source.json`
 
+For the chunked journal, indexed source v2 and measured resource usage, see [Market journal and source storage](market-evidence-storage.md).
+
 Профиль версии `schema_version=1` имеет поля `purpose=interactive_market_runner_source`, `split=validation`, `fixture_only=false`, `final_test_included=false`, `source_commit`, `executable_sha256`, `plan_sha256` и `runs`. Экспорт содержит ровно 1 000 строк с уникальными идентификаторами.
 
 | Поле строки | Источник и единицы |
@@ -99,10 +101,22 @@ protocol's zero-funding baseline. Daily marked equity also supplies the individu
 - В `runs` ровно 1 000 завершённых строк с `scenario_id`, `status=completed`, `effective_config_sha256`, `journal_sha256`, `source_record_sha256`, `applied` в форме `requested` и `metrics` по существующей [схеме RunMetricsRow v2](metrics-and-statistics.md). Хеш `source_record_sha256` вычисляется той же канонической сериализацией, что и хеш конфига, над исходной строкой `market-source.json`.
 - Сделки из выборки задают нижнюю границу для `executed_shares_per_day` и `dollar_volume_per_day`. Каждая двусторонняя сделка учитывается один раз. Одна сделка на 0,01 акции стоимостью 1 USD за окно в 2 000 дней даёт минимум 0,000005 акции и 0,0005 USD в день. При таком наблюдении `no_trade_day_share` не может превышать 1 999/2 000. Для обоих средних объёмов допускается округление вниз на восемь соседних значений binary64 при переводе дневных объёмов в акции и валюту, суммировании и делении на длину окна. Долю дней без торгов сверяют по целому числу дней с исполнениями. Дополнительные сделки вне выборки могут увеличить оборот и число торговых дней.
 - `scenario_ids` в отчёте — 250 идентификаторов DL-ячеек. В каждой записи `actions.json` добавляются `observation_step` и `hedger_id` к `scenario_id`, `fee_bps`, `features` и `target_fraction` из #17. Покрываются все заявленные DL-наблюдения без дублей.
-- `figure_windows` задаёт для каждого имени графика `scenario_id`, `hedger_id`, `first_step`, `last_step` и список `measurements` с `positions` и/или `trades`. Весь набор должен показывать позиции и сделки. Изображения проходят сверку хешей, формата и границ declared window.
+- Each `figure_windows` entry names a planned `scenario_id`, a `hedger_id`, inclusive `first_step` and `last_step`, and the `measurements` to plot. Separate figures may cover `positions` and `trades`. The complete set must cover both.
 - `limitations` раскрывает ограничения переноса. Критерий отбора checkpoint не пересчитывается по интерактивным результатам. Проверка P&L, исполнения и лимитов не предъявляет порога к эффекту на волатильность или победе над BS.
 
 ### Приёмка и freeze
+
+Render each declared SVG or PNG from the original journal. Use the exact scenario ID as the label. This command plots agent 160 over closes 500–520 in the zero-fee DL cell.
+
+```bash
+uv run --locked --group release python -m finmath.hedge_diagnostics "$JOURNAL" \
+  --handoff --agent 160 --start 500 --end 520 --label validation-30000-dl-0bps \
+  --measurements positions trades --output "$EVIDENCE_DIR/positions-and-trades.svg"
+```
+
+Include a checked observation for every pictured auction, including auctions without fills. Auction `t+1` uses fills and closing holdings from observation `t`. Consecutive holdings must reconcile. At the burn-in boundary, close 500 supplies the opening position and the first observed auction is 501. The example requires observations 500–519. A window of closes 510–520 requires observations 509–519.
+
+Freeze regenerates the declared panels from these observations and compares the image bytes. For PNG use a `.png` filename with the same command. The locked rasterizer and bundled font determine the PNG output. Record the team's visual review and interpretation separately in the review of the handoff.
 
 ```bash
 uv run --locked --group release python -m finmath.market_handoff finalize \

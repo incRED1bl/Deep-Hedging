@@ -5,7 +5,7 @@ use market_sim::application::market_day::{
 };
 use market_sim::application::ports::{ShockAddress, ShockKind, ShockSource};
 use market_sim::application::scenario::{PopulationCounts, Scenario};
-use market_sim::domain::agents::AgentState;
+use market_sim::domain::agents::{AgentState, ShockScales};
 use market_sim::domain::hedging::TargetPosition;
 use market_sim::domain::market::OrderLimits;
 use market_sim::domain::market::auction::AuctionError;
@@ -190,6 +190,72 @@ fn warmup_preserves_initial_volatility_and_trend_uses_the_previous_return() {
         panic!("expected a trend trader");
     };
     assert!((signal - 0.30 * 1.05 * expected_return.ln()).abs() < 1e-12);
+}
+
+struct NegativeUnitShock;
+
+impl ShockSource for NegativeUnitShock {
+    fn draw(&self, _: ShockAddress) -> u64 {
+        // The lowest draw maps to an innovation of exactly -1.
+        0
+    }
+}
+
+#[test]
+fn overflowing_public_or_private_shocks_fail_before_the_day_commits() {
+    for shock_scales in [
+        ShockScales {
+            public_fundamental: f64::MAX,
+            ..ShockScales::default()
+        },
+        ShockScales {
+            noise_private: f64::MAX,
+            ..ShockScales::default()
+        },
+    ] {
+        let scenario = Scenario {
+            shock_scales,
+            ..small_scenario()
+        };
+        let market = MarketDay::new(&scenario).unwrap();
+        let mut positions = [NetLots::new(0); 4];
+        let (first, _) = finish_day(&market, &NegativeUnitShock, &mut positions, &[target(0.0)]);
+        assert_eq!(
+            first.prepare(&NegativeUnitShock, &positions, &[target(0.0)]),
+            Err(MarketDayError::Domain(DomainError::Overflow))
+        );
+        assert_eq!(first.state().step.get(), 1);
+    }
+}
+
+#[test]
+fn each_cohort_uses_its_own_shock_scale() {
+    let mut scenario = small_scenario();
+    scenario.shock_scales.public_fundamental = 0.03;
+    scenario.shock_scales.fundamentalist_private = 0.01;
+    scenario.shock_scales.trend_private = 0.02;
+    scenario.shock_scales.noise_private = 0.04;
+    let market = MarketDay::new(&scenario).unwrap();
+    let (next, _) = finish_day(
+        &market,
+        &NegativeUnitShock,
+        &mut [NetLots::new(0); 4],
+        &[target(0.0)],
+    );
+    let [
+        AgentState::Fundamentalist {
+            signal: fundamentalist,
+            ..
+        },
+        AgentState::TrendTrader { signal: trend, .. },
+        AgentState::NoiseTrader { signal: noise, .. },
+        _,
+    ] = next.population().agents()
+    else {
+        panic!("expected one agent per cohort")
+    };
+    assert!((fundamentalist - (-0.40 * 0.03 - 0.01)).abs() < 1e-14);
+    assert_eq!((*trend, *noise), (-0.02, -0.04));
 }
 
 #[test]

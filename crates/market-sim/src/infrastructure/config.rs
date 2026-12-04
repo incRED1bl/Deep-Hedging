@@ -1,10 +1,12 @@
 use std::fmt;
 
-use serde::Deserialize;
+use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::{Deserialize, Deserializer};
 
 use super::named_object::{NamedObject, deserialize_named_object};
 use crate::application::market_day::OBSERVED_VOLATILITY_MODEL;
 use crate::application::scenario::{CallSchedule, CashDecimalPlaces, PopulationCounts, Scenario};
+use crate::domain::agents::ShockScales;
 use crate::domain::market::{InstrumentSpec, OrderLimits, TickValuePerShare};
 use crate::domain::units::{
     AnnualizedVolatility, CashUnits, ContractSize, CurrencyId, DomainError, FundingRate, LotSize,
@@ -64,6 +66,7 @@ pub fn parse_scenario(input: &str) -> Result<Scenario, ConfigError> {
     );
     let scenario = Scenario {
         seed: raw.seed,
+        shock_scales: raw.shock_scales,
         instrument: InstrumentSpec {
             tick_value_per_share: TickValuePerShare::new(tick_value)?,
             lot_size: LotSize::new(raw.instrument.lot_size_micros)?,
@@ -120,6 +123,34 @@ struct ScenarioJson {
     limits: LimitsJson,
     #[serde(deserialize_with = "deserialize_named_object")]
     call: CallJson,
+    #[serde(default, deserialize_with = "read_shock_scales")]
+    shock_scales: ShockScales,
+}
+
+// A named calibration object cannot be supplied positionally as a JSON array.
+fn read_shock_scales<'de, D: Deserializer<'de>>(input: D) -> Result<ShockScales, D::Error> {
+    struct NamedScales;
+    impl<'de> Visitor<'de> for NamedScales {
+        type Value = ShockScales;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("an object with four named shock scales")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<ShockScales, A::Error> {
+            ShockScalesJson::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+    input.deserialize_map(NamedScales)
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "ShockScales", deny_unknown_fields)]
+struct ShockScalesJson {
+    public_fundamental: f64,
+    fundamentalist_private: f64,
+    trend_private: f64,
+    noise_private: f64,
 }
 
 #[derive(Deserialize)]

@@ -16,3 +16,7 @@ harness = false
 libm = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[dev-dependencies]
+renamore = "0.3.2"
+tempfile = "3.27"

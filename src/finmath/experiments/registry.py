@@ -8,6 +8,7 @@ import math
 import re
 import shutil
 import sqlite3
+import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter, sleep
+from typing import NotRequired, TypedDict
 from uuid import uuid4
 
 from finmath.data_release import read_seeds, sha256_file
@@ -48,6 +50,12 @@ CREATE TABLE IF NOT EXISTS run_errors (
     PRIMARY KEY (ordinal, attempt)
 );
 """
+
+
+class SimulatorProvenance(TypedDict):
+    commit: str
+    executable_sha256: str
+    build: NotRequired[object]
 
 
 @dataclass(frozen=True)
@@ -87,7 +95,7 @@ def initialize(
     config: dict,
     data_hash: str,
     model_hash: str,
-    simulator: dict[str, str] | None = None,
+    simulator: SimulatorProvenance | None = None,
     hedge_orders: bool = False,
 ) -> None:
     if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
@@ -100,11 +108,13 @@ def initialize(
         raise ValueError("hedge order diagnostics require a market simulator")
     rows = [(run.ordinal, run.policy, run.cost_bps, str(run.seed)) for run in fixture_plan(seeds)]
     if simulator is not None and (
-        set(simulator) != {"commit", "executable_sha256"}
+        set(simulator) - {"build"} != {"commit", "executable_sha256"}
         or re.fullmatch(r"[0-9a-f]{40}", simulator["commit"]) is None
         or re.fullmatch(r"[0-9a-f]{64}", simulator["executable_sha256"]) is None
     ):
         raise ValueError("expected the market simulator commit and executable SHA256")
+    if simulator is not None and "build" in simulator:
+        _validate_build_info(simulator["build"])
     manifest = _json(
         {
             "schema_version": 1,
@@ -279,6 +289,34 @@ def _fixture(run: Run) -> Outcome:
     )
 
 
+def _read_build_info(executable: Path) -> object:
+    try:
+        result = subprocess.run(
+            [executable, "--build-info"], capture_output=True, text=True, check=True, timeout=10
+        )
+        return json.loads(result.stdout)
+    except (subprocess.SubprocessError, ValueError) as error:
+        raise ValueError(f"could not read market simulator build info: {error}") from error
+
+
+def _validate_build_info(build: object) -> None:
+    match build:
+        case {
+            "rustc_version": str() as rustc_version,
+            "target": str() as target,
+            "profile": {
+                "base": "release" | "debug",
+                "opt_level": "0" | "1" | "2" | "3" | "s" | "z",
+                "debug_info": bool(),
+                "debug_assertions": bool(),
+            },
+        } if rustc_version.startswith("rustc ") and target.strip():
+            return
+    raise ValueError(
+        "expected Rust compiler, target, and profile settings from the market simulator"
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", type=Path, required=True)
@@ -291,12 +329,17 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--market-executable", type=Path, help="built Rust run_scenario fixture")
     parser.add_argument("--simulator-commit", help="Git commit used to build --market-executable")
     parser.add_argument(
+        "--record-build-info", action="store_true", help="record embedded Rust build provenance"
+    )
+    parser.add_argument(
         "--hedge-orders", action="store_true", help="collect Rust hedge order metrics"
     )
     parser.add_argument("--limit", type=int, help="maximum runs to attempt on this invocation")
     args = parser.parse_args(argv)
     if (args.market_executable is None) != (args.simulator_commit is None):
         parser.error("--market-executable and --simulator-commit must be supplied together")
+    if args.record_build_info and args.market_executable is None:
+        parser.error("--record-build-info requires --market-executable")
     if args.hedge_orders and args.market_executable is None:
         parser.error("--hedge-orders requires --market-executable")
     try:
@@ -304,7 +347,7 @@ def main(argv: list[str] | None = None) -> None:
             config = json.loads(args.config.read_text(encoding="utf-8"))
             model = args.model.read_bytes()
             execute = _fixture
-            simulator = None
+            simulator: SimulatorProvenance | None = None
             if args.market_executable is not None:
                 from finmath.experiments.market_fixture import run_market_fixture
 
@@ -318,6 +361,8 @@ def main(argv: list[str] | None = None) -> None:
                     "commit": args.simulator_commit,
                     "executable_sha256": sha256_file(executable),
                 }
+                if args.record_build_info:
+                    simulator["build"] = _read_build_info(executable)
 
                 def execute(run: Run) -> Outcome:
                     return Outcome(
