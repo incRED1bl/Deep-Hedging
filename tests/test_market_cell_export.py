@@ -154,7 +154,7 @@ def test_export_retains_figure_windows_from_rust_journal(rust_cell, tmp_path, mo
     output = tmp_path / "evidence"
     monkeypatch.setattr(
         market_cell_export,
-        "_read_handoff",
+        "read_handoff",
         lambda *_: ({}, {market_handoff.PLAN_NAME: market_handoff._bytes({"cells": [cell]})}),
     )
     argv = [
