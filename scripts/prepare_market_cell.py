@@ -5,41 +5,16 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from finmath.market_handoff import (
-    CONFIG_NAME,
-    PLAN_NAME,
-    _bytes,
-    _check_destination,
-    _read_handoff,
-    _sha,
-)
+from finmath.market_evidence import check_output_destination, read_planned_market_cell
 
 
 def prepare_cell(handoff: Path, handoff_sha256: str, scenario_id: str, output: Path) -> list[str]:
-    _check_destination(output, handoff)
-    _, files = _read_handoff(handoff, handoff_sha256)
-    plan = json.loads(files[PLAN_NAME])
-    matches = [cell for cell in plan["cells"] if cell["scenario_id"] == scenario_id]
-    if len(matches) != 1:
-        raise ValueError(f"expected exactly one planned cell for {scenario_id}")
-    cell = matches[0]
-    requested = cell["requested"]
-    config = json.loads(files[CONFIG_NAME]) | {
-        "seed": int(cell["seed"]),
-        "one_way_commission": requested["one_way_commission"],
-    }
-    config_bytes = _bytes(config)
-    if _sha(config_bytes) != cell["effective_config_sha256"]:
-        raise ValueError("effective market config differs from the planned cell")
-
+    check_output_destination(output, handoff)
+    config_bytes, method, policy_args = read_planned_market_cell(
+        handoff, handoff_sha256, scenario_id
+    )
     target = output.resolve()
-    argv = [str(target / "config.json"), requested["method"], str(target / "journal")]
-    if cell["policy"] == "dl":
-        if _sha(files["checkpoint.json"]) != requested["checkpoint_sha256"]:
-            raise ValueError("the candidate differs from the planned checkpoint")
-        argv.extend(["--checkpoint", str(handoff.resolve() / "candidate/checkpoint.json")])
-    elif cell["policy"] == "band":
-        argv.extend(["--band-width", str(requested["band_half_width"])])
+    argv = [str(target / "config.json"), method, str(target / "journal"), *policy_args]
 
     argv.append("--chunked-journal")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -47,7 +22,7 @@ def prepare_cell(handoff: Path, handoff_sha256: str, scenario_id: str, output: P
         draft = Path(temp) / "cell"
         draft.mkdir()
         (draft / "config.json").write_bytes(config_bytes)
-        _check_destination(target, handoff)
+        check_output_destination(target, handoff)
         draft.rename(target)
     return [*argv, "--hedge-orders"]
 

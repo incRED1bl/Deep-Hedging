@@ -14,20 +14,19 @@ from finmath.data_release import sha256_file
 from finmath.experiments.market_fixture import _money_units, summarize_journal
 from finmath.experiments.registry import Run
 from finmath.finance import Instrument
-from finmath.freeze_fixture import ACTION_TOLERANCE
-from finmath.market_handoff import (
+from finmath.market_evidence import (
     PLAN_NAME,
-    _bytes,
-    _check_destination,
     _execution_orders,
-    _file,
-    _object,
-    _read_handoff,
-    _sha,
     _verify_run,
+    check_output_destination,
+    encode_evidence,
+    parse_evidence_object,
+    read_evidence_file,
+    read_handoff,
 )
 from finmath.metrics import ContractOutcome, RunMetricsRow, aggregate_contract_errors
 from finmath.mlp_checkpoint import MlpCheckpoint
+from finmath.validation_evidence import ACTION_TOLERANCE, sha256_bytes
 
 
 def _journal_digest(directory: Path) -> str:
@@ -50,7 +49,7 @@ def _journal_digest(directory: Path) -> str:
     files = [
         {"path": p.name, "size_bytes": p.stat().st_size, "sha256": sha256_file(p)} for p in paths
     ]
-    return _sha(_bytes({"files": files}))
+    return sha256_bytes(encode_evidence({"files": files}))
 
 
 class _CellEvidence:
@@ -244,8 +243,8 @@ def export_cell(
     figure_windows: Sequence[Sequence[int]] = (),
 ) -> tuple[dict, dict, list[dict]]:
     """Produce and verify one source row, run row and its originally recorded DL actions."""
-    config_data = _file(config_path, cell["effective_config_sha256"])
-    config = _object(config_data, "effective market config")
+    config_data = read_evidence_file(config_path, cell["effective_config_sha256"])
+    config = parse_evidence_object(config_data, "effective market config")
     evidence = _CellEvidence(config, cell, figure_windows)
     digest = _journal_digest(journal)
     metrics, _ = summarize_journal(
@@ -303,7 +302,7 @@ def export_cell(
         "applied": cell["requested"],
         "effective_config_sha256": cell["effective_config_sha256"],
         "journal_sha256": digest,
-        "source_record_sha256": _sha(_bytes(source)),
+        "source_record_sha256": sha256_bytes(encode_evidence(source)),
         "metrics": RunMetricsRow.from_dict(metrics).to_dict(),
     }
     samples = _verify_run(run, source, cell, config)
@@ -347,8 +346,8 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
-        _check_destination(args.output, args.handoff, args.cell_dir)
-        _, files = _read_handoff(args.handoff, args.handoff_sha256)
+        check_output_destination(args.output, args.handoff, args.cell_dir)
+        _, files = read_handoff(args.handoff, args.handoff_sha256)
         cells = [
             c for c in json.loads(files[PLAN_NAME])["cells"] if c["scenario_id"] == args.scenario_id
         ]
@@ -369,8 +368,8 @@ def main() -> None:
                 ("run.json", run),
                 ("actions.json", {"records": actions}),
             ):
-                (draft / name).write_bytes(_bytes(row))
-            _check_destination(args.output, args.handoff, args.cell_dir)
+                (draft / name).write_bytes(encode_evidence(row))
+            check_output_destination(args.output, args.handoff, args.cell_dir)
             draft.rename(args.output)
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.exit(1, f"Market cell export failed: {error}\n")

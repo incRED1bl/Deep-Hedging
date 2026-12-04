@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from finmath.hedge_diagnostics import HedgeDay, main, read_hedge_trace, render_svg
-from finmath.market_handoff import _figure_windows_by_cell, _verify_figures
+from finmath.market_evidence import _figure_windows_by_cell, _verify_figures
 
 
 @pytest.fixture

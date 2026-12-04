@@ -28,7 +28,7 @@ def test_revised_protocol_reaches_each_research_stage(tmp_path):
 import json
 import sys
 sys.path.insert(0, sys.argv[1])
-from finmath import freeze_fixture, market_handoff, validation_selection
+from finmath import freeze_fixture, market_evidence, market_handoff, validation_selection
 from finmath.strategies.classical import select_band_width
 from finmath.training import preflight
 from finmath.training_input import REPLAY_SEED_RANGES
@@ -51,7 +51,7 @@ assert {row["width"] for row in selection["band_candidates_by_fee_bps"]["50"]} =
 assert market_handoff.FEES_BPS[-1] == freeze_fixture.FEES_BPS[-1] == 50
 config = json.loads(sys.argv[2])
 config["observed_days"] = 1500
-assert market_handoff._config(json.dumps(config).encode()) == config
+assert market_evidence.parse_market_config(json.dumps(config).encode()) == config
 """,
             str(tmp_path),
             (root / "crates/market-sim/tests/fixtures/simulation-config.json").read_text(),

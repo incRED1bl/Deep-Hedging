@@ -20,6 +20,20 @@ from finmath.training_input import load_training_release
 from finmath.validation_selection import FEES_BPS
 
 
+def test_market_cell_exporter_handoff_helpers_are_available():
+    for name in (
+        "_bytes",
+        "_check_destination",
+        "_execution_orders",
+        "_file",
+        "_object",
+        "_read_handoff",
+        "_sha",
+        "_verify_run",
+    ):
+        assert callable(getattr(market_handoff, name))
+
+
 @pytest.mark.parametrize("fixture_only", [False, True], ids=["research", "fixture"])
 def test_planned_training_to_market_handoff(tmp_path, monkeypatch, capsys, fixture_only):
     terms = replace(TERMS, annual_funding_rate=0)
@@ -130,6 +144,10 @@ def test_planned_training_to_market_handoff(tmp_path, monkeypatch, capsys, fixtu
         if r["policy"] == "band"
     )
     script = Path(__file__).resolve().parents[1] / "scripts/prepare_market_cell.py"
+    launch_cell_without_handoff = (
+        'import runpy, sys; sys.modules["finmath.market_handoff"] = None; '
+        'sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name="__main__")'
+    )
     for policy in ("dl", "band"):
         scenario_id = f"validation-30017-{policy}-10bps"
         cell = next(cell for cell in cells if cell["scenario_id"] == scenario_id)
@@ -138,6 +156,8 @@ def test_planned_training_to_market_handoff(tmp_path, monkeypatch, capsys, fixtu
             subprocess.check_output(
                 [
                     sys.executable,
+                    "-c",
+                    launch_cell_without_handoff,
                     str(script),
                     "--handoff",
                     str(output),
