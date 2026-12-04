@@ -265,9 +265,7 @@ def replay_booked_episode(
         target = _bounded_target(
             _fraction_target_shares(policy, episode, config, day, position), config
         )
-        target_lots = _directional_target_lots(
-            target, account.net_lots, lot_micros, max_position_lots
-        )
+        target_lots = _directional_target_lots(target, account.net_lots, lot_micros)
         target_lots = min(max_position_lots, target_lots)
         order = _admitted_order(target_lots, account.net_lots, max_order_lots)
         numerator, denominator = Decimal(str(fill_fraction)).as_integer_ratio()
@@ -290,6 +288,8 @@ def _shares(lots: int, lot_micros: int) -> float:
 
 
 def _unique_lot_boundary(target: float, lots: int, lot_micros: int) -> bool:
+    if not -(2**63) <= lots < 2**63:
+        return False
     if target != _shares(lots, lot_micros) or any(
         _shares(neighbor, lot_micros) == target
         for neighbor in (lots - 1, lots + 1)
@@ -306,9 +306,7 @@ def _unique_lot_boundary(target: float, lots: int, lot_micros: int) -> bool:
     )
 
 
-def _directional_target_lots(
-    target: float, held_lots: int, lot_micros: int, position_cap: int
-) -> int:
+def _directional_target_lots(target: float, held_lots: int, lot_micros: int) -> int:
     """Match the Rust hedge executor's directional integer target before order clipping."""
     opening = _shares(held_lots, lot_micros)
     if target == opening:
@@ -322,21 +320,9 @@ def _directional_target_lots(
     upper = lower + bool(remainder)
 
     if held_lots <= lower:
-        desired = (
-            upper
-            if remainder
-            and upper <= position_cap
-            and _unique_lot_boundary(target, upper, lot_micros)
-            else lower
-        )
+        desired = upper if remainder and _unique_lot_boundary(target, upper, lot_micros) else lower
     else:
-        desired = (
-            lower
-            if remainder
-            and lower >= -position_cap
-            and _unique_lot_boundary(target, lower, lot_micros)
-            else upper
-        )
+        desired = lower if remainder and _unique_lot_boundary(target, lower, lot_micros) else upper
     return max(held_lots, desired) if target > opening else min(held_lots, desired)
 
 

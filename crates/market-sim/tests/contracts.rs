@@ -33,6 +33,40 @@ impl HedgingPolicy for FiveShares {
 }
 
 #[test]
+fn shock_scales_require_a_complete_object_with_nonnegative_finite_coefficients() {
+    use serde_json::json;
+
+    let mut config: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    let scales = json!({
+        "public_fundamental": 0.02, "fundamentalist_private": 0.03,
+        "trend_private": 0.0, "noise_private": 0.04,
+    });
+    let assert_invalid = |config: &mut serde_json::Value, invalid| {
+        config["shock_scales"] = invalid;
+        assert!(parse_scenario(&config.to_string()).is_err());
+    };
+    assert_invalid(&mut config, json!(null));
+    assert_invalid(&mut config, json!([0.02, 0.03, 0.0, 0.04]));
+    for field in scales.as_object().unwrap().keys() {
+        let mut missing = scales.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert_invalid(&mut config, missing);
+        let mut negative = scales.clone();
+        negative[field] = json!(-0.1);
+        assert_invalid(&mut config, negative);
+    }
+    let mut unknown = scales.clone();
+    unknown["fundementalist_private"] = json!(0.02);
+    assert_invalid(&mut config, unknown);
+    config["shock_scales"] = scales;
+    let mut typed = parse_scenario(&config.to_string()).unwrap();
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        typed.shock_scales.public_fundamental = invalid;
+        assert!(typed.validate().is_err());
+    }
+}
+
+#[test]
 fn one_step_books_actual_fill_and_expiring_call_before_roll() {
     let scenario = parse_scenario(EXAMPLE).unwrap();
     let instrument = scenario.instrument;
@@ -142,6 +176,57 @@ fn one_step_books_actual_fill_and_expiring_call_before_roll() {
         GrossReturn::new(fill.price().get() as f64 / scenario.initial_close.get() as f64).unwrap();
     assert_eq!(gross_return.get(), 1.0);
     assert!(GrossReturn::new(0.0).is_err());
+}
+
+// AI-assisted (OpenAI Codex). Each array uses the v1 field declaration order.
+#[test]
+fn scenario_and_nested_records_require_named_json_objects() {
+    use serde_json::{Value, json};
+
+    let named: Value = serde_json::from_str(EXAMPLE).unwrap();
+    let reject_array = |field: &str, record: Value| {
+        let error = parse_scenario(&record.to_string()).expect_err(field);
+        assert!(matches!(error, ConfigError::Json(_)), "{field}: {error}");
+        assert!(
+            error
+                .to_string()
+                .contains("expected an object with named fields"),
+            "{field}: {error}"
+        );
+    };
+    reject_array(
+        "scenario",
+        json!([
+            1,
+            1701,
+            named["instrument"],
+            0.20,
+            named["observed_volatility_model"],
+            named["population"],
+            500,
+            2000,
+            252,
+            0.001,
+            0.0,
+            named["limits"],
+            named["call"]
+        ]),
+    );
+    for (field, values) in [
+        ("instrument", json!(["USD", 2, 1, 1_000_000, 10_000])),
+        ("population", json!([60, 50, 50, 40])),
+        ("limits", json!([100, 1_000])),
+        ("call", json!([1, 20])),
+    ] {
+        let mut scenario = named.clone();
+        scenario[field] = values;
+        reject_array(field, scenario);
+    }
+    // Value serializes object keys in sorted order by default.
+    assert_eq!(
+        parse_scenario(&named.to_string()).unwrap(),
+        parse_scenario(EXAMPLE).unwrap()
+    );
 }
 
 #[test]

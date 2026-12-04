@@ -58,10 +58,12 @@ REPLAY_SOURCES = (
     "finance/_extended_black_scholes.py",
     "finance/accounting.py",
     "finance/black_scholes.py",
+    "mlp_checkpoint.py",
     "strategies/classical/__init__.py",
     "training/preflight.py",
     "training/replay.py",
     "training_input.py",
+    "validation_jobs.py",
     "validation_replay.py",
     "validation_selection.py",
 )
@@ -164,19 +166,7 @@ def run_classical_replay(release: Path, pin: Path, output: Path) -> dict:
     _check_destination(release, output)
     verified = preflight_training_release(release, pin)
     validation = verified.data.validation
-    episodes = {
-        (int(seed), "0"): ReplayEpisode(
-            tuple(map(float, spot)), tuple(map(float, vol)), float(strike), premium
-        )
-        for seed, spot, vol, strike, premium in zip(
-            validation.episode_seed,
-            validation.spot,
-            validation.vol_observed,
-            validation.strike,
-            verified.validation_premiums,
-            strict=True,
-        )
-    }
+    episodes = verified.validation_episodes()
     manifest = (release / "manifest.json").read_bytes().decode("utf-8")
     release_hashes = _manifest_hashes(manifest, verified.pin)
     for field, filename in RELEASE_FILES.items():
@@ -394,6 +384,7 @@ def _selection_report(registry: CandidateRegistry, classical: dict, digest: str)
             audit(row, ("band", row["width"], fee))
 
     baselines = {}
+    comparison_blockers = []
     for method in BASELINES:
         by_fee = {}
         for fee in FEES_BPS:
@@ -402,11 +393,20 @@ def _selection_report(registry: CandidateRegistry, classical: dict, digest: str)
             row = _evaluate(result, (fee,), episodes)
             audit(row, key)
             by_fee[str(fee)] = row
-        risks = [row["risk"] for row in by_fee.values() if row["status"] == "eligible"]
-        mean = fsum(risk / len(FEES_BPS) for risk in risks) if len(risks) == len(FEES_BPS) else None
+        incomplete = [fee for fee, row in by_fee.items() if row["status"] != "eligible"]
+        if incomplete:
+            mean = None
+            comparison_blockers.append(
+                f"incomplete {method} baseline at {', '.join(incomplete)} bps"
+            )
+        else:
+            mean = fsum(row["risk"] / len(FEES_BPS) for row in by_fee.values())
         baselines[method] = {"risk": mean, "by_fee_bps": by_fee}
 
     return report | {
+        "comparison_status": "incomplete" if comparison_blockers else "complete",
+        "status": "blocked" if comparison_blockers else report["status"],
+        "blockers": report["blockers"] + comparison_blockers,
         "provenance": provenance
         | {
             "registry_sha256": registry.sha256,
@@ -441,6 +441,7 @@ def select_validation(
     report = _selection_report(registry, classical, digest)
     return _publish(output, report) | {
         "status": report["status"],
+        "comparison_status": report["comparison_status"],
         "blockers": report["blockers"],
     }
 

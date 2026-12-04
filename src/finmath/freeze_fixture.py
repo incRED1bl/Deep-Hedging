@@ -10,10 +10,11 @@ import re
 from operator import itemgetter
 from pathlib import Path
 
-from finmath.data_release import read_seeds, verify_release
+from finmath.market_source import CELL_DIRECTORY
 from finmath.mlp_checkpoint import FEATURES, MlpCheckpoint
 from finmath.research_protocol import (
     BAND_WIDTHS,
+    CHECKPOINT_EPOCHS,
     CHECKPOINTS,
     CRITERION,
     FEES_BPS,
@@ -21,6 +22,10 @@ from finmath.research_protocol import (
     TIE_TOLERANCE,
     TRAINING_SEED,
     seed_range,
+)
+from finmath.training.preflight import (
+    preflight_training_release,
+    validate_recorded_training_config,
 )
 
 FIXTURE_FILES = {"actions.json", "checkpoint.json", "run.json", "selection.json"}
@@ -137,7 +142,11 @@ def _load(directory: Path, manifest_sha256: str, release: Path | None) -> MlpChe
         raise ValueError(f"missing {purpose} artifacts: {', '.join(sorted(missing))}")
     if any(fixture or not FIGURE_NAME.fullmatch(name) for name in listed - required):
         raise ValueError(f"manifest payload differs from the {purpose} schema")
-    if {entry.name for entry in directory.iterdir()} != listed | {"manifest.json"}:
+    inventory = {entry.name for entry in directory.iterdir()}
+    if not fixture:
+        # The pinned market source declares and authenticates this directory in v2.
+        inventory.discard(CELL_DIRECTORY)
+    if inventory != listed | {"manifest.json"}:
         raise ValueError("bundle files differ from the manifest")
     files = {
         name: _read_pinned(directory / name, expected)
@@ -197,7 +206,9 @@ def _load(directory: Path, manifest_sha256: str, release: Path | None) -> MlpChe
     if release is not None:
         from finmath.market_handoff import verify_interactive_transfer
 
-        verify_interactive_transfer(files, manifest, release)
+        verify_interactive_transfer(
+            files, manifest, release, cell_directory=directory / CELL_DIRECTORY
+        )
     return model
 
 
@@ -223,20 +234,34 @@ def _verify_provenance(
         or (run["runtime"]["cuda"] is not None and not isinstance(run["runtime"]["cuda"], str))
     ):
         raise ValueError("Kaggle, source or runtime provenance differs from the training run")
-    verify_release(release, directory / "dataset-pin.json")
-    release_manifest = json.loads(_read_pinned(release / "manifest.json", pin["manifest_sha256"]))
-    if release_manifest["generation_mode"] != "exogenous_pretrain":
-        raise ValueError("research freeze requires an exogenous_pretrain release with replay paths")
+    config = run["config"]
+    validate_recorded_training_config(config, run["seed"])
+    if config["epochs"] != CHECKPOINT_EPOCHS[-1]:
+        raise ValueError("research freeze requires the full validation grid's training epochs")
+
+    verified = preflight_training_release(release, directory / "dataset-pin.json")
+    if any(value != pin[key] for key, value in verified.pin.items()):
+        raise ValueError("dataset pin differs from the frozen bundle")
+    data = verified.data
     _read_pinned(release / "calibration.json", manifest["calibration_sha256"])
-    train_seeds = seed_range("train")
-    for split in ("train", "validation"):
-        seeds = read_seeds(release / f"{split}-seeds.json")
+    for split, seeds in (
+        ("train", data.train.episode_seed),
+        ("validation", data.validation.episode_seed),
+    ):
         if run[f"{split}_seeds"] != [str(seed) for seed in seeds]:
             raise ValueError(f"training run {split} seeds differ from the pinned dataset")
-        if split == "train" and any(seed not in train_seeds for seed in seeds):
-            raise ValueError("train seeds are outside the protocol scope")
-        if split == "validation" and selection["validation_seeds"] != sorted(seeds):
-            raise ValueError("selection validation seeds differ from the pinned dataset")
+    if selection["validation_seeds"] != sorted(data.validation.episode_seed):
+        raise ValueError("selection validation seeds differ from the pinned dataset")
+    for field, expected in (
+        ("replay_terms", data.replay_config),
+        ("replay_instrument", data.instrument),
+    ):
+        recorded = config.get(field)
+        if recorded != expected or any(
+            type(recorded[key]) not in ((int,) if type(value) is int else (int, float))
+            for key, value in expected.items()
+        ):
+            raise ValueError(f"{field} differs from the pinned training release")
 
 
 def _selection_winner(ordered_rows: list[dict], fee_keys: tuple[str, ...]) -> dict | None:

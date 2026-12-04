@@ -24,7 +24,7 @@ from finmath.research_protocol import (
 )
 from finmath.training_input import TrainingRelease, load_training_release
 
-from .replay import COMMISSION_GRID, RISK_AVERSION, ReplayConfig
+from .replay import COMMISSION_GRID, RISK_AVERSION, ReplayConfig, ReplayEpisode
 
 SEED = TRAINING_SEED
 TRAIN_SEEDS = frozenset(seed_range("train"))
@@ -46,6 +46,22 @@ class VerifiedTrainingRelease:
     terms: ReplayConfig
     train_premiums: tuple[float, ...]
     validation_premiums: tuple[float, ...]
+
+    def validation_episodes(self) -> dict[tuple[int, str], ReplayEpisode]:
+        paths = self.data.validation
+        return {
+            (int(seed), "0"): ReplayEpisode(
+                tuple(map(float, spot)), tuple(map(float, vol)), float(strike), premium
+            )
+            for seed, spot, vol, strike, premium in zip(
+                paths.episode_seed,
+                paths.spot,
+                paths.vol_observed,
+                paths.strike,
+                self.validation_premiums,
+                strict=True,
+            )
+        }
 
 
 def validate_training_config(
@@ -80,6 +96,47 @@ def validate_training_config(
         or tuple(commissions) != COMMISSION_GRID
     ):
         raise ValueError(f"commissions must be the protocol grid {COMMISSION_GRID}")
+
+
+def validate_recorded_training_config(config: dict, seed: int) -> None:
+    """Check the trainer's recorded settings against the protocol v1 submission recipe."""
+    validate_training_config(
+        seed=seed,
+        width=config.get("width"),
+        learning_rate=config.get("learning_rate"),
+        epochs=config.get("epochs"),
+        batch_size=config.get("batch_episodes_per_commission"),
+        risk_aversion=config.get("risk_aversion"),
+        commissions=config.get("commissions"),
+    )
+    for field, expected in {
+        "horizon": REPLAY_HORIZON,
+        "shuffle_seed": seed,
+        "normalization_split": "train",
+        "optimizer": "Adam",
+        "fill_model": "continuous_lot_full_fill_next_close",
+    }.items():
+        value = config.get(field)
+        if type(value) is not type(expected) or value != expected:
+            raise ValueError(f"{field} differs from the training recipe")
+
+    adam = config.get("adam_defaults")
+    if (
+        not isinstance(adam, dict)
+        or adam.get("lr") != config["learning_rate"]
+        or adam.get("betas") != [0.9, 0.999]
+        or adam.get("eps") != 1e-8
+        or type(adam.get("weight_decay")) not in (int, float)
+        or adam["weight_decay"] != 0
+        or adam.get("decoupled_weight_decay", False) is not False
+        or adam.get("foreach") is not None
+        or adam.get("fused") is not None
+        or any(
+            adam.get(flag) is not False
+            for flag in ("amsgrad", "maximize", "capturable", "differentiable")
+        )
+    ):
+        raise ValueError("Adam defaults differ from the training recipe")
 
 
 def validate_dataset_pin(value: object) -> DatasetPin:
@@ -131,10 +188,19 @@ def _issue_premiums(paths: ReplayPaths, terms: ReplayConfig) -> tuple[float, ...
 def _validate_replay_features(split: str, paths: ReplayPaths, terms: ReplayConfig) -> None:
     import numpy as np
 
+    opening_spot = paths.spot[:, 0]
+    mismatches = np.flatnonzero(paths.strike != opening_spot)
+    if mismatches.size:
+        row = mismatches[0]
+        raise ValueError(
+            f"{split}: seed {paths.episode_seed[row]}: strike {paths.strike[row]} "
+            f"must equal opening spot {opening_spot[row]}"
+        )
+
     # These are the derived quantities the policy and normalized P&L use.
     with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
         moneyness = np.log(paths.spot[:, :-1] / paths.strike[:, None])
-        issue_notional = paths.spot[:, 0] * terms.size_shares
+        issue_notional = opening_spot * terms.size_shares
     if not (
         np.isfinite(moneyness).all()
         and np.isfinite(issue_notional).all()
@@ -170,6 +236,10 @@ def preflight_training_release(
     if data.train.horizon != REPLAY_HORIZON or terms.days_per_year != DAYS_PER_YEAR:
         raise ValueError(
             f"protocol requires a {REPLAY_HORIZON}-day episode and {DAYS_PER_YEAR} days/year"
+        )
+    if terms.annual_funding_rate != 0:
+        raise ValueError(
+            f"protocol requires annual_funding_rate to be zero, got {terms.annual_funding_rate}"
         )
     splits = (("train", data.train), ("validation", data.validation))
     for split, paths in splits:
