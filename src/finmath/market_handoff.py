@@ -10,7 +10,6 @@ from zipfile import BadZipFile
 
 from finmath import market_evidence
 from finmath.data_release import read_seeds, verify_release
-from finmath.experiments.registry import POLICIES
 from finmath.freeze_evidence import load_frozen
 from finmath.market_evidence import (
     ACTIONS_NAME,
@@ -18,6 +17,7 @@ from finmath.market_evidence import (
     EVIDENCE_NAME,
     EVIDENCE_PURPOSE,
     PLAN_NAME,
+    POLICIES,
     PROTOCOL_POPULATION,
     SOURCE_NAME,
     build_market_plan,
@@ -127,7 +127,7 @@ def prepare_handoff(
             selection_path=selection_path,
             selection_sha256=selection_sha256,
         )
-        verify_release(release, candidate / "dataset-pin.json")
+        verify_release(release, candidate / "dataset-pin.json", allow_fixture=False)
         dataset_pin = parse_evidence_object(
             read_evidence_file(candidate / "dataset-pin.json"), "dataset-pin.json"
         )

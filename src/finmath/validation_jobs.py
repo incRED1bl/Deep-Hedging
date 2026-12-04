@@ -170,7 +170,10 @@ def _planned_jobs(root: Path) -> tuple[dict, list[_PlannedJob]]:
             or job.training["learning_rate"] != rate
             or job.training["epochs"] != CHECKPOINTS[-1][2]
         ):
-            raise ValueError(f"{job_id}: expected the planned width, learning rate and 100 epochs")
+            raise ValueError(
+                f"{job_id}: expected the planned width, learning rate and "
+                f"{CHECKPOINTS[-1][2]} epochs"
+            )
         shared = _common(job)
         if common is not None and shared != common:
             raise ValueError(f"{job_id}: dataset pin, source or shared job settings differ")

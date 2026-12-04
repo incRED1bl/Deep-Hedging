@@ -223,6 +223,15 @@ def test_zero_complete_contracts_returns_na_not_zero_risk() -> None:
     assert summary.mean_normalized_net_pnl is None
 
 
+@pytest.mark.parametrize(("multipliers", "expected"), [([1], 1.0), ([1, 2], sqrt(2.5))])
+def test_contract_error_rmse_preserves_tiny_nonzero_errors(multipliers, expected):
+    unit = 1e-200
+    contracts = [ContractOutcome(0, 2, 1, 1.0, -unit * factor) for factor in multipliers]
+    summary = aggregate_contract_errors(contracts, burn_in_days=0, observed_days=2)
+    assert summary.complete_contracts_count == len(multipliers)
+    assert summary.hedging_error_rmse == pytest.approx(unit * expected, rel=1e-12, abs=0.0)
+
+
 def test_contract_tail_loss_uses_ceil_of_five_percent() -> None:
     # 25 complete contracts -> ceil(0.05 * 25) = 2 worst shortfalls.
     contracts = [
@@ -408,3 +417,227 @@ def test_equity_diagnostics_require_daily_minimum_coverage(minima):
         assert row.negative_equity_days == 1
         assert row.min_hedger_equity == -10
     assert RunMetricsRow.from_dict(row.to_dict()) == row
+
+
+def _measured_days() -> list[DailyMarketRecord]:
+    return [
+        replace(_quiet_day(step), bilateral_executed_shares=1, hedger_min_equity=1 - step)
+        for step in range(3)
+    ]
+
+
+def test_summarize_run_rejects_unrepresentable_hedger_count():
+    with pytest.raises(ValueError, match="hedger_count"):
+        summarize_run(
+            policy="bs",
+            cost_bps=5,
+            seed=7,
+            burn_in_days=0,
+            observed_days=2,
+            hedger_count=10**400,
+            daily_records=_measured_days(),
+            contracts=[ContractOutcome(0, 2, 1, 100, 2)],
+        )
+
+
+@pytest.fixture
+def measured_row() -> RunMetricsRow:
+    return summarize_run(
+        policy="bs",
+        cost_bps=5,
+        seed=7,
+        burn_in_days=0,
+        observed_days=2,
+        daily_records=_measured_days(),
+        contracts=[ContractOutcome(0, 2, 1, 100, 2)],
+    )
+
+
+@pytest.mark.parametrize("as_mapping", [False, True], ids=["constructor", "mapping"])
+@pytest.mark.parametrize(
+    ("updates", "field"),
+    [
+        ({"schema_version": 1}, "schema"),
+        ({"schema_version": 2.0}, "schema"),
+        ({"policy": "unregistered"}, "policy"),
+        ({"seed": 2**64}, "seed"),
+        ({"seed": -1}, "seed"),
+        ({"seed": True}, "seed"),
+        ({"fixture_only": 1}, "fixture_only"),
+        ({"observed_days": True}, "observed_days"),
+        ({"annualized_realized_volatility": -0.5}, "annualized_realized_volatility"),
+        ({"net_pnl_per_hedger": 10**400}, "net_pnl_per_hedger"),
+        ({"net_pnl_per_hedger": float("inf")}, "net_pnl_per_hedger"),
+        ({"hedging_error_mean": float("nan")}, "hedging_error_mean"),
+        ({"max_drawdown": 1.01}, "max_drawdown"),
+        ({"no_trade_day_share": 2}, "no_trade_day_share"),
+        ({"unfilled_hedge_demand_share": 1.1}, "unfilled_hedge_demand_share"),
+        ({"zero_booked_fee_share": 1.1}, "zero_booked_fee_share"),
+        ({"cost_bps": 0, "zero_booked_fee_share": 0}, "zero_booked_fee_share"),
+        ({"limit_hit_count": None}, "limit_hit_count"),
+        ({"negative_equity_days": 2200}, "negative_equity_days"),
+        ({"equity_observed_days": 3}, "equity_observed_days"),
+        ({"equity_observed_days": 1}, "equity"),
+        ({"negative_equity_days": None}, "equity"),
+        ({"min_hedger_equity": None}, "equity"),
+        ({"negative_equity_days": 0}, "equity"),
+        ({"complete_contracts_count": 0}, "contract"),
+        ({"hedging_error_rmse": None}, "contract"),
+        ({"fixture_only": True, "hedging_error_mean": None}, "contract"),
+    ],
+)
+def test_invalid_run_rows_are_rejected_at_construction(measured_row, as_mapping, updates, field):
+    with pytest.raises(ValueError, match=field):
+        if as_mapping:
+            RunMetricsRow.from_dict({**measured_row.to_dict(), **updates})
+        else:
+            replace(measured_row, **updates)
+
+
+NO_TRADES = {
+    "no_trade_day_share": 1.0,
+    "executed_shares_per_day": 0.0,
+    "hedger_executed_shares_per_day": 0.0,
+    "dollar_volume_per_day": 0.0,
+    "total_commission_paid": 0.0,
+    "annualized_realized_volatility": 0.0,
+    "max_drawdown": 0.0,
+}
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["constructor", "json"])
+@pytest.mark.parametrize(
+    ("updates", "field"),
+    [
+        ({**NO_TRADES, "executed_shares_per_day": 1.0}, "executed_shares_per_day"),
+        ({**NO_TRADES, "annualized_realized_volatility": 0.1}, "annualized_realized_volatility"),
+        ({**NO_TRADES, "hedger_executed_shares_per_day": 1.0}, "hedger_executed_shares_per_day"),
+        ({**NO_TRADES, "dollar_volume_per_day": 1.0}, "dollar_volume_per_day"),
+        ({**NO_TRADES, "total_commission_paid": 0.01}, "total_commission_paid"),
+        ({**NO_TRADES, "max_drawdown": 0.1}, "max_drawdown"),
+        (
+            {"executed_shares_per_day": 0.0, "annualized_realized_volatility": 0.25},
+            "no_trade_day_share",
+        ),
+        ({"hedger_executed_shares_per_day": 2.01}, "hedger_executed_shares_per_day"),
+        ({"net_pnl_observed": 100.0, "net_pnl_per_hedger": -50.0}, "net_pnl_per_hedger"),
+        ({"hedger_count": 10**400}, "hedger_count"),
+        ({"cost_bps": 0, "total_commission_paid": 0.01}, "total_commission_paid"),
+        (
+            {
+                "hedging_error_mean": 0.0,
+                "hedging_error_rmse": 10.0,
+                "hedging_error_tail_loss": 0.0,
+            },
+            "hedging_error_rmse",
+        ),
+        (
+            {
+                "complete_contracts_count": 10,
+                "hedging_error_mean": 1e-15,
+                "hedging_error_rmse": 1e-16,
+                "hedging_error_tail_loss": 1e-15,
+            },
+            "hedging_error_mean",
+        ),
+        (
+            {
+                "hedging_error_mean": -5e-16,
+                "hedging_error_rmse": 1e-16,
+                "hedging_error_tail_loss": 5e-16,
+            },
+            "hedging_error_",
+        ),
+        (
+            {
+                "complete_contracts_count": 100,
+                "hedging_error_mean": 0.01,
+                "hedging_error_tail_loss": -0.5,
+            },
+            "hedging_error_tail_loss",
+        ),
+        ({"hedging_error_tail_loss": 0.2}, "hedging_error_tail_loss"),
+        (
+            {
+                "hedging_error_rmse": 0.0,
+                "hedging_error_mean": 1e-15,
+                "hedging_error_tail_loss": 0.0,
+            },
+            "zero hedging_error_rmse",
+        ),
+        (
+            {
+                "hedging_error_rmse": 0.0,
+                "hedging_error_mean": 0.0,
+                "hedging_error_tail_loss": 1e-15,
+            },
+            "zero hedging_error_rmse",
+        ),
+        ({"hedging_error_mean": -0.5}, "hedging_error_mean"),
+        ({"hedging_error_mean": 0.5}, "hedging_error_mean"),
+    ],
+)
+def test_inconsistent_market_and_error_aggregates(measured_row, as_json, updates, field):
+    with pytest.raises(ValueError, match=field):
+        if as_json:
+            RunMetricsRow.from_dict(json.loads(json.dumps({**measured_row.to_dict(), **updates})))
+        else:
+            replace(measured_row, **updates)
+
+
+def test_run_row_accepts_rounded_error_boundary_and_exempts_fixture_market(measured_row):
+    boundary = measured_row.hedging_error_rmse + 1e-16
+    for market in (
+        NO_TRADES,
+        {"fixture_only": True, "no_trade_day_share": 1.0, "annualized_realized_volatility": 0.1},
+    ):
+        row = replace(
+            measured_row,
+            **market,
+            hedging_error_mean=boundary,
+            hedging_error_tail_loss=boundary,
+        )
+        assert RunMetricsRow.from_dict(json.loads(json.dumps(row.to_dict()))) == row
+
+
+@pytest.mark.parametrize("value", [-0.02, 0.0, 0.02, 1e-16])
+def test_single_contract_accepts_matching_hedging_errors(measured_row, value):
+    row = replace(
+        measured_row,
+        hedging_error_mean=value,
+        hedging_error_rmse=abs(value),
+        hedging_error_tail_loss=value,
+    )
+    assert RunMetricsRow.from_dict(json.loads(json.dumps(row.to_dict()))) == row
+
+
+def test_run_row_accepts_uint64_and_share_boundaries(measured_row):
+    for seed, share in ((0, 0.0), (2**64 - 1, 1.0)):
+        row = replace(
+            measured_row,
+            seed=seed,
+            **(NO_TRADES if share == 1.0 else {"no_trade_day_share": share}),
+            unfilled_hedge_demand_share=share,
+            zero_booked_fee_share=share,
+        )
+        assert row.to_dict()["seed"] == str(seed)
+        assert RunMetricsRow.from_dict(row.to_dict()) == row
+    with pytest.raises(ValueError, match="seed"):
+        RunMetricsRow.from_dict({**measured_row.to_dict(), "seed": str(2**64)})
+
+
+def test_legacy_mapping_reports_the_schema_before_reading_v2_fields():
+    with pytest.raises(ValueError, match="schema"):
+        RunMetricsRow.from_dict({"schema_version": 1})
+
+
+def test_settlements_without_errors_require_a_fixture_row(measured_row):
+    unmeasured = {
+        "hedging_error_mean": None,
+        "hedging_error_rmse": None,
+        "hedging_error_tail_loss": None,
+    }
+    fixture = replace(measured_row, fixture_only=True, **unmeasured)
+    assert RunMetricsRow.from_dict(fixture.to_dict()) == fixture
+    with pytest.raises(ValueError, match="complete contracts"):
+        replace(fixture, fixture_only=False)

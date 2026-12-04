@@ -10,8 +10,7 @@ from math import expm1, fsum, isfinite, log1p, pi, sqrt
 
 from finmath.finance import funded_call_delta, funding_to_continuous_rate
 from finmath.finance.accounting import RATE_SCALE, _rate_units
-
-BAND_WIDTHS = (0.0, 0.01, 0.025, 0.05, 0.10, 0.20)
+from finmath.research_protocol import BAND_WIDTHS, RISK_AVERSION, TIE_TOLERANCE
 
 
 @dataclass(frozen=True)
@@ -105,7 +104,7 @@ class ClassicalPolicy:
 
 
 def select_band_width(
-    validation_pnls: dict[float, list[float]], *, split: str, risk_aversion: float = 50.0
+    validation_pnls: dict[float, list[float]], *, split: str, risk_aversion: float = RISK_AVERSION
 ) -> float:
     """Select per commission using matched validation episodes' normalized net P&L.
 
@@ -134,4 +133,4 @@ def select_band_width(
             raise ValueError("validation risk exceeds float range")
         losses[width] = loss
     best = min(losses.values())
-    return min(width for width, loss in losses.items() if loss <= best + 1e-8)
+    return min(width for width, loss in losses.items() if loss <= best + TIE_TOLERANCE)

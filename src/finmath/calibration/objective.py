@@ -8,17 +8,12 @@ import re
 from pathlib import Path
 from statistics import fmean
 
-from finmath.data_release import MAX_SEED, parse_seeds
+from finmath.data_release import MAX_SEED, _reference_sha256, parse_seeds
+from finmath.data_release import verify_replay_calibration as verify_replay_calibration
 
 DEFAULT_PROTOCOL = Path(__file__).resolve().parents[1] / "protocol-v1.json"
 ACF_LAGS = (1, 5, 20)
 METRICS = ("annualized_volatility", "p05", "p95", *(f"abs_return_acf_{lag}" for lag in ACF_LAGS))
-
-
-def _reference_sha256(value: object) -> str:
-    if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
-        raise ValueError("expected a valid FRED snapshot SHA256")
-    return value
 
 
 def _moments(snapshot: dict, count: int) -> dict[str, float]:

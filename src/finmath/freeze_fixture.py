@@ -61,7 +61,8 @@ def main() -> None:
     except (LookupError, AttributeError, TypeError, ValueError, OSError, ArithmeticError) as error:
         parser.exit(1, f"Freeze verification failed: {error}\n")
     profile = "synthetic fixture" if args.fixture else "research bundle"
-    print(f"Verified {profile} across 0, 5, 10, 20 and 40 bps.")
+    fees = ", ".join(map(str, FEES_BPS[:-1])) + f" and {FEES_BPS[-1]}"
+    print(f"Verified {profile} across {fees} bps.")
 
 
 if __name__ == "__main__":

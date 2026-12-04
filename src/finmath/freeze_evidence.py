@@ -10,8 +10,8 @@ from pathlib import Path
 from finmath.market_evidence import verify_interactive_transfer
 from finmath.market_source import CELL_DIRECTORY
 from finmath.mlp_checkpoint import FEATURES, MlpCheckpoint
+from finmath.research_protocol import MAX_EPOCHS
 from finmath.training.preflight import (
-    CHECKPOINT_EPOCHS,
     preflight_training_release,
     validate_recorded_training_config,
 )
@@ -212,7 +212,7 @@ def _verify_provenance(
         raise ValueError("Kaggle, source or runtime provenance differs from the training run")
     config = run["config"]
     validate_recorded_training_config(config, run["seed"])
-    if config["epochs"] != CHECKPOINT_EPOCHS[-1]:
+    if config["epochs"] != MAX_EPOCHS:
         raise ValueError("research freeze requires the full validation grid's training epochs")
 
     verified = preflight_training_release(release, directory / "dataset-pin.json")

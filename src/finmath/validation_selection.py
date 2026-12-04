@@ -11,16 +11,19 @@ from itertools import product
 from math import exp, fsum, isfinite, log
 from typing import Literal
 
-FEES_BPS = (0, 5, 10, 20, 40)
-BAND_WIDTHS = (0.0, 0.01, 0.025, 0.05, 0.10, 0.20)
-TRAINING_SEED = 40000
-RISK_AVERSION = 50
-TIE_TOLERANCE = 1e-8
+from finmath.research_protocol import (
+    BAND_WIDTHS,
+    CHECKPOINTS,
+    CRITERION,
+    FEES_BPS,
+    RISK_AVERSION,
+    TIE_TOLERANCE,
+    TRAINING_SEED,
+    seed_range,
+)
 
 type Checkpoint = tuple[int, float, int]  # ширина, learning rate, эпоха
 type Episode = tuple[int, str]  # market seed, ID эпизода в этом seed
-
-CHECKPOINTS = tuple(product((32, 64), (0.0003, 0.001), range(5, 101, 5)))
 
 
 @dataclass(frozen=True)
@@ -112,10 +115,13 @@ def select_replay(
 
     seeds = {seed for seed, _ in episodes}
     if split == "fixture":
-        if not seeds or not seeds <= set(range(1000, 2000)):
-            raise ValueError("expected nonempty fixture episodes with seeds 1000–1999")
+        bounds = seed_range("fixtures")
+        if not seeds or not seeds.issubset(bounds):
+            raise ValueError(
+                f"expected nonempty fixture episodes with seeds {bounds.start}–{bounds.stop - 1}"
+            )
     elif split == "validation":
-        expected = set(range(30000, 30050))
+        expected = set(seed_range("validation"))
         if seeds != expected:
             raise ValueError(
                 f"validation seed mismatch: missing={sorted(expected - seeds)}, "
@@ -187,7 +193,7 @@ def select_replay(
         "schema_version": 1,
         "split": split,
         "status": "blocked" if blockers else "selected",
-        "criterion": "mean-of-five-per-cost-entropic-risks",
+        "criterion": CRITERION,
         "episode_count": len(episodes),
         f"{split}_seeds": sorted(seeds),
         "blockers": blockers,
