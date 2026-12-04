@@ -6,7 +6,9 @@ from math import erf, sqrt
 from pathlib import Path
 
 import pytest
+from validation_fixtures import write_synthetic_calibration
 
+from finmath.data_release import sha256_file, verify_release
 from finmath.kaggle_package import stage_release
 from finmath.training.preflight import (
     BATCH_SIZE,
@@ -16,6 +18,7 @@ from finmath.training.preflight import (
     validate_training_config,
 )
 from finmath.training.replay import COMMISSION_GRID, RISK_AVERSION
+from finmath.training_input import load_training_release
 
 np = pytest.importorskip("numpy")
 
@@ -39,6 +42,7 @@ def _stage_pinned_release(
     days: int = 252,
     annual_funding_rate: float = 0.0,
     non_atm_split: str | None = None,
+    fixture_only: bool = False,
 ) -> tuple[Path, Path]:
     source = tmp_path / "source"
     source.mkdir()
@@ -50,8 +54,12 @@ def _stage_pinned_release(
     config["call"]["maturity_days"] = horizon
     config["trading_days_per_year"] = days
     config["annual_funding_rate"] = annual_funding_rate
-    (source / "simulation-config.json").write_text(json.dumps(config))
-    (source / "calibration.json").write_text('{"purpose":"fixture"}')
+    scenario = source / "simulation-config.json"
+    scenario.write_text(json.dumps(config))
+    if fixture_only:
+        (source / "calibration.json").write_text('{"status":"uncalibrated_fixture"}')
+    else:
+        write_synthetic_calibration(scenario)
     (source / "DATA_CARD.md").write_text("# Synthetic checks\n")
     for split, first, count in (
         ("train", 20_000, train_count),
@@ -84,6 +92,7 @@ def _stage_pinned_release(
         dataset="owner/fixture",
         title="Synthetic release verification fixture",
         mode="exogenous_pretrain",
+        fixture=fixture_only,
         created_at="2026-11-27T21:00:00Z",
         commit="a" * 40,
         lockfile=lockfile,
@@ -96,8 +105,13 @@ def _stage_pinned_release(
 
 
 @pytest.fixture
-def pinned_release(tmp_path: Path) -> tuple[Path, Path]:
-    return _stage_pinned_release(tmp_path)
+def fixture_only() -> bool:
+    return False
+
+
+@pytest.fixture
+def pinned_release(tmp_path: Path, fixture_only: bool) -> tuple[Path, Path]:
+    return _stage_pinned_release(tmp_path, fixture_only=fixture_only)
 
 
 def test_preflight_validates_full_release_and_issue_premiums_without_torch(
@@ -118,6 +132,49 @@ def test_preflight_validates_full_release_and_issue_premiums_without_torch(
     assert result.validation_premiums[-1] == pytest.approx(
         1_000_049 * expected_atm_fraction, abs=5e-10
     )
+
+
+@pytest.mark.parametrize("fixture_only", [True])
+def test_research_preflight_rejects_complete_fixture_release(
+    pinned_release: tuple[Path, Path],
+) -> None:
+    mount, pin = pinned_release
+    assert json.loads((mount / "manifest.json").read_bytes())["fixture_only"] is True
+    fixture_data = load_training_release(mount, pin)
+    assert len(fixture_data.train.episode_seed) == 10_000
+    assert len(fixture_data.validation.episode_seed) == 50
+    with pytest.raises(ValueError, match="fixture_only"):
+        preflight_training_release(mount, pin)
+
+
+@pytest.mark.parametrize(
+    ("filename", "replacement", "message"),
+    [
+        ("calibration.json", '{"status":"synthetic"}', "selection and holdout reports"),
+        ("simulation-config.json", None, "selected_config_sha256 differs"),
+    ],
+)
+def test_research_preflight_checks_calibration_after_repinning(
+    pinned_release, filename, replacement, message
+):
+    mount, pin = pinned_release
+    changed = mount / filename
+    changed.write_text(replacement if replacement is not None else changed.read_text() + "\n")
+    manifest = mount / "manifest.json"
+    payload = json.loads(manifest.read_bytes())
+    for entry in payload["files"]:
+        if entry["path"] == filename:
+            entry.update(size_bytes=changed.stat().st_size, sha256=sha256_file(changed))
+    manifest.write_text(json.dumps(payload))
+    pin.write_text(
+        json.dumps(json.loads(pin.read_bytes()) | {"manifest_sha256": sha256_file(manifest)})
+    )
+
+    verify_release(mount, pin)
+    with pytest.raises(ValueError, match=message):
+        verify_release(mount, pin, allow_fixture=False)
+    with pytest.raises(ValueError, match=message):
+        preflight_training_release(mount, pin)
 
 
 @pytest.mark.parametrize(

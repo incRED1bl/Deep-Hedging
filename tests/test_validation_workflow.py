@@ -15,76 +15,102 @@ from validation_fixtures import TERMS, _synthetic_release
 from finmath import market_handoff, validation_jobs, validation_replay
 from finmath.data_release import sha256_file
 from finmath.experiments.registry import POLICIES
+from finmath.training import preflight
+from finmath.training_input import load_training_release
 from finmath.validation_selection import FEES_BPS
 
 
-def test_planned_training_to_market_handoff(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("fixture_only", [False, True], ids=["research", "fixture"])
+def test_planned_training_to_market_handoff(tmp_path, monkeypatch, capsys, fixture_only):
     terms = replace(TERMS, annual_funding_rate=0)
-    release, pin, instrument = _synthetic_release(tmp_path, terms=terms)
+    release, pin, instrument = _synthetic_release(tmp_path, terms=terms, fixture=fixture_only)
     # Classical policy behavior is covered separately. Checkpoint replay runs in full here.
     monkeypatch.setattr(validation_replay, "_classical_rows", _static_classical_rows)
     classical = tmp_path / "classical.json"
-    assert (
-        validation_replay.main(
-            ["classical", "--release", str(release), "--pin", str(pin), "--output", str(classical)]
+    with monkeypatch.context() as producer:
+        if fixture_only:
+            # Reproduce historical evidence produced before the training intake rejected fixtures.
+            producer.setattr(
+                preflight,
+                "load_training_release",
+                lambda release, pin, **_: load_training_release(release, pin),
+            )
+        assert (
+            validation_replay.main(
+                [
+                    "classical",
+                    "--release",
+                    str(release),
+                    "--pin",
+                    str(pin),
+                    "--output",
+                    str(classical),
+                ]
+            )
+            == 0
         )
-        == 0
-    )
-    plan = make_planned_bundles(
-        tmp_path,
-        dataset_pin=json.loads(pin.read_bytes()),
-        replay_terms=asdict(terms),
-        replay_instrument={
-            k: instrument[k]
-            for k in ("cash_decimal_places", "tick_value_per_share", "lot_size_micros")
-        },
-        validation_seeds=range(30049, 29999, -1),
-    )
-    registry = tmp_path / "registry.json"
-    validation_jobs.main(["collect", "--plan", str(plan), "--output", str(registry)])
-    selection = tmp_path / "selection.json"
-    assert (
-        validation_replay.main(
-            [
-                "select",
-                "--registry",
-                str(registry),
-                "--classical",
-                str(classical),
-                "--output",
-                str(selection),
-            ]
+        plan = make_planned_bundles(
+            tmp_path,
+            dataset_pin=json.loads(pin.read_bytes()),
+            replay_terms=asdict(terms),
+            replay_instrument={
+                k: instrument[k]
+                for k in ("cash_decimal_places", "tick_value_per_share", "lot_size_micros")
+            },
+            validation_seeds=range(30049, 29999, -1),
         )
-        == 0
-    )
+        registry = tmp_path / "registry.json"
+        validation_jobs.main(["collect", "--plan", str(plan), "--output", str(registry)])
+        selection = tmp_path / "selection.json"
+        assert (
+            validation_replay.main(
+                [
+                    "select",
+                    "--registry",
+                    str(registry),
+                    "--classical",
+                    str(classical),
+                    "--output",
+                    str(selection),
+                ]
+            )
+            == 0
+        )
     capsys.readouterr()
     config = release / "simulation-config.json"
     output = tmp_path / "handoff"
-    market_handoff.main(
-        [
-            "prepare",
-            "--classical",
-            str(classical),
-            "--classical-sha256",
-            sha256_file(classical),
-            "--registry",
-            str(registry),
-            "--selection",
-            str(selection),
-            "--selection-sha256",
-            sha256_file(selection),
-            "--release",
-            str(release),
-            "--market-config",
-            str(config),
-            "--market-config-sha256",
-            sha256_file(config),
-            "--market-commit",
-            "c" * 40,
-            "--output",
-            str(output),
-        ]
-    )
+    prepare = [
+        "prepare",
+        "--classical",
+        str(classical),
+        "--classical-sha256",
+        sha256_file(classical),
+        "--registry",
+        str(registry),
+        "--selection",
+        str(selection),
+        "--selection-sha256",
+        sha256_file(selection),
+        "--release",
+        str(release),
+        "--market-config",
+        str(config),
+        "--market-config-sha256",
+        sha256_file(config),
+        "--market-commit",
+        "c" * 40,
+        "--output",
+        str(output),
+    ]
+    if fixture_only:
+        with pytest.raises(SystemExit) as blocked:
+            market_handoff.main(prepare)
+        assert blocked.value.code != 0
+        assert "fixture_only" in capsys.readouterr().err
+        assert not output.exists()
+        return
+
+    market_handoff.main(prepare)
     handoff = json.loads(capsys.readouterr().out)
     assert handoff["handoff_sha256"] == sha256_file(output / "handoff.json")
     market = json.loads((output / "market-plan.json").read_bytes())

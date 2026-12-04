@@ -100,12 +100,56 @@ def parse_utc_timestamp(value: object) -> datetime:
     return timestamp
 
 
-def verify_release(directory: Path, pin_path: Path) -> None:
-    _verify_release(directory, pin_path)
+def _reference_sha256(value: object) -> str:
+    if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
+        raise ValueError("expected a valid FRED snapshot SHA256")
+    return value
+
+
+def verify_replay_calibration(evidence: dict, config_sha256: str, *, fixture: bool) -> None:
+    """Bind the saved scorer reports to the unchanged base file supplied to Rust."""
+    fixture_marker = evidence.get("status") == "uncalibrated_fixture"
+    if fixture:
+        if not fixture_marker or "selection" in evidence or "holdout" in evidence:
+            raise ValueError("--fixture requires an uncalibrated_fixture without scorer reports")
+        return
+    if fixture_marker:
+        raise ValueError("uncalibrated_fixture requires explicit --fixture mode")
+
+    selection = evidence.get("selection")
+    holdout = evidence.get("holdout")
+    if not isinstance(selection, dict) or not isinstance(holdout, dict):
+        raise ValueError("calibration.json requires the selection and holdout reports")
+    if selection.get("selected_config_sha256") != config_sha256:
+        raise ValueError("selection.selected_config_sha256 differs from simulation-config.json")
+    if holdout.get("config_sha256") != config_sha256:
+        raise ValueError("holdout.config_sha256 differs from simulation-config.json")
+
+    candidate = selection.get("selected")
+    if not isinstance(candidate, str) or not candidate or holdout.get("candidate") != candidate:
+        raise ValueError("holdout candidate differs from the selected calibration candidate")
+    scores = selection.get("scores")
+    if (
+        not isinstance(scores, list)
+        or not scores
+        or not isinstance(scores[0], dict)
+        or scores[0].get("candidate") != candidate
+        or scores[0].get("config_sha256") != config_sha256
+    ):
+        raise ValueError(
+            "the selected score must identify the same candidate and base configuration"
+        )
+    if _reference_sha256(selection.get("reference_sha256")) != holdout.get("reference_sha256"):
+        raise ValueError("selection and holdout reference_sha256 differ")
+
+
+def verify_release(directory: Path, pin_path: Path, *, allow_fixture: bool = True) -> None:
+    """Verify a pinned release, optionally requiring research calibration."""
+    _verify_release(directory, pin_path, allow_fixture=allow_fixture)
 
 
 def _verify_release(
-    directory: Path, pin_path: Path, *, load_replay: bool = False
+    directory: Path, pin_path: Path, *, load_replay: bool = False, allow_fixture: bool = True
 ) -> dict[str, ReplayPaths]:
     pin = json.loads(pin_path.read_text(encoding="utf-8"))
     entries = {path.name: path for path in directory.iterdir()}
@@ -138,6 +182,9 @@ def _verify_release(
     for field in ("release_id", "generator_commit"):
         if manifest[field] != pin[field]:
             raise ValueError(f"{field} differs from the external pin")
+
+    if not allow_fixture and manifest.get("fixture_only", False) is not False:
+        raise ValueError("fixture_only release cannot be used for research")
 
     mode = manifest.get("generation_mode")
     if not isinstance(mode, str) or mode not in PAYLOADS:
@@ -174,6 +221,13 @@ def _verify_release(
             data = parse_finite_json(text, source=name)
             if not isinstance(data, dict) or not data:
                 raise ValueError(f"{name}: expected a populated JSON object")
+            if name == "calibration.json" and not allow_fixture:
+                if data.get("status") == "uncalibrated_fixture":
+                    raise ValueError("uncalibrated_fixture calibration cannot be used for research")
+                if mode == "exogenous_pretrain":
+                    verify_replay_calibration(
+                        data, listed["simulation-config.json"]["sha256"], fixture=False
+                    )
 
     seeds = {}
     horizons = set()

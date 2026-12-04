@@ -76,7 +76,7 @@ def _make_row_dict(
         executed_shares_per_day=turnover,
         hedger_executed_shares_per_day=turnover * 0.4,
         dollar_volume_per_day=turnover * 100.0,
-        total_commission_paid=commission,
+        total_commission_paid=commission if cost_bps else 0.0,
         net_pnl_observed=net_pnl,
         net_pnl_per_hedger=net_pnl / 40.0,
         lifetime_net_pnl=net_pnl,
@@ -91,6 +91,7 @@ def _make_row_dict(
         limit_hit_count=0,
         negative_equity_days=0,
         min_hedger_equity=10.0,
+        equity_observed_days=2000,
         mean_open_calls_shares=400.0,
         zero_booked_fee_share=0.0 if cost_bps > 0 else None,
     ).to_dict()

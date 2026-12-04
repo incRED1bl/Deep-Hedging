@@ -251,7 +251,7 @@ def prepare_handoff(
             selection_path=selection_path,
             selection_sha256=selection_sha256,
         )
-        verify_release(release, candidate / "dataset-pin.json")
+        verify_release(release, candidate / "dataset-pin.json", allow_fixture=False)
         dataset_pin = _object(_file(candidate / "dataset-pin.json"), "dataset-pin.json")
         release_manifest = _object(_file(release / "manifest.json"), "release manifest")
         if release_manifest["generation_mode"] != "exogenous_pretrain" or sorted(

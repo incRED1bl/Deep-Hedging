@@ -227,7 +227,7 @@ def preflight_training_release(
         raise ValueError("dataset pin version differs from the configured dataset version")
 
     try:
-        data = load_training_release(release, pin)
+        data = load_training_release(release, pin, allow_fixture=False)
     except (AttributeError, KeyError, TypeError) as error:
         raise ValueError(f"invalid training release structure: {error}") from error
     if pin.read_bytes() != pin_bytes:
