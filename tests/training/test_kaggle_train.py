@@ -19,12 +19,12 @@ from finmath.training.replay import (
 torch = pytest.importorskip("torch")
 np = pytest.importorskip("numpy")
 
-from finmath.training.kaggle_train import _batch, _runtime, run_training  # noqa: E402
-from finmath.training.mlp_fixture import (  # noqa: E402
-    FixturePolicy,
+from finmath.training.core import (  # noqa: E402
+    HedgePolicy,
     normalized_pnl,
     risk_by_commission,
 )
+from finmath.training.kaggle_train import _batch, _runtime, run_training  # noqa: E402
 
 RUNTIME_PINS = {
     "expected_python": "3.13.16",
@@ -131,7 +131,7 @@ def test_static_torch_replay_matches_scalar_accounting_and_risk(dtype: np.dtype)
     fill_fractions = [0.0, 0.5, 1.0]
     batch = _batch(paths, premiums, torch.device("cpu"))
     with torch.inference_mode():
-        model = FixturePolicy(batch, terms, commission_tensor, width=len(checkpoint.layers[0].bias))
+        model = HedgePolicy(batch, terms, commission_tensor, width=len(checkpoint.layers[0].bias))
         for key in ("mean", "scale"):
             getattr(model, key).copy_(torch.tensor(getattr(checkpoint, key), dtype=torch.float64))
         for layer, static in zip(model.layers, checkpoint.layers, strict=True):
@@ -177,3 +177,19 @@ def test_static_torch_replay_matches_scalar_accounting_and_risk(dtype: np.dtype)
     assert float(risk_by_commission(tensor_pnl).mean()) == pytest.approx(
         entropic_risk(scalar), abs=1e-12, rel=0
     )
+
+
+def test_production_training_can_import_without_the_synthetic_fixture(monkeypatch):
+    import importlib
+    import sys
+
+    from finmath.training import kaggle_train
+
+    with monkeypatch.context() as blocked:
+        blocked.setitem(sys.modules, "finmath.training.mlp_fixture", None)
+        importlib.reload(kaggle_train)
+    from finmath.training import mlp_fixture
+
+    assert kaggle_train.fit_batch is mlp_fixture.fit_batch
+    assert kaggle_train.normalized_pnl is mlp_fixture.normalized_pnl
+    assert kaggle_train.fit_batch.__module__ != mlp_fixture.__name__

@@ -7,29 +7,33 @@ import hashlib
 import json
 import math
 import re
-from itertools import product
 from operator import itemgetter
 from pathlib import Path
 
 from finmath.market_source import CELL_DIRECTORY
 from finmath.mlp_checkpoint import FEATURES, MlpCheckpoint
-from finmath.training.preflight import (
+from finmath.research_protocol import (
+    BAND_WIDTHS,
     CHECKPOINT_EPOCHS,
-    LEARNING_RATES,
-    WIDTHS,
+    CHECKPOINTS,
+    CRITERION,
+    FEES_BPS,
+    MAX_EPOCHS,
+    TIE_TOLERANCE,
+    TRAINING_SEED,
+    seed_range,
+)
+from finmath.training.preflight import (
     preflight_training_release,
     validate_recorded_training_config,
 )
 
 FIXTURE_FILES = {"actions.json", "checkpoint.json", "run.json", "selection.json"}
-FEES_BPS = (0, 5, 10, 20, 40)
 FEE_KEYS = tuple(str(fee) for fee in FEES_BPS)
-BAND_WIDTHS = (0, 0.01, 0.025, 0.05, 0.10, 0.20)
-VALIDATION_SEEDS = tuple(range(30_000, 30_050))
-CHECKPOINT_GRID = set(product(WIDTHS, LEARNING_RATES, CHECKPOINT_EPOCHS))
-CRITERION = "mean-of-five-per-cost-entropic-risks"
+VALIDATION_SEEDS = tuple(seed_range("validation"))
+CHECKPOINT_GRID = set(CHECKPOINTS)
 ACTION_TOLERANCE = 1e-10
-RISK_TIE_TOLERANCE = 1e-8
+RISK_TIE_TOLERANCE = TIE_TOLERANCE
 RISK_MEAN_TOLERANCE = 1e-12
 SHA256 = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -331,8 +335,8 @@ def verify_validation_selection(selection: dict, run: dict) -> dict:
         or selection["blockers"] != []
         or type(selection["episode_count"]) is not int
         or selection["episode_count"] < len(VALIDATION_SEEDS)
-        or run["seed"] != 40_000
-        or not 0 < run["config"]["epochs"] <= 100
+        or run["seed"] != TRAINING_SEED
+        or not 0 < run["config"]["epochs"] <= MAX_EPOCHS
     ):
         raise ValueError("selection does not cover the protocol validation scope")
 
@@ -420,7 +424,8 @@ def main() -> None:
     except (LookupError, AttributeError, TypeError, ValueError, OSError, ArithmeticError) as error:
         parser.exit(1, f"Freeze verification failed: {error}\n")
     profile = "synthetic fixture" if args.fixture else "research bundle"
-    print(f"Verified {profile} across 0, 5, 10, 20 and 40 bps.")
+    fees = ", ".join(map(str, FEES_BPS[:-1])) + f" and {FEES_BPS[-1]}"
+    print(f"Verified {profile} across {fees} bps.")
 
 
 if __name__ == "__main__":

@@ -10,19 +10,25 @@ from typing import TypedDict
 
 from finmath.data_release import ReplayPaths, parse_finite_json
 from finmath.finance import funded_european_call
+from finmath.research_protocol import (
+    BATCH_SIZE,
+    CHECKPOINT_EPOCHS,
+    CHECKPOINT_INTERVAL,
+    DAYS_PER_YEAR,
+    LEARNING_RATES,
+    MAX_EPOCHS,
+    REPLAY_HORIZON,
+    TRAINING_SEED,
+    WIDTHS,
+    seed_range,
+)
 from finmath.training_input import TrainingRelease, load_training_release
 
 from .replay import COMMISSION_GRID, RISK_AVERSION, ReplayConfig, ReplayEpisode
 
-SEED = 40_000
-BATCH_SIZE = 256
-WIDTHS = (32, 64)
-LEARNING_RATES = (0.0003, 0.001)
-CHECKPOINT_EPOCHS = tuple(range(5, 101, 5))
-REPLAY_HORIZON = 20
-DAYS_PER_YEAR = 252
-TRAIN_SEEDS = frozenset(range(20_000, 30_000))
-VALIDATION_SEEDS = frozenset(range(30_000, 30_050))
+SEED = TRAINING_SEED
+TRAIN_SEEDS = frozenset(seed_range("train"))
+VALIDATION_SEEDS = frozenset(seed_range("validation"))
 
 
 class DatasetPin(TypedDict):
@@ -76,7 +82,10 @@ def validate_training_config(
     if type(learning_rate) not in (int, float) or learning_rate not in LEARNING_RATES:
         raise ValueError(f"learning rate must be one of {LEARNING_RATES}")
     if type(epochs) is not int or epochs not in CHECKPOINT_EPOCHS:
-        raise ValueError("epochs must be a multiple of 5 in [5, 100]")
+        raise ValueError(
+            f"epochs must be a multiple of {CHECKPOINT_INTERVAL} "
+            f"in [{CHECKPOINT_INTERVAL}, {MAX_EPOCHS}]"
+        )
     if type(batch_size) is not int or batch_size != BATCH_SIZE:
         raise ValueError(f"batch_size must be {BATCH_SIZE} episodes per commission")
     if type(risk_aversion) not in (int, float) or risk_aversion != RISK_AVERSION:
@@ -232,11 +241,15 @@ def preflight_training_release(
         raise ValueError(
             f"protocol requires annual_funding_rate to be zero, got {terms.annual_funding_rate}"
         )
-    if set(map(int, data.train.episode_seed)) != TRAIN_SEEDS:
-        raise ValueError("train must contain all 10000 seeds in [20000, 29999]")
-    if set(map(int, data.validation.episode_seed)) != VALIDATION_SEEDS:
-        raise ValueError("validation must contain all 50 seeds in [30000, 30049]")
-    for split, paths in (("train", data.train), ("validation", data.validation)):
+    splits = (("train", data.train), ("validation", data.validation))
+    for split, paths in splits:
+        expected = seed_range(split)
+        if set(map(int, paths.episode_seed)) != set(expected):
+            raise ValueError(
+                f"{split} must contain all {len(expected)} seeds "
+                f"in [{expected.start}, {expected.stop - 1}]"
+            )
+    for split, paths in splits:
         _validate_replay_features(split, paths, terms)
     return VerifiedTrainingRelease(
         data,

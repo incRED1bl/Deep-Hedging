@@ -11,9 +11,9 @@ from finmath.training.replay import COMMISSION_GRID, RISK_AVERSION, entropic_ris
 @pytest.fixture(scope="module")
 def torch_risk():
     torch = pytest.importorskip("torch")
-    from finmath.training.mlp_fixture import _risk
+    from finmath.training.core import training_risk
 
-    return torch, _risk
+    return torch, training_risk
 
 
 @pytest.mark.parametrize(
