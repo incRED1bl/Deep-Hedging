@@ -1,10 +1,21 @@
 # Rust market simulator
 
-Architecture proposal for issue #2. One Rust library runs one interactive, single-instrument market per scenario. Trading agents share an auction. All hedging policies share the same execution and accounting rules.
+One Rust library runs one interactive, single-instrument market per scenario. Trading agents share an auction. All hedging policies share the same execution and accounting rules. The numbered sections preserve the architecture proposal from issue #2.
+
+## Current simulator entry points
+
+| Responsibility | Where to start |
+| --- | --- |
+| Run a scenario | The [`run_scenario` example](../../crates/market-sim/examples/run_scenario.rs) loads the scenario, selects the policy, and wires `SeededShocks` and `JsonDirectoryJournal` into `Simulation::streaming`. The [strategy integration guide](strategy-integration.md) has commands and explains the journal. |
+| Use the library | [`lib.rs`](../../crates/market-sim/src/lib.rs) exports the `application`, `domain` and `infrastructure` modules. |
+| Follow a trading day | [`Simulation`](../../crates/market-sim/src/application/simulation.rs) builds observations, calls the policy and coordinates accounting and journal publication. [`MarketDay`](../../crates/market-sim/src/application/market_day.rs) builds orders and clears the auction. |
+| Find the adapter interfaces | [`ShockSource`](../../crates/market-sim/src/application/ports.rs) supplies addressed shocks. [`JournalSink`](../../crates/market-sim/src/application/simulation.rs) receives complete day records. |
+| Check cash flows and replay | The [contract tests](../../crates/market-sim/tests/contracts.rs) walk through a hand-calculated trading day. The [accounting tests](../../crates/market-sim/tests/accounting_fills.rs) check booked fills and ledger replay. The [simulation tests](../../crates/market-sim/tests/simulation.rs) check common shocks, journal publication and holdings replay across policies. |
+| Time an end-to-end run | The [scenario benchmark](../../crates/market-sim/benches/scenario.rs) times each policy with a JSON journal. |
 
 ## 1. Project structure
 
-Proposed source tree, relative to the repository root:
+The original proposal used this source tree, relative to the repository root:
 
 ~~~text
 Cargo.toml                         Cargo workspace
@@ -43,7 +54,7 @@ crates/market-sim/
 
 **Infrastructure.** The configuration reader constructs a typed scenario. The shock generator and journal writer implement the application ports. The neural adapter implements the domain's `HedgingPolicy` using the model runtime. Classical policies can implement the same trait using pure Rust calculations.
 
-Arrows show Rust dependency direction. The library entry point wires concrete adapters when constructing a default run.
+Arrows show the proposed Rust dependencies. The proposal assigned concrete adapter wiring for a default run to `lib.rs`.
 
 ~~~text
 application                  → domain

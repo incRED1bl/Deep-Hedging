@@ -25,6 +25,7 @@ from finmath.training.preflight import (
     DAYS_PER_YEAR,
     REPLAY_HORIZON,
     TRAIN_SEEDS,
+    validate_recorded_training_config,
 )
 from finmath.validation_selection import ReplayResult, _evaluate
 
@@ -123,14 +124,9 @@ def _verify_metadata(metadata: dict, identity: dict) -> None:
     release = identity["release"]
     expected_config = {
         **{key: identity[key] for key in ("width", "epochs", "learning_rate")},
-        "horizon": REPLAY_HORIZON,
         "batch_episodes_per_commission": identity["batch_size"],
-        "shuffle_seed": identity["seed"],
         "commissions": identity["commissions"],
         "risk_aversion": identity["risk_aversion"],
-        "normalization_split": "train",
-        "optimizer": "Adam",
-        "fill_model": "continuous_lot_full_fill_next_close",
     }
     if (
         metadata.get("purpose") != "train_validation"
@@ -144,6 +140,8 @@ def _verify_metadata(metadata: dict, identity: dict) -> None:
         or not _runtime_matches(metadata["runtime"], identity["runtime"])
     ):
         raise ValueError("training metadata differs from the confirmed submission and protocol")
+
+    validate_recorded_training_config(config, metadata["seed"])
 
     train = metadata["train_seeds"]
     validation = metadata["validation_seeds"]
@@ -159,7 +157,6 @@ def _verify_metadata(metadata: dict, identity: dict) -> None:
 
     terms = config["replay_terms"]
     instrument = config["replay_instrument"]
-    adam = config["adam_defaults"]
     if (
         any(
             type(terms.get(key)) is not int or terms[key] <= 0
@@ -186,16 +183,8 @@ def _verify_metadata(metadata: dict, identity: dict) -> None:
                 ("lot_size_micros", 1, 2**32 - 1),
             )
         )
-        or adam.get("lr") != identity["learning_rate"]
-        or adam.get("betas") != [0.9, 0.999]
-        or adam.get("eps") != 1e-8
-        or adam.get("weight_decay") != 0
-        or any(
-            adam.get(flag) is not False
-            for flag in ("amsgrad", "maximize", "capturable", "differentiable")
-        )
     ):
-        raise ValueError("missing or invalid replay terms, instrument or Adam metadata")
+        raise ValueError("missing or invalid replay terms or instrument")
 
 
 def _verify_metrics(metrics: list, epochs: int) -> None:
@@ -303,7 +292,10 @@ def _verify_candidate(
 
 
 def verify_results(directory: Path, receipt_path: Path) -> VerifiedTrainingResult:
-    """Verify every file, epoch, validation episode and checkpoint using the original receipt."""
+    """Authenticate the result and recompute its risks from the recorded episode P&L.
+
+    The candidate registry independently replays the exports on the pinned local release.
+    """
     from finmath.kaggle_kernel import (
         RESULT_LIMIT,
         SERVER_IMAGE,

@@ -22,9 +22,13 @@ from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from finmath.data_release import parse_finite_json, sha256_file
+
+if TYPE_CHECKING:
+    from finmath.training.preflight import VerifiedTrainingRelease
 
 COMMON = (
     "__init__.py",
@@ -325,13 +329,13 @@ def _training_settings(record: dict) -> dict:
     return {key: record[key] for key in TRAINING_FIELDS}
 
 
-def validate_release(directory: Path, release: dict) -> None:
+def validate_release(directory: Path, release: dict) -> "VerifiedTrainingRelease":
     from finmath.training.preflight import preflight_training_release
 
     with TemporaryDirectory() as temporary:
         pin = Path(temporary) / "artifact-pin.json"
         _write(pin, release)
-        preflight_training_release(
+        return preflight_training_release(
             directory,
             pin,
             expected_dataset=release["dataset"],
@@ -568,38 +572,50 @@ class _KaggleFailure(ValueError):
         self.transient = transient
 
 
+class _KaggleNotStarted(ValueError):
+    """Local dependency or launch failure before the CLI can submit."""
+
+
 def _require_cli() -> None:
     try:
         installed = version("kaggle")
     except PackageNotFoundError:
         installed = None
     if installed != KAGGLE_CLI:
-        raise ValueError(f"run with the locked Kaggle dependency group (CLI {KAGGLE_CLI})")
+        raise _KaggleNotStarted(f"run with the locked Kaggle dependency group (CLI {KAGGLE_CLI})")
 
 
 def _run_cli(group: str, *args: str, timeout: float = 120) -> str:
-    _require_cli()
     try:
-        process = subprocess.run(
+        _require_cli()
+        process = subprocess.Popen(
             [sys.executable, "-m", "kaggle", group, *args],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=timeout,
-            check=False,
         )
-    except subprocess.TimeoutExpired:
-        raise _KaggleFailure(f"{group} {args[0]}", transient=True) from None
+    except OSError as error:
+        raise _KaggleNotStarted(f"could not start Kaggle CLI ({type(error).__name__})") from None
+    with process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            raise _KaggleFailure(f"{group} {args[0]}", transient=True) from None
+        except BaseException:
+            process.kill()
+            raise
     if process.returncode:
         transient = bool(
             re.search(
                 r"\b(?:429|500|502|503|504|ConnectionError|ReadTimeout)\b",
-                process.stderr + process.stdout,
+                stderr + stdout,
             )
         )
         raise _KaggleFailure(f"{group} {args[0]}", transient)
-    return process.stdout
+    return stdout
 
 
 def _kaggle(*args: str, timeout: float = 120) -> str:
@@ -668,8 +684,8 @@ def push(
     if check_identity is not None:
         check_identity(record)
     unconfirmed = (
-        "submission unconfirmed; check Kaggle and recover the actual version "
-        "using the same staged package and receipt path"
+        "submission unconfirmed; check the kernel version history and run "
+        "recover --version <actual-version> using the same staged package and receipt path"
     )
     pending = _pending(output)
     if pending.exists() or pending.is_symlink():
@@ -685,7 +701,6 @@ def push(
             shutil.copyfile(directory / name, snapshot / name)
         if _read_stage(snapshot) != record:
             raise ValueError("staged kernel changed before submission")
-        _require_cli()
         try:
             _write_once(pending, record)
         except FileExistsError:
@@ -701,6 +716,9 @@ def push(
             arguments += ["--accelerator", record["accelerator"]]
         try:
             response = _kaggle(*arguments)
+        except _KaggleNotStarted as error:
+            pending.unlink()
+            raise ValueError(f"{error}. Fix the local environment and retry submit.") from None
         except (_KaggleFailure, OSError):
             raise ValueError(unconfirmed) from None
     versions = re.findall(

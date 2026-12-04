@@ -1,11 +1,14 @@
 # AI assistance: OpenAI ChatGPT. All seeds and outcomes in this module are fixtures.
 import hashlib
 import json
+import multiprocessing
 import sqlite3
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from multiprocessing.connection import Connection
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 
 import pytest
 
@@ -89,6 +92,126 @@ def test_concurrent_resumes_do_not_repeat_successes(tmp_path: Path) -> None:
         assert connection.execute("SELECT SUM(attempts) FROM runs").fetchone() == (1000,)
 
 
+def test_slow_cell_allows_another_worker_to_finish_a_different_cell(tmp_path: Path) -> None:
+    db = tmp_path / "overlap.sqlite"
+    init(db)
+    started, release = Event(), Event()
+    executing = []
+
+    def slow(run: Run) -> Outcome:
+        executing.append(run.ordinal)
+        started.set()
+        if not release.wait(20):
+            raise TimeoutError("test worker was not released")
+        return success(run)
+
+    def other(run: Run) -> Outcome:
+        assert run.ordinal != executing[0]
+        return success(run)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(run_pending, db, slow, limit=1)
+        try:
+            assert started.wait(10)
+            second = pool.submit(run_pending, db, other, limit=1)
+            assert second.result(timeout=5) == {"done": 1, "pending": 999}
+        finally:
+            release.set()
+        assert first.result(timeout=10) == {"done": 2, "pending": 998}
+
+
+def _hold_cell(db: Path, pipe: Connection) -> None:
+    def execute(run: Run) -> Outcome:
+        pipe.send(run.ordinal)
+        pipe.recv()
+        return success(run)
+
+    run_pending(db, execute, limit=1)
+
+
+def test_resume_after_killing_a_worker_inside_execute(tmp_path: Path) -> None:
+    db = tmp_path / "interrupted.sqlite"
+    init(db)
+    context = multiprocessing.get_context("spawn")
+    reader, writer = context.Pipe()
+    worker = context.Process(target=_hold_cell, args=(db, writer))
+    with reader, writer:
+        worker.start()
+        try:
+            assert reader.poll(15)
+            interrupted = reader.recv()
+        finally:
+            worker.kill()
+            worker.join(timeout=10)
+        assert worker.exitcode is not None and worker.exitcode != 0
+
+    recovered = []
+
+    def retry(run: Run) -> Outcome:
+        recovered.append(run.ordinal)
+        return success(run)
+
+    assert run_pending(db, retry, limit=1) == {"done": 1, "pending": 999}
+    assert recovered == [interrupted]
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute(
+            "SELECT ordinal, attempts FROM runs WHERE status='done'"
+        ).fetchall() == [(interrupted, 1)]
+        assert conn.execute("SELECT * FROM run_claims").fetchall() == []
+        assert conn.execute("SELECT * FROM run_errors").fetchall() == []
+    assert list(tmp_path.iterdir()) == [db]
+
+
+def test_direct_resume_preserves_completed_rows_and_errors_in_a_pre_claim_database(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "existing.sqlite"
+    init(db)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='run_claims'").fetchall()
+        conn.execute("UPDATE runs SET status='done', attempts=1, metrics_json='{}' WHERE ordinal=0")
+        conn.execute(
+            "UPDATE runs SET status='failed', attempts=2, error='old error' WHERE ordinal=1"
+        )
+        conn.execute("INSERT INTO run_errors VALUES (1, 2, 'old error')")
+        old = conn.execute("SELECT * FROM runs WHERE ordinal IN (0, 1) ORDER BY ordinal").fetchall()
+
+    assert run_pending(db, success, limit=1) == {"done": 2, "failed": 1, "pending": 997}
+    with closing(sqlite3.connect(db)) as conn:
+        assert (
+            conn.execute("SELECT * FROM runs WHERE ordinal IN (0, 1) ORDER BY ordinal").fetchall()
+            == old
+        )
+        assert conn.execute("SELECT * FROM run_errors").fetchall() == [(1, 2, "old error")]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_superseded_worker_cannot_publish_or_clear_another_claim(
+    tmp_path: Path, fail: bool
+) -> None:
+    db = tmp_path / "superseded.sqlite"
+    init(db)
+    replacement = bytes(16)
+
+    def supersede(run: Run) -> Outcome:
+        with closing(sqlite3.connect(db, timeout=0)) as conn, conn:
+            conn.execute(
+                "UPDATE run_claims SET worker=? WHERE ordinal=?", (replacement, run.ordinal)
+            )
+        if fail:
+            raise ValueError("obsolete error")
+        return success(run)
+
+    with pytest.raises(RuntimeError, match="lost its claim"):
+        run_pending(db, supersede, limit=1)
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT worker FROM run_claims").fetchall() == [(replacement,)]
+        assert conn.execute(
+            "SELECT SUM(attempts), COUNT(metrics_json), COUNT(error) FROM runs"
+        ).fetchone() == (0, 0, 0)
+        assert conn.execute("SELECT * FROM run_errors").fetchall() == []
+
+
 def test_initialize_rejects_float_seeds_before_creating_db(tmp_path: Path) -> None:
     db = tmp_path / "invalid.sqlite"
     with pytest.raises(ValueError, match="fixture range"):
@@ -125,8 +248,9 @@ def test_limit_resumes_with_all_policies_and_costs_of_a_seed(tmp_path: Path) -> 
         )
 
 
+@pytest.mark.parametrize("record_build_info", [False, True])
 def test_market_cli_executes_the_hashed_copy_after_source_replacement(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_build_info: bool
 ) -> None:
     db = tmp_path / "market.sqlite"
     seeds = tmp_path / "seeds.json"
@@ -138,6 +262,27 @@ def test_market_cli_executes_the_hashed_copy_after_source_replacement(
     replacement = tmp_path / "rebuilt"
     replacement.write_bytes(b"rebuilt executable")
     executions = []
+    probed_executables = []
+    build_info = {
+        "rustc_version": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+        "target": "x86_64-unknown-linux-gnu",
+        "profile": {
+            "base": "release",
+            "opt_level": "2",
+            "debug_info": False,
+            "debug_assertions": True,
+        },
+    }
+
+    def probe_copy(command: list, **kwargs: object) -> subprocess.CompletedProcess:
+        executable, flag = command
+        assert flag == "--build-info"
+        assert executable != source
+        assert executable.read_bytes() == b"first executable"
+        probed_executables.append(executable)
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(build_info))
+
+    monkeypatch.setattr(subprocess, "run", probe_copy)
 
     def run_copy(
         executable: Path, model: bytes, config: dict, run: Run, *, hedge_orders: bool
@@ -172,6 +317,7 @@ def test_market_cli_executes_the_hashed_copy_after_source_replacement(
             "b" * 40,
             "--limit",
             "2",
+            *(["--record-build-info"] if record_build_info else []),
         ]
     )
     assert len(executions) == 2 and executions[0] == executions[1]
@@ -179,9 +325,10 @@ def test_market_cli_executes_the_hashed_copy_after_source_replacement(
     assert not executions[0].exists()
     with closing(sqlite3.connect(db)) as connection:
         (manifest,) = connection.execute("SELECT manifest_json FROM provenance").fetchone()
-    assert json.loads(manifest)["simulator"]["executable_sha256"] == (
-        hashlib.sha256(b"first executable").hexdigest()
-    )
+    simulator = json.loads(manifest)["simulator"]
+    assert simulator["executable_sha256"] == hashlib.sha256(b"first executable").hexdigest()
+    assert probed_executables == ([executions[0]] if record_build_info else [])
+    assert simulator.get("build") == (build_info if record_build_info else None)
 
 
 def test_legacy_market_database_is_preserved_and_requires_new_metrics_database(

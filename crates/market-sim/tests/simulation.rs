@@ -24,6 +24,70 @@ const SCENARIO: &str = include_str!("fixtures/integrated-scenario.json");
 const MODEL: &str = include_str!("fixtures/prototype-model.json");
 
 #[test]
+fn shock_scales_bind_the_seeded_path_and_opening_journal() {
+    use serde_json::{Value, json};
+
+    let mut config: Value = serde_json::from_str(SCENARIO).unwrap();
+    config["burn_in_days"] = json!(0);
+    config["observed_days"] = json!(8);
+    let run = |config: &Value| {
+        let scenario = parse_scenario(&config.to_string()).unwrap();
+        let policy = ClassicalPolicy::new(
+            ClassicalMethod::BlackScholes,
+            scenario.funding_rate,
+            scenario.trading_days_per_year,
+        )
+        .unwrap();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("market-shocks-{}-{nonce}", std::process::id()));
+        let mut journal = JsonDirectoryJournal::new(&path).unwrap();
+        Simulation::streaming(scenario, &policy, &SeededShocks, &mut journal)
+            .unwrap()
+            .run()
+            .unwrap();
+        let read = |step: u32| -> Value {
+            serde_json::from_reader(fs::File::open(path.join(format!("{step:010}.json"))).unwrap())
+                .unwrap()
+        };
+        let scales = read(0)["metadata"]["shock_scales"].clone();
+        let path_values: Vec<_> = (1..=8)
+            .map(|step| {
+                let day = read(step);
+                (
+                    day["close_ticks"].as_u64().unwrap(),
+                    day["traded_lots"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        fs::remove_dir_all(path).unwrap();
+        (scales, path_values)
+    };
+
+    let default_scales = json!({
+        "public_fundamental": 0.015, "fundamentalist_private": 0.008,
+        "trend_private": 0.008, "noise_private": 0.012,
+    });
+    let legacy = run(&config);
+    // The opening auction uses the fixture's initial volatility.
+    assert_eq!(legacy.1[0], (9940, 1084));
+    config["shock_scales"] = default_scales.clone();
+    assert_eq!(run(&config), legacy);
+    assert_eq!(legacy.0, default_scales);
+    for field in default_scales.as_object().unwrap().keys() {
+        config["shock_scales"] = default_scales.clone();
+        config["shock_scales"][field] = json!(0.0);
+        let candidate = run(&config);
+        assert_eq!(candidate.0, config["shock_scales"]);
+        assert_ne!(candidate.1, legacy.1, "{field}");
+        assert_eq!(run(&config), candidate, "{field}");
+    }
+}
+
+#[test]
 fn fractional_lot_fills_book_and_replay_subcent_commissions() {
     let scenario = parse_scenario(SCENARIO).unwrap();
     let instrument = scenario.instrument;
@@ -450,7 +514,80 @@ fn fresh_directory_journal_persists_ledger_postings_and_terminal_mark() {
             .iter()
             .any(|posting| posting["type"] == "call_settlement")
     );
+    let diagnostic_path = path.join("decisions");
+    let mut diagnostic = JsonDirectoryJournal::new(&diagnostic_path)
+        .unwrap()
+        .with_hedge_orders();
+    Simulation::streaming(scenario, &policy, &SeededShocks, &mut diagnostic)
+        .unwrap()
+        .advance()
+        .unwrap();
+    let auction: serde_json::Value =
+        serde_json::from_slice(&fs::read(diagnostic_path.join("0000000001.json")).unwrap())
+            .unwrap();
+    let order = &auction["hedge_orders"][0];
+    assert_eq!(order["features"].as_array().unwrap().len(), 6);
+    let fraction = order["target_fraction"].as_f64().unwrap();
+    assert_eq!(
+        order["target_shares"].as_f64().unwrap(),
+        fraction * f64::from(scenario.call.size.get())
+    );
+    assert!(auction["hedge_orders"][1].get("target_fraction").is_none());
     fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn chunked_journal_preserves_day_bytes_and_retries_a_failed_rollover() {
+    let mut scenario = parse_scenario(SCENARIO).unwrap();
+    scenario.burn_in = TradingDays::new(1);
+    scenario.observed_days = TradingDays::new(128);
+    let policy = ClassicalPolicy::new(
+        ClassicalMethod::BlackScholes,
+        scenario.funding_rate,
+        scenario.trading_days_per_year,
+    )
+    .unwrap();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("market-chunks-{}-{nonce}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let daily_path = root.join("daily");
+    let mut daily = JsonDirectoryJournal::new(&daily_path)
+        .unwrap()
+        .with_hedge_orders();
+    Simulation::streaming(scenario, &policy, &SeededShocks, &mut daily)
+        .unwrap()
+        .run()
+        .unwrap();
+
+    let chunk_path = root.join("chunks");
+    let mut chunks = JsonDirectoryJournal::chunked(&chunk_path)
+        .unwrap()
+        .with_hedge_orders();
+    let mut sim = Simulation::streaming(scenario, &policy, &SeededShocks, &mut chunks).unwrap();
+    while sim.state().step.get() < 127 {
+        sim.advance().unwrap();
+    }
+    let second = chunk_path.join("0000000128.jsonl");
+    fs::write(&second, b"existing evidence").unwrap();
+    assert!(matches!(sim.advance(), Err(SimulationError::Journal(_))));
+    assert_eq!(sim.state().step.get(), 127);
+    assert_eq!(fs::read(&second).unwrap(), b"existing evidence");
+    fs::remove_file(second).unwrap();
+    sim.run().unwrap();
+    assert_eq!(fs::read_dir(&chunk_path).unwrap().count(), 2);
+    for first in [0, 128] {
+        let expected = (first..=(first + 127).min(129))
+            .flat_map(|day| fs::read(daily_path.join(format!("{day:010}.json"))).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            fs::read(chunk_path.join(format!("{first:010}.jsonl"))).unwrap(),
+            expected
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
 }
 
 struct FixedTargets<'a>(&'a [f64]);
