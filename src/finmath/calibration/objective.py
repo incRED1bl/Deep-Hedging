@@ -8,9 +8,10 @@ import re
 from pathlib import Path
 from statistics import fmean
 
-from finmath.data_release import _reference_sha256, parse_seeds
+from finmath.data_release import MAX_SEED, _reference_sha256, parse_seeds
 from finmath.data_release import verify_replay_calibration as verify_replay_calibration
 
+DEFAULT_PROTOCOL = Path(__file__).resolve().parents[1] / "protocol-v1.json"
 ACF_LAGS = (1, 5, 20)
 METRICS = ("annualized_volatility", "p05", "p95", *(f"abs_return_acf_{lag}" for lag in ACF_LAGS))
 
@@ -85,11 +86,33 @@ def evaluate(target: dict, simulations: dict[str, dict], seeds: list[str]) -> di
     }
 
 
-def rank_candidates(meta: dict, input_grid: dict) -> dict:
+def _calibration_partitions(protocol: Path) -> tuple[range, range]:
+    design = json.loads(protocol.read_text(encoding="utf-8"))
+    first, last = design["seed_ranges_inclusive"]["calibration"]
+    split = design["calibration_holdout_first_seed"]
+    if not all(type(value) is int for value in (first, split, last)) or not (
+        0 <= first < split <= last <= MAX_SEED
+    ):
+        raise ValueError("invalid calibration seed partition in the research protocol")
+    return range(first, split), range(split, last + 1)
+
+
+def _require_partition(seeds: list[int], allowed: range, stage: str) -> None:
+    for seed in seeds:
+        if seed not in allowed:
+            raise ValueError(
+                f"{stage} seed {seed} is outside the protocol range "
+                f"[{allowed.start}, {allowed.stop - 1}]"
+            )
+
+
+def rank_candidates(meta: dict, input_grid: dict, *, protocol: Path = DEFAULT_PROTOCOL) -> dict:
     # The holdout is only evaluated in a separate command after selecting a candidate.
     raw_sha256 = _reference_sha256(meta["source"]["raw_sha256"])
     target = meta["splits"]["calibration"]
-    parse_seeds(input_grid["seeds"], source="calibration seeds")
+    seeds = parse_seeds(input_grid["seeds"], source="calibration seeds")
+    fit, _ = _calibration_partitions(protocol)
+    _require_partition(seeds, fit, "fit")
     if not input_grid["candidates"]:
         raise ValueError("expected at least one candidate")
     scores, failures = [], {}
@@ -111,7 +134,9 @@ def rank_candidates(meta: dict, input_grid: dict) -> dict:
     }
 
 
-def evaluate_holdout(meta: dict, results: dict, selection: dict) -> dict:
+def evaluate_holdout(
+    meta: dict, results: dict, selection: dict, *, protocol: Path = DEFAULT_PROTOCOL
+) -> dict:
     raw_sha256 = _reference_sha256(meta["source"]["raw_sha256"])
     if raw_sha256 != _reference_sha256(selection["reference_sha256"]):
         raise ValueError("holdout and calibration must come from the same source snapshot")
@@ -122,6 +147,9 @@ def evaluate_holdout(meta: dict, results: dict, selection: dict) -> dict:
     holdout_seeds = parse_seeds(results["seeds"], source="holdout seeds")
     if set(holdout_seeds).intersection(fit_seeds):
         raise ValueError("holdout and calibration simulation seeds overlap")
+    fit, holdout = _calibration_partitions(protocol)
+    _require_partition(fit_seeds, fit, "fit")
+    _require_partition(holdout_seeds, holdout, "holdout")
     score = evaluate(meta["splits"]["holdout"], results["simulations"], results["seeds"])
     if score["config_sha256"] != selection["selected_config_sha256"]:
         raise ValueError("holdout base configuration SHA256 differs from the selected candidate")
@@ -140,6 +168,12 @@ def main() -> None:
         action = actions.add_parser(name)
         action.add_argument("reference", type=Path, help="FRED metadata.json from #4")
         action.add_argument("results", type=Path, help="simulation summaries by seed")
+        action.add_argument(
+            "--protocol",
+            type=Path,
+            default=DEFAULT_PROTOCOL,
+            help="study protocol JSON (default: %(default)s)",
+        )
         if name == "holdout":
             action.add_argument("selection", type=Path, help="saved rank report")
     args = parser.parse_args()
@@ -147,10 +181,10 @@ def main() -> None:
         meta = json.loads(args.reference.read_text(encoding="utf-8"))
         results = json.loads(args.results.read_text(encoding="utf-8"))
         if args.action == "rank":
-            report = rank_candidates(meta, results)
+            report = rank_candidates(meta, results, protocol=args.protocol)
         else:
             selection = json.loads(args.selection.read_text(encoding="utf-8"))
-            report = evaluate_holdout(meta, results, selection)
+            report = evaluate_holdout(meta, results, selection, protocol=args.protocol)
         print(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False))
     except (KeyError, TypeError, ValueError, OSError, ArithmeticError) as error:
         parser.exit(1, f"Calibration scoring failed: {error}\n")

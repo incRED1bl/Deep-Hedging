@@ -2,13 +2,13 @@
 
 import json
 import sys
-from collections.abc import Callable
+from math import erf, sqrt
 from pathlib import Path
 
 import pytest
+from validation_fixtures import write_synthetic_calibration
 
 from finmath.data_release import sha256_file, verify_release
-from finmath.finance import Instrument
 from finmath.kaggle_package import stage_release
 from finmath.training.preflight import (
     BATCH_SIZE,
@@ -33,19 +33,17 @@ CANDIDATE = {
 }
 
 
-@pytest.fixture
-def fixture_only() -> bool:
-    return False
-
-
-@pytest.fixture
-def pinned_release(
+def _stage_pinned_release(
     tmp_path: Path,
-    request: pytest.FixtureRequest,
-    fixture_only: bool,
-    write_synthetic_calibration: Callable[[Path], None],
+    *,
+    train_count: int = 10_000,
+    validation_count: int = 50,
+    horizon: int = 20,
+    days: int = 252,
+    annual_funding_rate: float = 0.0,
+    non_atm_split: str | None = None,
+    fixture_only: bool = False,
 ) -> tuple[Path, Path]:
-    train_count, validation_count, horizon, days = getattr(request, "param", (10_000, 50, 20, 252))
     source = tmp_path / "source"
     source.mkdir()
     config_fixture = (
@@ -55,7 +53,7 @@ def pinned_release(
     config = json.loads(config_fixture.read_bytes())
     config["call"]["maturity_days"] = horizon
     config["trading_days_per_year"] = days
-    config["annual_funding_rate"] = 0.06
+    config["annual_funding_rate"] = annual_funding_rate
     scenario = source / "simulation-config.json"
     scenario.write_text(json.dumps(config))
     if fixture_only:
@@ -69,12 +67,17 @@ def pinned_release(
     ):
         seeds = range(first, first + count)
         (source / f"{split}-seeds.json").write_text(json.dumps(list(map(str, seeds))))
+        spot = np.full((count, horizon + 1), 1_000_000, dtype=np.float64)
+        spot[:, 0] += np.arange(count)
+        strike = spot[:, 0].copy()
+        if split == non_atm_split:
+            strike[2:4] += 0.01
         np.savez(
             source / f"{split}-paths.npz",
             episode_seed=np.asarray(seeds, dtype=np.uint64),
-            spot=np.full((count, horizon + 1), 1_000_000, dtype=np.float64),
-            vol_observed=np.zeros((count, horizon + 1), dtype=np.float64),
-            strike=np.full(count, 1_000_000, dtype=np.float64),
+            spot=spot,
+            vol_observed=np.full_like(spot, 0.2),
+            strike=strike,
         )
     protocol = tmp_path / "protocol.json"
     protocol.write_text(
@@ -101,7 +104,17 @@ def pinned_release(
     return mount, pin
 
 
-def test_preflight_validates_full_release_and_discrete_premiums_without_torch(
+@pytest.fixture
+def fixture_only() -> bool:
+    return False
+
+
+@pytest.fixture
+def pinned_release(tmp_path: Path, fixture_only: bool) -> tuple[Path, Path]:
+    return _stage_pinned_release(tmp_path, fixture_only=fixture_only)
+
+
+def test_preflight_validates_full_release_and_issue_premiums_without_torch(
     pinned_release: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setitem(sys.modules, "torch", None)
@@ -114,8 +127,11 @@ def test_preflight_validates_full_release_and_discrete_premiums_without_torch(
     assert result.pin == {
         name: value for name, value in json.loads(pin.read_bytes()).items() if name != "local_path"
     }
-    instrument = Instrument(9, 1, 1_000_000)
-    assert instrument.price_units(result.train_premiums[0]) == 4_750_020_757_668
+    expected_atm_fraction = erf(0.2 * sqrt(20 / (252 * 8)))
+    assert result.train_premiums[0] == pytest.approx(1_000_000 * expected_atm_fraction, abs=5e-10)
+    assert result.validation_premiums[-1] == pytest.approx(
+        1_000_049 * expected_atm_fraction, abs=5e-10
+    )
 
 
 @pytest.mark.parametrize("fixture_only", [True])
@@ -162,20 +178,34 @@ def test_research_preflight_checks_calibration_after_repinning(
 
 
 @pytest.mark.parametrize(
-    ("pinned_release", "message"),
+    ("config", "message"),
     [
-        ((9_999, 50, 20, 252), "all 10000 seeds"),
-        ((10_000, 49, 20, 252), "all 50 seeds"),
-        ((10_000, 50, 19, 252), "20-day episode"),
-        ((10_000, 50, 20, 365), "252 days/year"),
+        ({"train_count": 9_999}, "all 10000 seeds"),
+        ({"validation_count": 49}, "all 50 seeds"),
+        ({"horizon": 19}, "20-day episode"),
+        ({"days": 365}, "252 days/year"),
     ],
-    indirect=["pinned_release"],
 )
 def test_incomplete_or_incompatible_release_rejected(
-    pinned_release: tuple[Path, Path], message: str
+    tmp_path: Path, config: dict, message: str
 ) -> None:
+    release, pin = _stage_pinned_release(tmp_path, **config)
     with pytest.raises(ValueError, match=message):
-        preflight_training_release(*pinned_release)
+        preflight_training_release(release, pin)
+
+
+@pytest.mark.parametrize(("split", "first_seed"), [("train", 20_002), ("validation", 30_002)])
+def test_preflight_rejects_non_atm_issuance(tmp_path: Path, split: str, first_seed: int) -> None:
+    release, pin = _stage_pinned_release(tmp_path, non_atm_split=split)
+    with pytest.raises(ValueError, match=rf"{split}: seed {first_seed}.*strike.*opening spot"):
+        preflight_training_release(release, pin)
+
+
+@pytest.mark.parametrize("rate", [0.06, -1e-12])
+def test_preflight_rejects_nonzero_funding(tmp_path: Path, rate: float) -> None:
+    release, pin = _stage_pinned_release(tmp_path, annual_funding_rate=rate)
+    with pytest.raises(ValueError, match="annual_funding_rate.*zero"):
+        preflight_training_release(release, pin)
 
 
 @pytest.mark.parametrize(

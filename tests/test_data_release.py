@@ -32,7 +32,7 @@ def test_verifies_pinned_manifest_and_exact_payload(tmp_path: Path) -> None:
     release = tmp_path / "release"
     release.mkdir()
     files = {
-        "calibration.json": "{}",
+        "calibration.json": '{"purpose": "fixture"}',
         "simulation-config.json": '{"seed": 9223372036854775808}',
         "train-seeds.json": '["9223372036854775808"]',
         "validation-seeds.json": '["18446744073709551615"]',
@@ -46,6 +46,8 @@ def test_verifies_pinned_manifest_and_exact_payload(tmp_path: Path) -> None:
         "schema_version": 1,
         "purpose": "train_validation",
         "generation_mode": "interactive_seeded",
+        "created_at_utc": "2026-11-27T21:00:00Z",
+        "uv_lock_sha256": "b" * 64,
         "calibration_file": "calibration.json",
         "simulation_config_file": "simulation-config.json",
         "final_test_included": False,

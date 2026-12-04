@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from math import isfinite
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -43,6 +44,7 @@ PAYLOADS = {
     "exogenous_pretrain": BASE_FILES | {"train-paths.npz", "validation-paths.npz"},
 }
 MAX_SEED = 2**64 - 1
+GENERATOR_COMMIT_PATTERN = r"[0-9a-f]{40}"
 
 
 def read_seeds(path: Path) -> list[int]:
@@ -86,6 +88,16 @@ def parse_finite_json(data: str | bytes, *, source: str) -> object:
         return json.loads(data, parse_float=finite_number, parse_constant=finite_number)
     except ValueError as error:
         raise ValueError(f"{source}: {error}") from error
+
+
+def parse_utc_timestamp(value: object) -> datetime:
+    try:
+        timestamp = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError as error:
+        raise ValueError("created_at_utc: expected an ISO-8601 UTC timestamp") from error
+    if timestamp is None or timestamp.utcoffset() != timedelta(0):
+        raise ValueError("created_at_utc: expected an ISO-8601 UTC timestamp")
+    return timestamp
 
 
 def _reference_sha256(value: object) -> str:
@@ -151,12 +163,22 @@ def _verify_release(
 
     manifest = json.loads(manifest_bytes)
     if (
-        manifest["schema_version"] != 1
+        type(manifest["schema_version"]) is not int
+        or manifest["schema_version"] != 1
         or manifest["purpose"] != "train_validation"
         or manifest["final_test_included"] is not False
         or manifest["raw_market_data_included"] is not False
     ):
         raise ValueError("expected a schema v1 train/validation release")
+    for field, pattern in (
+        ("release_id", r"[A-Za-z0-9][A-Za-z0-9._-]*"),
+        ("generator_commit", GENERATOR_COMMIT_PATTERN),
+        ("uv_lock_sha256", r"[0-9a-f]{64}"),
+    ):
+        value = manifest.get(field)
+        if not isinstance(value, str) or re.fullmatch(pattern, value) is None:
+            raise ValueError(f"invalid manifest {field}")
+    parse_utc_timestamp(manifest.get("created_at_utc"))
     for field in ("release_id", "generator_commit"):
         if manifest[field] != pin[field]:
             raise ValueError(f"{field} differs from the external pin")
@@ -164,7 +186,9 @@ def _verify_release(
     if not allow_fixture and manifest.get("fixture_only", False) is not False:
         raise ValueError("fixture_only release cannot be used for research")
 
-    mode = manifest["generation_mode"]
+    mode = manifest.get("generation_mode")
+    if not isinstance(mode, str) or mode not in PAYLOADS:
+        raise ValueError(f"unknown generation_mode: {mode!r}")
     if load_replay and mode != "exogenous_pretrain":
         raise ValueError("training requires an exogenous_pretrain release with replay paths")
     expected = PAYLOADS[mode]
@@ -175,7 +199,11 @@ def _verify_release(
         raise ValueError("downloaded files differ from the manifest")
     for filename, entry in listed.items():
         path = entries[filename]
-        if path.stat().st_size != entry["size_bytes"] or sha256_file(path) != entry["sha256"]:
+        if (
+            type(entry["size_bytes"]) is not int
+            or path.stat().st_size != entry["size_bytes"]
+            or sha256_file(path) != entry["sha256"]
+        ):
             raise ValueError(f"{filename}: size or SHA256 differs from the manifest")
 
     if (
@@ -185,24 +213,21 @@ def _verify_release(
     ):
         raise ValueError("manifest references must match the schema v1 file names and splits")
 
-    calibration = parse_finite_json(
-        entries["calibration.json"].read_bytes(), source="calibration.json"
-    )
-    if (
-        not allow_fixture
-        and isinstance(calibration, dict)
-        and calibration.get("status") == "uncalibrated_fixture"
-    ):
-        raise ValueError("uncalibrated_fixture calibration cannot be used for research")
-    if not allow_fixture and mode == "exogenous_pretrain":
-        if not isinstance(calibration, dict):
-            raise ValueError("calibration.json must contain a calibration object")
-        verify_replay_calibration(
-            calibration, listed["simulation-config.json"]["sha256"], fixture=False
-        )
-    parse_finite_json(
-        entries["simulation-config.json"].read_bytes(), source="simulation-config.json"
-    )
+    for name in ("calibration.json", "simulation-config.json", "DATA_CARD.md"):
+        text = entries[name].read_text(encoding="utf-8")
+        if not text.strip() or "REPLACE_WITH" in text:
+            raise ValueError(f"{name}: empty content or template placeholder")
+        if name.endswith(".json"):
+            data = parse_finite_json(text, source=name)
+            if not isinstance(data, dict) or not data:
+                raise ValueError(f"{name}: expected a populated JSON object")
+            if name == "calibration.json" and not allow_fixture:
+                if data.get("status") == "uncalibrated_fixture":
+                    raise ValueError("uncalibrated_fixture calibration cannot be used for research")
+                if mode == "exogenous_pretrain":
+                    verify_replay_calibration(
+                        data, listed["simulation-config.json"]["sha256"], fixture=False
+                    )
 
     seeds = {}
     horizons = set()
@@ -213,7 +238,7 @@ def _verify_release(
             raise ValueError(f"{name}: expected seed file {filename}")
         ordered_seeds = read_seeds(entries[filename])
         seeds[name] = set(ordered_seeds)
-        if len(ordered_seeds) != split["episode_count"]:
+        if type(split["episode_count"]) is not int or len(ordered_seeds) != split["episode_count"]:
             raise ValueError(f"{name}: seed count differs from the manifest")
         if mode == "exogenous_pretrain":
             split_paths = _read_replay_paths(entries[f"{name}-paths.npz"], ordered_seeds)

@@ -7,14 +7,14 @@ from pathlib import Path
 
 import pytest
 from test_validation_jobs import make_planned_bundles
+from validation_fixtures import TERMS, _synthetic_release
 
 from finmath import validation_jobs, validation_replay
 from finmath.data_release import sha256_file
 from finmath.finance import funded_european_call
-from finmath.kaggle_package import stage_release
 from finmath.strategies.classical import ClassicalPolicy
 from finmath.training.preflight import TRAIN_SEEDS, VALIDATION_SEEDS
-from finmath.training.replay import ReplayConfig, ReplayEpisode, replay_episode
+from finmath.training.replay import ReplayEpisode, replay_episode
 from finmath.training_artifacts import prepare_freeze
 from finmath.validation_selection import (
     CHECKPOINTS,
@@ -24,13 +24,6 @@ from finmath.validation_selection import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-TERMS = ReplayConfig(
-    commission=0.001,
-    size_shares=10,
-    annual_funding_rate=0.02,
-    max_order_shares=0.3,
-    max_position_shares=0.5,
-)
 EPISODE = ReplayEpisode((100, 103, 105), (0.20, 0.17, 0.40), 100, 3)
 
 
@@ -199,6 +192,8 @@ def static_replay_and_registry(tmp_path):
         ("different_terms", "replay_terms differs"),
         ("different_code", "source files differ"),
         ("different_extended_pricer", "source files differ"),
+        ("different_checkpoint_inference", "source files differ"),
+        ("different_checkpoint_replay", "source files differ"),
         ("duplicate_candidate", "duplicate classical replay candidate"),
         ("duplicate_episode", "duplicate classical replay episode"),
         ("unexpected_episode", "unexpected episode"),
@@ -224,8 +219,16 @@ def test_selection_rejects_mismatched_or_ambiguous_evidence(
         source["replay_terms"]["max_order_shares"] = 1.0
     elif change == "different_code":
         source["replay_code_sha256"]["training/replay.py"] = "0" * 64
-    elif change == "different_extended_pricer":
-        name = "finance/_extended_black_scholes.py"
+    elif change in {
+        "different_extended_pricer",
+        "different_checkpoint_inference",
+        "different_checkpoint_replay",
+    }:
+        name = {
+            "different_extended_pricer": "finance/_extended_black_scholes.py",
+            "different_checkpoint_inference": "mlp_checkpoint.py",
+            "different_checkpoint_replay": "validation_jobs.py",
+        }[change]
         path = ROOT / "src" / "finmath" / name
         hashes = source["replay_code_sha256"]
         assert hashes[name] == sha256_file(path)
@@ -265,7 +268,9 @@ def test_missing_replay_is_unreported_and_failure_keeps_episode_evidence(
         str(selection),
     ]
     assert validation_replay.main(command) == 1
-    assert json.loads(capsys.readouterr().out)["status"] == "blocked"
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["status"] == "blocked"
+    assert summary["comparison_status"] == "complete"
     report = json.loads(selection.read_bytes())
     for fee, status in ((0, "failed"), (5, "unreported"), (10, "unreported")):
         row = report["band_candidates_by_fee_bps"][str(fee)][0]
@@ -282,64 +287,75 @@ def test_missing_replay_is_unreported_and_failure_keeps_episode_evidence(
         )
 
 
-def _synthetic_release(tmp_path, write_synthetic_calibration, *, terms=TERMS, fixture=False):
-    np = pytest.importorskip("numpy")
-    source = tmp_path / "release-inputs"
-    source.mkdir()
-    (source / "DATA_CARD.md").write_text("# Synthetic fixture\n", encoding="utf-8")
-    config_path = ROOT / "crates/market-sim/tests/fixtures/simulation-config.json"
-    config = json.loads(config_path.read_bytes())
-    config["call"]["size_shares"] = terms.size_shares
-    config["annual_funding_rate"] = terms.annual_funding_rate
-    config["instrument"]["lot_size_micros"] = 100_000
-    config["limits"] = {"max_order_lots": 3, "max_abs_position_lots": 5}
-    scenario = source / "simulation-config.json"
-    scenario.write_text(json.dumps(config), encoding="utf-8")
-    if fixture:
-        (source / "calibration.json").write_text(
-            '{"status":"uncalibrated_fixture"}', encoding="utf-8"
-        )
+@pytest.mark.parametrize(
+    ("method", "gap"), [("bs", "method"), ("leland", "episode"), ("bs", "failure")]
+)
+def test_incomplete_classical_comparison_blocks_research_selection(
+    tmp_path, static_replay_and_registry, monkeypatch, capsys, method, gap
+):
+    replay, registry = static_replay_and_registry
+    rows = replay["candidates"]
+    affected = next(row for row in rows if row["policy"] == method and row["fee_bps"] == 10)
+    if gap == "method":
+        replay["candidates"] = [row for row in rows if row["policy"] != method]
+    elif gap == "episode":
+        missing = affected["episodes"].pop()
     else:
-        write_synthetic_calibration(scenario)
-    for name, seeds in (("train", TRAIN_SEEDS), ("validation", VALIDATION_SEEDS)):
-        ordered = tuple(sorted(seeds, reverse=name == "validation"))
-        (source / f"{name}-seeds.json").write_text(json.dumps(list(map(str, ordered))))
-        np.savez(
-            source / f"{name}-paths.npz",
-            episode_seed=np.asarray(ordered, dtype=np.uint64),
-            spot=np.broadcast_to([100.0, 103.0, *([105.0] * 19)], (len(seeds), 21)),
-            vol_observed=np.full((len(seeds), 21), 0.2, dtype=np.float64),
-            strike=np.full(len(seeds), 100.0, dtype=np.float64),
-        )
-    release = tmp_path / "release"
-    pin = stage_release(
-        source,
-        release,
-        dataset="example-owner/example-release",
-        title="Synthetic fixture",
-        mode="exogenous_pretrain",
-        fixture=fixture,
-        created_at="2026-11-27T21:00:00Z",
-        commit="a" * 40,
-        lockfile=ROOT / "uv.lock",
-        protocol=ROOT / "research/protocol-v1.json",
+        failed = affected["episodes"][0]
+        del failed["normalized_pnl"]
+        failed["failure"] = "test observation failure"
+
+    monkeypatch.setattr(validation_jobs, "load_registry", lambda _path: registry)
+    classical = tmp_path / "classical.json"
+    selection = tmp_path / "selection.json"
+    validation_replay._publish(classical, replay)
+    code = validation_replay.main(
+        [
+            "select",
+            "--registry",
+            "registry.json",
+            "--classical",
+            str(classical),
+            "--output",
+            str(selection),
+        ]
     )
-    (release / "dataset-metadata.json").unlink()
-    pin_path = tmp_path / "artifact-pin.json"
-    pin_path.write_text(json.dumps(pin | {"dataset_version": 3}), encoding="utf-8")
-    return release, pin_path, config["instrument"]
+    assert code == 1
+    summary = json.loads(capsys.readouterr().out)
+    report = json.loads(selection.read_bytes())
+    assert summary["comparison_status"] == report["comparison_status"] == "incomplete"
+    assert summary["status"] == report["status"] == "blocked"
+    fees = "0, 5, 10, 20, 40" if gap == "method" else "10"
+    assert (
+        summary["blockers"] == report["blockers"] == [f"incomplete {method} baseline at {fees} bps"]
+    )
+    assert report["model"] is not None
+    assert set(report["band_width_by_fee_bps"]) == set(map(str, FEES_BPS))
+
+    baseline = report["classical_baselines"][method]
+    assert baseline["risk"] is None
+    cell = baseline["by_fee_bps"]["10"]
+    if gap == "method":
+        assert all(row["status"] == "unreported" for row in baseline["by_fee_bps"].values())
+    elif gap == "episode":
+        assert cell["status"] == "unreported"
+        assert cell["unreported_episodes"] == [[missing["seed"], missing["episode_id"]]]
+    else:
+        assert cell["status"] == "failed"
+        assert cell["failed_episodes"] == [failed]
 
 
 def test_static_four_bundle_selection_uses_protocol_ties_and_prepares_exact_checkpoint(
-    tmp_path, monkeypatch, capsys, write_synthetic_calibration
+    tmp_path, monkeypatch, capsys
 ):
-    release, pin, instrument = _synthetic_release(tmp_path, write_synthetic_calibration)
+    research_terms = replace(TERMS, annual_funding_rate=0.0)
+    release, pin, instrument = _synthetic_release(tmp_path, terms=research_terms)
 
     def verify_premium_and_load_static_pnl(episodes, terms):
         assert len(episodes) == 50
-        assert terms == TERMS
+        assert terms == research_terms
         episode = next(iter(episodes.values()))
-        assert episode.premium_per_share == funded_european_call(100, 100, 20, 0.2, 0.02, 252).price
+        assert episode.premium_per_share == funded_european_call(100, 100, 20, 0.2, 0.0, 252).price
         return _static_classical_rows(episodes, terms)
 
     monkeypatch.setattr(validation_replay, "_classical_rows", verify_premium_and_load_static_pnl)
@@ -361,17 +377,17 @@ def test_static_four_bundle_selection_uses_protocol_ties_and_prepares_exact_chec
     classical_summary = json.loads(capsys.readouterr().out)
     assert Path(classical_summary["sha256_file"]).read_text().strip() == sha256_file(classical)
 
-    def risk_offset(width, rate, epoch):
+    def checkpoint_bias(width, rate, epoch):
         if (width, rate, epoch) == (32, 0.001, 10):
-            return 4e-9 - epoch / 1000
+            return -3.8 - 1e-6
         if (width, rate, epoch) == (64, 0.0003, 15):
-            return -epoch / 1000
-        return 0.1
+            return -3.8
+        return -5.0
 
     plan = make_planned_bundles(
         tmp_path,
         dataset_pin=json.loads(pin.read_bytes()),
-        replay_terms=asdict(TERMS),
+        replay_terms=asdict(research_terms),
         replay_instrument={
             key: instrument[key]
             for key in (
@@ -381,7 +397,7 @@ def test_static_four_bundle_selection_uses_protocol_ties_and_prepares_exact_chec
             )
         },
         validation_seeds=sorted(VALIDATION_SEEDS, reverse=True),
-        risk_offset=risk_offset,
+        checkpoint_bias=checkpoint_bias,
     )
     registry_path = tmp_path / "registry.json"
     registry_summary = validation_jobs.collect_results(plan, registry_path)
@@ -389,6 +405,7 @@ def test_static_four_bundle_selection_uses_protocol_ties_and_prepares_exact_chec
     selection = tmp_path / "selection.json"
     selected = validation_replay.select_validation(registry_path, classical, selection)
     assert selected["status"] == "selected"
+    assert selected["comparison_status"] == "complete"
     assert Path(selected["sha256_file"]).read_text().strip() == sha256_file(selection)
 
     report = json.loads(selection.read_bytes())

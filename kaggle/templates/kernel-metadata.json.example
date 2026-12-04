@@ -1,16 +1,19 @@
 {
-  "id": "REPLACE_WITH_TIM_KAGGLE_USERNAME/REPLACE_WITH_KERNEL_SLUG",
-  "title": "REPLACE_WITH_KERNEL_TITLE_MATCHING_SLUG",
   "code_file": "train.py",
-  "language": "python",
-  "kernel_type": "script",
-  "is_private": true,
+  "competition_sources": [],
+  "dataset_sources": [
+    "REPLACE_WITH_DATASET_OWNER/REPLACE_WITH_FROZEN_TRAIN_VALIDATION_SLUG/REPLACE_WITH_DATASET_VERSION"
+  ],
+  "docker_image": "gcr.io/kaggle-gpu-images/python@sha256:fc720c15545eb096a510e1f085b17fc118387a007599424d953a4f327b71cacf",
+  "docker_image_pinning_type": "original",
   "enable_gpu": true,
   "enable_internet": false,
-  "dataset_sources": [
-    "REPLACE_WITH_DATASET_OWNER/REPLACE_WITH_FROZEN_TRAIN_VALIDATION_SLUG"
-  ],
-  "competition_sources": [],
+  "id": "REPLACE_WITH_TIM_KAGGLE_USERNAME/REPLACE_WITH_KERNEL_SLUG",
+  "is_private": true,
   "kernel_sources": [],
-  "model_sources": []
+  "kernel_type": "script",
+  "language": "python",
+  "machine_shape": "NvidiaTeslaT4",
+  "model_sources": [],
+  "title": "REPLACE_WITH_KERNEL_TITLE_MATCHING_SLUG"
 }

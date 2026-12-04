@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from finmath.data_release import verify_release
+from finmath.data_release import sha256_file, verify_release
 from finmath.kaggle_package import stage_release
 from finmath.training_input import load_training_release, main
 
@@ -214,6 +214,103 @@ def mount_release(tmp_path: Path, inputs: tuple[Path, dict]) -> tuple[Path, Path
     stage_release(source, mount, pin_output=pin, **args)
     (mount / "dataset-metadata.json").unlink()
     return mount, pin
+
+
+def repin_manifest(mount: Path, pin: Path, manifest: dict) -> None:
+    manifest_path = mount / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    external = json.loads(pin.read_bytes())
+    external["manifest_sha256"] = sha256_file(manifest_path)
+    pin.write_text(json.dumps(external), encoding="utf-8")
+
+
+@pytest.mark.parametrize("release_inputs", ["inputs", "replay_inputs"])
+@pytest.mark.parametrize(
+    "filename,contents,error",
+    [
+        ("calibration.json", "null", "populated JSON object"),
+        ("simulation-config.json", "[]", "populated JSON object"),
+        ("calibration.json", "{}", "populated JSON object"),
+        ("simulation-config.json", '{"value":"REPLACE_WITH_VALUE"}', "template placeholder"),
+        ("DATA_CARD.md", "  \n", "empty content"),
+        ("DATA_CARD.md", "# REPLACE_WITH_PROVENANCE", "template placeholder"),
+    ],
+)
+def test_rejects_rehashed_unusable_payload(
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    release_inputs: str,
+    filename: str,
+    contents: str,
+    error: str,
+) -> None:
+    inputs = request.getfixturevalue(release_inputs)
+    mount, pin = mount_release(tmp_path, inputs)
+    path = mount / filename
+    path.write_text(contents, encoding="utf-8")
+    manifest = json.loads((mount / "manifest.json").read_bytes())
+    entry = next(entry for entry in manifest["files"] if entry["path"] == filename)
+    entry.update(size_bytes=path.stat().st_size, sha256=sha256_file(path))
+    repin_manifest(mount, pin, manifest)
+
+    with pytest.raises(ValueError, match=rf"{filename}: .*{error}"):
+        verify_release(mount, pin)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("uv_lock_sha256", None),
+        ("uv_lock_sha256", "z" * 64),
+        ("created_at_utc", None),
+        ("created_at_utc", "2026-11-27T21:00:00+01:00"),
+        ("created_at_utc", "not-a-date"),
+        ("generation_mode", "unknown"),
+        ("generator_commit", "short"),
+        ("release_id", ""),
+    ],
+)
+def test_rejects_repinned_invalid_provenance(
+    tmp_path: Path, inputs: tuple[Path, dict], field: str, value: str | None
+) -> None:
+    mount, pin = mount_release(tmp_path, inputs)
+    manifest = json.loads((mount / "manifest.json").read_bytes())
+    if value is None:
+        del manifest[field]
+    else:
+        manifest[field] = value
+    if field in {"generator_commit", "release_id"}:
+        external = json.loads(pin.read_bytes())
+        pin.write_text(json.dumps({**external, field: value}), encoding="utf-8")
+    repin_manifest(mount, pin, manifest)
+
+    with pytest.raises(ValueError, match=field):
+        verify_release(mount, pin)
+
+
+@pytest.mark.parametrize(
+    "field,error",
+    [
+        ("schema_version", "schema v1"),
+        ("size_bytes", "size or SHA256"),
+        ("episode_count", "validation: seed count"),
+    ],
+)
+def test_manifest_requires_integer_counts_and_version(
+    tmp_path: Path, inputs: tuple[Path, dict], field: str, error: str
+) -> None:
+    mount, pin = mount_release(tmp_path, inputs)
+    manifest = json.loads((mount / "manifest.json").read_bytes())
+    if field == "schema_version":
+        manifest[field] = True
+    elif field == "size_bytes":
+        entry = manifest["files"][0]
+        entry[field] = float(entry[field])
+    else:
+        manifest["splits"]["validation"][field] = True
+    repin_manifest(mount, pin, manifest)
+    with pytest.raises(ValueError, match=error):
+        verify_release(mount, pin)
 
 
 def test_training_preflight_hands_off_verified_paths_and_financial_terms(

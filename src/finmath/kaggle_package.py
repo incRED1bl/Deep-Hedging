@@ -5,14 +5,16 @@ import argparse
 import json
 import re
 import shutil
-from datetime import UTC, datetime, timedelta
+from datetime import UTC
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from finmath.calibration.objective import verify_replay_calibration
 from finmath.data_release import (
+    GENERATOR_COMMIT_PATTERN,
     PAYLOADS,
     parse_finite_json,
+    parse_utc_timestamp,
     read_seeds,
     sha256_file,
     verify_release,
@@ -44,11 +46,9 @@ def stage_release(
     """Assemble and verify payload bytes. Return metadata for the external pin."""
     if DATASET_ID.fullmatch(dataset) is None:
         raise ValueError("expected a Kaggle owner/dataset-slug")
-    if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+    if re.fullmatch(GENERATOR_COMMIT_PATTERN, commit) is None:
         raise ValueError("expected a full Git commit SHA")
-    timestamp = datetime.fromisoformat(created_at)
-    if timestamp.utcoffset() != timedelta(0):
-        raise ValueError("created-at must be a UTC timestamp")
+    timestamp = parse_utc_timestamp(created_at)
     if not title.strip() or "REPLACE_WITH" in title:
         raise ValueError("provide the release title")
     if mode not in PAYLOADS:
@@ -95,18 +95,6 @@ def stage_release(
             ):
                 raise ValueError(f"{name}: seed outside the protocol split")
             splits[name] = {"seeds_file": seed_file, "episode_count": len(seeds)}
-        for name in ("calibration.json", "simulation-config.json", "DATA_CARD.md"):
-            text = (staging / name).read_text(encoding="utf-8")
-            if not text.strip() or "REPLACE_WITH" in text:
-                raise ValueError(f"{name}: empty content or template placeholder")
-            if name.endswith(".json"):
-                data = parse_finite_json(text, source=name)
-                if not isinstance(data, dict) or not data:
-                    raise ValueError(f"{name}: expected a populated JSON object")
-                if name == "calibration.json" and mode == "exogenous_pretrain":
-                    verify_replay_calibration(
-                        data, sha256_file(staging / "simulation-config.json"), fixture=fixture
-                    )
         manifest_path = staging / "manifest.json"
         _write_json(
             manifest_path,
@@ -143,6 +131,13 @@ def stage_release(
         pin_path = temporary / "artifact-pin.json"
         _write_json(pin_path, pin)
         verify_release(staging, pin_path)
+        if mode == "exogenous_pretrain":
+            evidence = parse_finite_json(
+                (staging / "calibration.json").read_bytes(), source="calibration.json"
+            )
+            verify_replay_calibration(
+                evidence, sha256_file(staging / "simulation-config.json"), fixture=fixture
+            )
         _write_json(
             staging / "dataset-metadata.json",
             {
