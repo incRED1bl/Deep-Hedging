@@ -9,9 +9,11 @@ from datetime import UTC
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from finmath.calibration.objective import verify_replay_calibration
 from finmath.data_release import (
     GENERATOR_COMMIT_PATTERN,
     PAYLOADS,
+    parse_finite_json,
     parse_utc_timestamp,
     read_seeds,
     sha256_file,
@@ -39,6 +41,7 @@ def stage_release(
     lockfile: Path,
     protocol: Path,
     pin_output: Path | None = None,
+    fixture: bool = False,
 ) -> dict:
     """Assemble and verify payload bytes. Return metadata for the external pin."""
     if DATASET_ID.fullmatch(dataset) is None:
@@ -50,6 +53,8 @@ def stage_release(
         raise ValueError("provide the release title")
     if mode not in PAYLOADS:
         raise ValueError(f"unknown generation mode: {mode}")
+    if fixture and mode != "exogenous_pretrain":
+        raise ValueError("--fixture applies to exogenous replay packages")
     release_id = dataset.split("/")[1]
     if output.exists() or output.is_symlink():
         raise ValueError(f"release directory already exists: {output}")
@@ -98,6 +103,7 @@ def stage_release(
                 "release_id": release_id,
                 "purpose": "train_validation",
                 "generation_mode": mode,
+                **({"fixture_only": True} if fixture else {}),
                 "created_at_utc": timestamp.astimezone(UTC).isoformat(),
                 "generator_commit": commit,
                 "uv_lock_sha256": sha256_file(lockfile),
@@ -125,6 +131,13 @@ def stage_release(
         pin_path = temporary / "artifact-pin.json"
         _write_json(pin_path, pin)
         verify_release(staging, pin_path)
+        if mode == "exogenous_pretrain":
+            evidence = parse_finite_json(
+                (staging / "calibration.json").read_bytes(), source="calibration.json"
+            )
+            verify_replay_calibration(
+                evidence, sha256_file(staging / "simulation-config.json"), fixture=fixture
+            )
         _write_json(
             staging / "dataset-metadata.json",
             {
@@ -154,6 +167,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="directory with only synthetic payload files")
     parser.add_argument("output", type=Path, help="new upload staging directory")
+    parser.add_argument(
+        "--fixture", action="store_true", help="package an explicitly uncalibrated replay fixture"
+    )
     parser.add_argument("--dataset", required=True, help="Kaggle owner/slug")
     parser.add_argument("--title", required=True)
     parser.add_argument("--mode", choices=sorted(PAYLOADS), required=True)

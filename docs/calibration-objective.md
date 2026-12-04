@@ -72,7 +72,7 @@ entire evaluation period. [Market volatility convention](architecture/market-dyn
 uv run python -m finmath.calibration.objective rank \
   data/processed/fred-sp500/metadata.json grid-results.json > selection.json
 uv run python -m finmath.calibration.objective holdout \
-  data/processed/fred-sp500/metadata.json holdout-results.json selection.json
+  data/processed/fred-sp500/metadata.json holdout-results.json selection.json > holdout.json
 ```
 
 Реальное качество будет проверено после интеграции независимой BS-политики и
@@ -81,3 +81,18 @@ uv run python -m finmath.calibration.objective holdout \
 и расхождения. Для стилизованного факта сравниваются знак и величина
 ACF `abs(r)` по нескольким лагам. Положительная короткая ACF служит
 диагностикой кластеризации.
+
+## Replay configuration identity
+
+The canonical input is the exact UTF-8 byte stream of the selected base scenario file.
+Compute each summary's `config_sha256` with SHA256 on that file before applying run-specific overrides.
+Keep the original file, including its formatting and final newline, for holdout and replay.
+
+Fit and holdout runs override only `seed` and `observed_days` for their split.
+The replay exporter loads the same file, sets `observed_days` to `call.maturity_days`, and sets `seed` from the ordered split list.
+These overrides operate on the effective run configuration. The archived base still includes its original values for both fields.
+Changes to any base bytes, including `burn_in_days`, require new matching calibration evidence.
+
+Embed the complete scorer reports in `calibration.json` alongside the existing parameter and source metadata.
+Use `selection` for the object in `selection.json` and `holdout` for the object in `holdout.json`.
+Both replay generation and packaging check the selected candidate, its top-ranked score, the holdout candidate, and their configuration and reference hashes.

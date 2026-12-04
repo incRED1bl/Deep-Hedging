@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from finmath.data_release import sha256_file
 from finmath.finance import funded_european_call
 from finmath.kaggle_package import stage_release
 from finmath.training.preflight import TRAIN_SEEDS, VALIDATION_SEEDS
@@ -34,11 +35,26 @@ def constant_policy_pnl(terms, spots, fraction):
     return replay_episode(episode, terms, lambda _: fraction).normalized_pnl
 
 
-def _synthetic_release(tmp_path, *, terms=TERMS):
+def write_synthetic_calibration(scenario: Path) -> None:
+    config_sha256 = sha256_file(scenario)
+    candidate = {"candidate": "base", "config_sha256": config_sha256}
+    reference_sha256 = "a" * 64
+    evidence = {
+        "selection": {
+            "selected": candidate["candidate"],
+            "selected_config_sha256": config_sha256,
+            "reference_sha256": reference_sha256,
+            "scores": [candidate],
+        },
+        "holdout": candidate | {"reference_sha256": reference_sha256},
+    }
+    scenario.with_name("calibration.json").write_text(json.dumps(evidence), encoding="utf-8")
+
+
+def _synthetic_release(tmp_path, *, terms=TERMS, fixture=False):
     np = pytest.importorskip("numpy")
     source = tmp_path / "release-inputs"
     source.mkdir()
-    (source / "calibration.json").write_text('{"purpose":"synthetic fixture"}', encoding="utf-8")
     (source / "DATA_CARD.md").write_text("# Synthetic fixture\n", encoding="utf-8")
     config_path = ROOT / "crates/market-sim/tests/fixtures/simulation-config.json"
     config = json.loads(config_path.read_bytes())
@@ -46,7 +62,14 @@ def _synthetic_release(tmp_path, *, terms=TERMS):
     config["annual_funding_rate"] = terms.annual_funding_rate
     config["instrument"]["lot_size_micros"] = 100_000
     config["limits"] = {"max_order_lots": 3, "max_abs_position_lots": 5}
-    (source / "simulation-config.json").write_text(json.dumps(config), encoding="utf-8")
+    scenario = source / "simulation-config.json"
+    scenario.write_text(json.dumps(config), encoding="utf-8")
+    if fixture:
+        (source / "calibration.json").write_text(
+            '{"status":"uncalibrated_fixture"}', encoding="utf-8"
+        )
+    else:
+        write_synthetic_calibration(scenario)
     for name, seeds in (("train", TRAIN_SEEDS), ("validation", VALIDATION_SEEDS)):
         ordered = tuple(sorted(seeds, reverse=name == "validation"))
         (source / f"{name}-seeds.json").write_text(json.dumps(list(map(str, ordered))))
@@ -64,6 +87,7 @@ def _synthetic_release(tmp_path, *, terms=TERMS):
         dataset="example-owner/example-release",
         title="Synthetic fixture",
         mode="exogenous_pretrain",
+        fixture=fixture,
         created_at="2026-11-27T21:00:00Z",
         commit="a" * 40,
         lockfile=ROOT / "uv.lock",

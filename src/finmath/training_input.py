@@ -63,9 +63,11 @@ def _rate(field: str, value: object) -> tuple[float, int]:
     return float(value), units
 
 
-def load_training_release(directory: Path, pin: Path) -> TrainingRelease:
+def load_training_release(
+    directory: Path, pin: Path, *, allow_fixture: bool = True
+) -> TrainingRelease:
     """Verify before exposing arrays, then map the Rust v1 config to replay units."""
-    paths = _verify_release(directory, pin, load_replay=True)
+    paths = _verify_release(directory, pin, load_replay=True, allow_fixture=allow_fixture)
     for split, (lower, upper) in REPLAY_SEED_RANGES.items():
         seeds = paths[split].episode_seed
         if ((seeds < lower) | (seeds > upper)).any():
