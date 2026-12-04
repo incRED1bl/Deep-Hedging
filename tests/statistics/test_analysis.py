@@ -44,7 +44,7 @@ def _make_row(
         executed_shares_per_day=turnover,
         hedger_executed_shares_per_day=turnover * 0.4,
         dollar_volume_per_day=turnover * 100.0,
-        total_commission_paid=commission,
+        total_commission_paid=commission if cost_bps else 0.0,
         net_pnl_observed=net_pnl,
         net_pnl_per_hedger=net_pnl / 40.0,
         lifetime_net_pnl=net_pnl,

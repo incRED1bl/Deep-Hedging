@@ -69,6 +69,11 @@ def _check_int(value: int, name: str, *, minimum: int = 0) -> int:
     return value
 
 
+def _check_hedger_count(value: int) -> None:
+    _check_int(value, "hedger_count", minimum=1)
+    _check_finite(value, "hedger_count")
+
+
 @dataclass(frozen=True)
 class DailyMarketRecord:
     """Committed end-of-day state for a single market step."""
@@ -195,7 +200,7 @@ class RunMetricsRow:
         _check_int(self.burn_in_days, "burn_in_days")
         _check_int(self.observed_days, "observed_days", minimum=2)
         _check_int(self.days_per_year, "days_per_year", minimum=1)
-        _check_int(self.hedger_count, "hedger_count", minimum=1)
+        _check_hedger_count(self.hedger_count)
         _check_int(self.complete_contracts_count, "complete_contracts_count")
         _check_int(self.incomplete_contracts_excluded, "incomplete_contracts_excluded")
         if self.limit_hit_count is not None or not self.fixture_only:
@@ -227,8 +232,11 @@ class RunMetricsRow:
             value = getattr(self, name)
             if value is not None:
                 object.__setattr__(self, name, check(value, name))
-        if self.cost_bps == 0 and self.zero_booked_fee_share is not None:
-            raise ValueError("zero_booked_fee_share requires positive cost_bps")
+        if self.cost_bps == 0:
+            if self.total_commission_paid != 0.0:
+                raise ValueError("total_commission_paid must be zero when cost_bps is zero")
+            if self.zero_booked_fee_share is not None:
+                raise ValueError("zero_booked_fee_share requires positive cost_bps")
         if not self.fixture_only:
             self._validate_market_aggregates()
         self._validate_contract_errors()
@@ -280,13 +288,17 @@ class RunMetricsRow:
         if rmse == 0.0 and (mean != 0.0 or tail_loss != 0.0):
             raise ValueError("zero hedging_error_rmse requires zero mean and tail loss")
         # These aggregates are rounded independently.
-        mean_matches_tail = isclose(mean, tail_loss, rel_tol=1e-12, abs_tol=1e-15)
-        if not mean_matches_tail and (tail_loss < mean or self.complete_contracts_count == 1):
+        single_contract = self.complete_contracts_count == 1
+        mean_matches_tail = isclose(mean, tail_loss, rel_tol=1e-12)
+        if not mean_matches_tail and (tail_loss < mean or single_contract):
             raise ValueError(
                 "hedging_error_tail_loss must be at least hedging_error_mean "
                 "and equal it for a single contract"
             )
-        if abs(mean) > rmse and not isclose(abs(mean), rmse, rel_tol=1e-12, abs_tol=1e-15):
+        mean_matches_rmse = isclose(abs(mean), rmse, rel_tol=1e-12)
+        if single_contract and not mean_matches_rmse:
+            raise ValueError("hedging_error_rmse must equal absolute hedging_error_mean for K=1")
+        if abs(mean) > rmse and not mean_matches_rmse:
             raise ValueError("absolute hedging_error_mean cannot exceed hedging_error_rmse")
 
     def _validate_equity_coverage(self) -> None:
@@ -453,7 +465,9 @@ def aggregate_contract_errors(
         )
 
     mean_eps = fsum(epsilons) / count
-    rmse = sqrt(fsum(eps * eps for eps in epsilons) / count)
+    # Scale before squaring so valid small errors do not underflow to zero.
+    scale = max(abs(eps) for eps in epsilons)
+    rmse = scale * sqrt(fsum((eps / scale) ** 2 for eps in epsilons) / count) if scale else 0.0
     tail_count = max(1, min(count, ceil(frac * count)))
     worst_eps = sorted(epsilons, reverse=True)[:tail_count]
     tail_loss = fsum(worst_eps) / tail_count
@@ -490,7 +504,7 @@ def summarize_run(
     _check_int(burn_in_days, "burn_in_days", minimum=0)
     _check_int(observed_days, "observed_days", minimum=2)
     _check_int(days_per_year, "days_per_year", minimum=1)
-    _check_int(hedger_count, "hedger_count", minimum=1)
+    _check_hedger_count(hedger_count)
 
     by_step: dict[int, DailyMarketRecord] = {}
     for rec in daily_records:

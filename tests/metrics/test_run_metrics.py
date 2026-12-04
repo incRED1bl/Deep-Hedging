@@ -206,6 +206,15 @@ def test_zero_complete_contracts_returns_na_not_zero_risk() -> None:
     assert summary.mean_normalized_net_pnl is None
 
 
+@pytest.mark.parametrize(("multipliers", "expected"), [([1], 1.0), ([1, 2], sqrt(2.5))])
+def test_contract_error_rmse_preserves_tiny_nonzero_errors(multipliers, expected):
+    unit = 1e-200
+    contracts = [ContractOutcome(0, 2, 1, 1.0, -unit * factor) for factor in multipliers]
+    summary = aggregate_contract_errors(contracts, burn_in_days=0, observed_days=2)
+    assert summary.complete_contracts_count == len(multipliers)
+    assert summary.hedging_error_rmse == pytest.approx(unit * expected, rel=1e-12, abs=0.0)
+
+
 def test_contract_tail_loss_uses_ceil_of_five_percent() -> None:
     # 25 complete contracts -> ceil(0.05 * 25) = 2 worst shortfalls.
     contracts = [
@@ -319,6 +328,20 @@ def test_equity_diagnostics_require_daily_minimum_coverage(minima):
     assert RunMetricsRow.from_dict(row.to_dict()) == row
 
 
+def test_summarize_run_rejects_unrepresentable_hedger_count():
+    with pytest.raises(ValueError, match="hedger_count"):
+        summarize_run(
+            policy="bs",
+            cost_bps=5,
+            seed=7,
+            burn_in_days=0,
+            observed_days=2,
+            hedger_count=10**400,
+            daily_records=[DailyMarketRecord(i, 100, 1, hedger_min_equity=1 - i) for i in range(3)],
+            contracts=[ContractOutcome(0, 2, 1, 100, 2)],
+        )
+
+
 @pytest.fixture
 def measured_row() -> RunMetricsRow:
     return summarize_run(
@@ -400,6 +423,33 @@ NO_TRADES = {
         ),
         ({"hedger_executed_shares_per_day": 2.01}, "hedger_executed_shares_per_day"),
         ({"net_pnl_observed": 100.0, "net_pnl_per_hedger": -50.0}, "net_pnl_per_hedger"),
+        ({"hedger_count": 10**400}, "hedger_count"),
+        ({"cost_bps": 0, "total_commission_paid": 0.01}, "total_commission_paid"),
+        (
+            {
+                "hedging_error_mean": 0.0,
+                "hedging_error_rmse": 10.0,
+                "hedging_error_tail_loss": 0.0,
+            },
+            "hedging_error_rmse",
+        ),
+        (
+            {
+                "complete_contracts_count": 10,
+                "hedging_error_mean": 1e-15,
+                "hedging_error_rmse": 1e-16,
+                "hedging_error_tail_loss": 1e-15,
+            },
+            "hedging_error_mean",
+        ),
+        (
+            {
+                "hedging_error_mean": -5e-16,
+                "hedging_error_rmse": 1e-16,
+                "hedging_error_tail_loss": 5e-16,
+            },
+            "hedging_error_",
+        ),
         (
             {
                 "complete_contracts_count": 100,
@@ -450,6 +500,17 @@ def test_run_row_accepts_rounded_error_boundary_and_exempts_fixture_market(measu
             hedging_error_tail_loss=boundary,
         )
         assert RunMetricsRow.from_dict(json.loads(json.dumps(row.to_dict()))) == row
+
+
+@pytest.mark.parametrize("value", [-0.02, 0.0, 0.02, 1e-16])
+def test_single_contract_accepts_matching_hedging_errors(measured_row, value):
+    row = replace(
+        measured_row,
+        hedging_error_mean=value,
+        hedging_error_rmse=abs(value),
+        hedging_error_tail_loss=value,
+    )
+    assert RunMetricsRow.from_dict(json.loads(json.dumps(row.to_dict()))) == row
 
 
 def test_run_row_accepts_uint64_and_share_boundaries(measured_row):
