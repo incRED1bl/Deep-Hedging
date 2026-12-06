@@ -206,6 +206,12 @@ def _verify_and_load_final_manifest(
         if isinstance(val, bool) or not isinstance(val, int | float):
             raise ValueError(f"{protocol_path}: registered protocol field {key!r} must be numeric")
 
+    if manifest_spec.get("used_for_runs") is not True:
+        raise ValueError(
+            "final analysis requires issue #17 freeze release "
+            "(final_test_seed_manifest.used_for_runs must be true)"
+        )
+
     if manifest_path.is_symlink() or not manifest_path.is_file():
         raise ValueError(
             f"expected-seeds file does not exist or is not a regular file: {manifest_path}"

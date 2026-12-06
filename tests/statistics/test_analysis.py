@@ -539,6 +539,19 @@ def test_draft_protocol_cannot_open_final_manifest(synthetic_final_inputs, appro
         analyze_protocol_matrix([], seed_manifest=path.parent / "absent")
 
 
+def test_ratified_unfrozen_protocol_cannot_open_final_manifest(synthetic_final_inputs, monkeypatch):
+    path = final_protocol.REGISTERED_PROTOCOL
+    protocol = json.loads(path.read_bytes())
+    protocol["final_test_seed_manifest"]["used_for_runs"] = False
+    path.write_text(json.dumps(protocol), encoding="utf-8")
+    monkeypatch.setattr(
+        final_protocol, "APPROVED_PROTOCOL_SHA256", sha256(path.read_bytes()).hexdigest()
+    )
+    for manifest_arg in (synthetic_final_inputs["seed_manifest"], path.parent / "absent"):
+        with pytest.raises(ValueError, match="issue #17 freeze"):
+            analyze_protocol_matrix([], seed_manifest=manifest_arg)
+
+
 @pytest.mark.parametrize(
     "values,error",
     [

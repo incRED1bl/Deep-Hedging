@@ -42,6 +42,11 @@ def load_final_protocol(seed_manifest: Path) -> FinalProtocol:
         or manifest["count"] != 50
     ):
         raise ValueError("unsupported final inference protocol")
+    if manifest.get("used_for_runs") is not True:
+        raise ValueError(
+            "final analysis requires issue #17 freeze release "
+            "(final_test_seed_manifest.used_for_runs must be true)"
+        )
 
     manifest_bytes = seed_manifest.read_bytes()
     manifest_sha256 = sha256(manifest_bytes).hexdigest()
