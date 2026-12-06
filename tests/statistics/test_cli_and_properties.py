@@ -293,12 +293,13 @@ def test_final_mode_protocol_and_manifest_enforcement(
     )
     assert "team approval" in capsys.readouterr().err.lower()
 
-    # Build an approved protocol copy in tmp_path
+    # Build an approved protocol copy in tmp_path (post-freeze synthetic fixture)
     approved_protocol = dict(repo_protocol)
     approved_protocol["status"] = "approved"
     approved_protocol["team_review_completed"] = True
     approved_protocol["final_test_seed_manifest"] = dict(repo_protocol["final_test_seed_manifest"])
     approved_protocol["final_test_seed_manifest"]["sha256"] = manifest_sha256
+    approved_protocol["final_test_seed_manifest"]["used_for_runs"] = True
 
     approved_protocol_path = tmp_path / "approved-protocol-v1.json"
     approved_protocol_bytes = json.dumps(approved_protocol).encode("utf-8")
@@ -719,6 +720,7 @@ def test_final_mode_seed_manifest_forward_compatibility(
     approved_protocol["team_review_completed"] = True
     approved_protocol["final_test_seed_manifest"] = dict(repo_protocol["final_test_seed_manifest"])
     approved_protocol["final_test_seed_manifest"]["sha256"] = manifest_sha256
+    approved_protocol["final_test_seed_manifest"]["used_for_runs"] = True
     approved_protocol_bytes = json.dumps(approved_protocol).encode("utf-8")
     approved_protocol_path = tmp_path / "approved-protocol-v1.json"
     approved_protocol_path.write_bytes(approved_protocol_bytes)
@@ -799,3 +801,54 @@ def test_final_mode_seed_manifest_forward_compatibility(
     summary = json.loads(capsys.readouterr().out)
     assert summary["protocol_sha256"] == approved_protocol_sha256
     assert summary["seed_manifest_sha256"] == manifest_sha256
+
+
+def test_final_cli_rejects_unfrozen_protocol(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    final_seeds = [2**63 + i for i in range(50)]
+    final_rows = _build_synthetic_matrix(final_seeds, rng=random.Random(2031))
+    final_json = tmp_path / "final_rows.json"
+    final_json.write_text(json.dumps(final_rows), encoding="utf-8")
+
+    manifest_bytes = json.dumps({"seeds": [str(s) for s in final_seeds]}).encode("utf-8")
+    seeds_path = tmp_path / "final_seeds.json"
+    seeds_path.write_bytes(manifest_bytes)
+    manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+
+    repo_protocol = json.loads(cli.REGISTERED_PROTOCOL_PATH.read_text(encoding="utf-8"))
+    unfrozen_protocol = dict(repo_protocol)
+    unfrozen_protocol["status"] = "approved"
+    unfrozen_protocol["team_review_completed"] = True
+    unfrozen_protocol["final_test_seed_manifest"] = dict(repo_protocol["final_test_seed_manifest"])
+    unfrozen_protocol["final_test_seed_manifest"]["sha256"] = manifest_sha256
+    unfrozen_protocol["final_test_seed_manifest"]["used_for_runs"] = False
+
+    protocol_bytes = json.dumps(unfrozen_protocol).encode("utf-8")
+    protocol_path = tmp_path / "unfrozen-approved-protocol-v1.json"
+    protocol_path.write_bytes(protocol_bytes)
+    protocol_sha256 = hashlib.sha256(protocol_bytes).hexdigest()
+
+    _patch_final_protocol(
+        monkeypatch,
+        protocol_path=protocol_path,
+        approved_sha256=protocol_sha256,
+    )
+
+    argv = [
+        "--input",
+        str(final_json),
+        "--mode",
+        "final",
+        "--expected-seeds",
+        str(seeds_path),
+    ]
+    assert main(argv) == 1
+    assert "issue #17 freeze" in capsys.readouterr().err.lower()
+
+    monkeypatch.setattr(cli, "_load_final_protocol_module", lambda: None)
+    assert main(argv) == 1
+    assert "issue #17 freeze" in capsys.readouterr().err.lower()
+
+    with pytest.raises(ValueError, match="issue #17 freeze"):
+        cli._verify_and_load_final_manifest(tmp_path / "absent.json")

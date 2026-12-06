@@ -20,6 +20,8 @@ def synthetic_final_inputs(tmp_path, monkeypatch):
     protocol = json.loads(PROTOCOL.read_bytes())
     protocol.update(status="approved", team_review_completed=True)
     protocol["final_test_seed_manifest"]["sha256"] = sha256(manifest.read_bytes()).hexdigest()
+    # Synthetic post-freeze fixture: opt into used_for_runs for final-mode tests.
+    protocol["final_test_seed_manifest"]["used_for_runs"] = True
     protocol_path = directory / "synthetic-protocol.json"
     protocol_path.write_text(json.dumps(protocol), encoding="utf-8")
     monkeypatch.setattr(final_protocol, "REGISTERED_PROTOCOL", protocol_path)

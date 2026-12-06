@@ -8,8 +8,8 @@ from finmath.data_release import parse_finite_json, parse_seeds
 
 # The package carries the repository protocol. Analysis callers supply only the private manifest.
 REGISTERED_PROTOCOL = Path(__file__).resolve().parents[1] / "protocol-v1.json"
-# Issue #1 has no team-approved revision yet. Pin its exact bytes when the team accepts it.
-APPROVED_PROTOCOL_SHA256: str | None = None
+# Ratified Protocol v1.0 (Issue #1 / Issue #9); pinned to the exact approved bytes.
+APPROVED_PROTOCOL_SHA256 = "75dcf6811b8844885f39701796fefd953ba8fabd21fed16885214391a8d7282e"
 
 
 @dataclass(frozen=True)
@@ -42,6 +42,11 @@ def load_final_protocol(seed_manifest: Path) -> FinalProtocol:
         or manifest["count"] != 50
     ):
         raise ValueError("unsupported final inference protocol")
+    if manifest.get("used_for_runs") is not True:
+        raise ValueError(
+            "final analysis requires issue #17 freeze release "
+            "(final_test_seed_manifest.used_for_runs must be true)"
+        )
 
     manifest_bytes = seed_manifest.read_bytes()
     manifest_sha256 = sha256(manifest_bytes).hexdigest()

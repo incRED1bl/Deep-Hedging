@@ -78,7 +78,7 @@ def test_offline_tracking_logs_aggregates_and_checkpoint_hash(monkeypatch, tmp_p
         RUN_CONFIG,
         optimizer="Adam",
         layers=2,
-        protocol="1.0-draft §7.2",
+        protocol="1.0 §7.2",
         fee_bps=[0, 5, 10, 20, 40],
     )
     assert kwargs["settings"] == {
