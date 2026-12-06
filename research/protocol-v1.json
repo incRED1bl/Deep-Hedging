@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "protocol_version": "1.0-draft",
-  "status": "pending-team-review",
-  "date": "2026-12-03",
+  "protocol_version": "1.0",
+  "status": "approved",
+  "date": "2026-12-06",
   "population": {
     "fundamentalists": 60,
     "trend_traders": 50,
@@ -139,7 +139,7 @@
     "checkpoint_interval_epochs": 5,
     "batch_episodes_per_cost": 256,
     "training_seed": 40000,
-    "approval": "issue-9-team-review-required"
+    "approval": "approved"
   },
   "band_width_candidates": [
     0,
@@ -155,7 +155,7 @@
     "four_person_team": true,
     "evidence": "user-confirmation-in-chat-2026-11-27"
   },
-  "team_review_completed": false,
+  "team_review_completed": true,
   "revisions": [
     {
       "version": "1.0-draft",
@@ -174,6 +174,12 @@
       "date": "2026-12-03",
       "pr": "PR #101",
       "summary": "Added calibration_holdout_first_seed (10050) specification, updated completed technical prerequisites (#2, #5, #10, #13, PR #67), and added executable protocol-to-code contract tests while keeping team ratification (#1) and DL loss/selection approval (#9) pending explicit recorded sign-offs."
+    },
+    {
+      "version": "1.0",
+      "date": "2026-12-06",
+      "pr": "Issue #1 / Issue #9 ratification",
+      "summary": "Ratified Protocol v1.0 following explicit team confirmations on #1 (bani2016up issuecomment-7421969585, Levonidor issuecomment-7447824240, incRED1bl issuecomment-7454434825, Perf0rator4 issuecomment-7454767110), financial acceptance of #9 (Perf0rator4 issuecomment-7454764231), and pinning APPROVED_PROTOCOL_SHA256."
     }
   ]
 }

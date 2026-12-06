@@ -1,16 +1,22 @@
 # Исследовательский протокол: нейросетевое хеджирование и агентный рынок
 
-Версия: **1.0-draft** (ревизия 03.12.2026 / 2026-12-03). Ответственный: Федя (@Perf0rator4).
+Версия: **1.0** (ратифицирован 06.12.2026 / 2026-12-06). Ответственный: Федя (@Perf0rator4).
 Задача: [#1](https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/issues/1).
 Review: Тим — гипотезы и DL-постановка; Лев — дизайн и статистика;
 Даня — соответствие финансовым интерфейсам #2.
 
-**Статус:** проект протокола (`pending-team-review`), синхронизированный с кодовыми
+**Статус:** ратифицированный протокол (`approved`), синхронизированный с кодовыми
 контрактами до калибровочного fit #11, обучающего release #21 и final-test #18.
-Поля `status` (`pending-team-review`), `team_review_completed` (`false`) и
-`dl_selection.approval` (`issue-9-team-review-required`) в `research/protocol-v1.json`
-остаются открытыми до явного командного подтверждения по #1 (Тим, Лев, Даня) и
-приёмки #9; техническое ревью PR не переводит их в `approved`/`true` автоматически.
+Поля `status` (`approved`), `team_review_completed` (`true`) и
+`dl_selection.approval` (`approved`) в `research/protocol-v1.json` зафиксированы
+после явных командных подтверждений по #1
+([Даня / `bani2016up`](https://github.com/incRED1bl/Deep-Hedging/issues/1#issuecomment-7421969585),
+[Лев / `Levonidor`](https://github.com/incRED1bl/Deep-Hedging/issues/1#issuecomment-7447824240),
+[Тим / `incRED1bl`](https://github.com/incRED1bl/Deep-Hedging/issues/1#issuecomment-7454434825),
+[Федя / `Perf0rator4`](https://github.com/incRED1bl/Deep-Hedging/issues/1#issuecomment-7454767110))
+и приёмки #9
+([`Perf0rator4`](https://github.com/incRED1bl/Deep-Hedging/issues/9#issuecomment-7454764231));
+хэш `research/protocol-v1.json` закреплён в `APPROVED_PROTOCOL_SHA256`.
 Тема и команда из четырёх человек согласованы с преподавателем
 (подтверждено пользователем 27.11.2026). Конвенция наблюдаемой волатильности
 `rolling_sample_sd_log_returns_20_v1` реализована и согласована в движке Rust и
@@ -466,11 +472,11 @@ complete-case фильтрация, обрезка returns и удобная и�
 
 - [x] Преподаватель согласовал тему и команду из четырёх — со слов пользователя 27.11.2026.
 - [x] PR #67 согласовал движок Rust и replay-экспортер с конвенцией `rolling_sample_sd_log_returns_20_v1`.
-- [ ] Тим/Лев рассмотрели H0/H1, c0, три теста, Holm и CI; Даня принял финансовые конвенции (требует явного подтверждения команды по #1, не закрывается одним техническим approve PR).
+- [x] Тим/Лев рассмотрели H0/H1, c0, три теста, Holm и CI; Даня принял финансовые конвенции (подтверждено командой в #1: `bani2016up`, `Levonidor`, `incRED1bl`, `Perf0rator4`).
 - [x] #5/#10 дали независимые BS/Leland/P&L эталоны; расхождения Rust/replay устранены.
 - [x] #2/#5 проверили cash precision и округление fees на всей cost-сетке.
 - [ ] #11 закрепила одну калибровку (fit + holdout) и реальные stylized-fact проверки.
-- [ ] #9 приняла loss, lambda, признаки, ограничения и эпизодную бухгалтерию.
+- [x] #9 приняла loss, lambda, признаки, ограничения и эпизодную бухгалтерию (`Perf0rator4` sign-off в #9).
 - [ ] #21 закрепила calibrated train/validation release и train-only normalization.
 - [ ] #12/#14 проверили экспорт, batch inference, common shocks и trained checkpoint.
 - [x] #13 проверила метрики, регрессию seed-slopes, Holm и seed-block bootstrap на fixtures.
@@ -486,7 +492,7 @@ complete-case фильтрация, обрезка returns и удобная и�
 | Метрики, BS comparator, тесты, alpha и Holm | Разделы 4–6; контрактные тесты `#13` на fixtures |
 | 200 агентов, шаги, 50 seeds, 5 costs | Раздел 3; `research/protocol-v1.json` |
 | c0, model selection, splits, failures | Разделы 3, 7, 8; закрытый manifest и публичный SHA256 pin |
-| Согласование и история изменений | Тема/команда подтверждены преподавателем; ратификация `v1.0` (#1) и согласование DL-selection (#9) остаются `pending` до явных подтверждений команды |
+| Согласование и история изменений | Тема/команда подтверждены преподавателем; протокол `v1.0` ратифицирован командой (#1) и DL-selection принят (#9), SHA-256 закреплён в `APPROVED_PROTOCOL_SHA256` |
 
 ### Журнал ревизий
 
@@ -495,6 +501,7 @@ complete-case фильтрация, обрезка returns и удобная и�
 | `1.0-draft` | 2026-11-27 | PR #32 | Исходная формулировка H1–H3, сетки комиссий, метрик, Holm, seed-block bootstrap и диапазонов seeds до экспериментов. |
 | `1.0-draft+vol` | 2026-12-02 | PR #67 | Согласование движка Rust и replay-экспортера с конвенцией `rolling_sample_sd_log_returns_20_v1` (20-day rolling sample SD, `ddof=1`, warm-up `0.20`). |
 | `1.0-draft+contract` | 2026-12-03 | PR #101 | Добавлена граница `calibration_holdout_first_seed = 10050` (`fit 10000–10049`, `holdout 10050–10099`), отмечены выполненные технические этапы (`#2`, `#5`, `#10`, `#13`, `PR #67`) и добавлены контрактные тесты; ратификация `#1` и приёмка `#9` остаются `pending` до явных подтверждений команды. |
+| `1.0` | 2026-12-06 | Issue #1 / Issue #9 | Ратификация протокола `v1.0` по явным подтверждениям команды в #1 (`bani2016up`, `Levonidor`, `incRED1bl`, `Perf0rator4`) и приёмке #9 (`Perf0rator4`); фиксация `APPROVED_PROTOCOL_SHA256`. |
 
 Черновик **1.0-draft** принимается командой как ратифицированная версия **1.0** до открытия final-test (#18). После явного командного утверждения
 сохраняется commit/tag принятого протокола, а не молча заменяется текст.
