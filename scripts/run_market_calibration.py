@@ -13,6 +13,7 @@ from pathlib import Path
 from statistics import fmean
 from tempfile import TemporaryDirectory
 
+import finmath
 from finmath.calibration.objective import evaluate_holdout, rank_candidates
 from finmath.data.sp500 import ACF_LAGS, FRED_SNAPSHOT_SHA256, describe_returns
 from finmath.data_release import sha256_file
@@ -22,6 +23,26 @@ BASE_CONFIG = ROOT / "configs/calibration/bs-reference.json"
 MULTIPLIERS = {"half": 0.5, "base": 1.0, "double": 2.0}
 RETURN_COUNTS = {"calibration": 1509, "holdout": 752}
 CLOSE_COLUMNS = ["seed", "step", "close_ticks", "annualized_volatility"]
+
+
+def generator_commit(root: Path) -> str:
+    status = subprocess.check_output(
+        [
+            "git",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--",
+            "scripts/run_market_calibration.py",
+            "src/finmath",
+            "configs/calibration",
+        ],
+        cwd=root,
+        text=True,
+    )
+    if status:
+        raise ValueError(f"calibration generator has local changes:\n{status.rstrip()}")
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
 
 
 def read_json(path: Path) -> dict:
@@ -201,6 +222,9 @@ def check_holdout(
 
 
 def run(args: argparse.Namespace) -> None:
+    if Path(finmath.__file__).resolve().parent != ROOT / "src/finmath":
+        raise ValueError("calibration requires the finmath package from this checkout")
+    commit = generator_commit(ROOT)
     protocol = read_json(args.protocol)
     if protocol.get("status") != "approved" or protocol.get("team_review_completed") is not True:
         raise ValueError("research calibration requires the team-approved #1 protocol")
@@ -215,9 +239,7 @@ def run(args: argparse.Namespace) -> None:
     if args.output.exists():
         raise ValueError(f"output already exists: {args.output}")
     provenance = {
-        "generator_commit": subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
-        ).strip(),
+        "generator_commit": commit,
         "exporter_sha256": sha256_file(args.exporter),
         "protocol_sha256": sha256_file(args.protocol),
         "reference_metadata_sha256": sha256_file(args.reference),
@@ -233,6 +255,8 @@ def run(args: argparse.Namespace) -> None:
             fit_grid(args, stage, meta, seeds)
         else:
             check_holdout(args, stage, meta, seeds, provenance)
+        if generator_commit(ROOT) != commit:
+            raise ValueError("calibration generator HEAD changed during the run")
         stage.rename(args.output)
 
 
