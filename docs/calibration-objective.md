@@ -25,9 +25,12 @@ loss разрешается по идентификатору кандидата
 
 ## Прогон после интеграции
 
-Сетка параметров должна оставаться небольшой и фиксироваться до подбора.
-Первые кандидаты для согласования — масштабы публичной фундаментальной и
-частной компонент сигналов.
+Сетка использует девять комбинаций двух независимых множителей `0.5`, `1`, `2`
+от [опорных амплитуд](../configs/calibration/bs-reference.json). Один множитель
+масштабирует `public_fundamental`, второй одновременно масштабирует три частных
+сигнала, сохраняя их относительные амплитуды. Симметричный шаг по логарифму
+позволяет проверить вдвое большую или меньшую интенсивность вокруг базового
+рынка. Остальные параметры фиксированы. Сетка согласуется до первого fit.
 
 Version 1 scenarios accept a `shock_scales` object for these four amplitudes.
 The opening journal records their effective values for each candidate.
@@ -53,6 +56,34 @@ The reference market uses the protocol's 20-day rolling sample standard deviatio
 as the policy input. Record the estimator, lookback, annualization and warm-up
 in the calibration manifest. The calibration loss uses realized returns over the
 entire evaluation period. [Market volatility convention](architecture/market-dynamics.md#completed-day)
+
+## Запуск fit и holdout
+
+После командной приёмки #1 соберите экспортёр из чистого checkout с этой сеткой.
+Подготовьте `metadata.json` из закреплённого локального снимка #4 по
+[инструкции](sp500-calibration-data.md). Используйте отдельные новые каталоги
+для fit и holdout. Сохраните один и тот же бинарник, файл протокола и metadata
+до завершения обоих запусков.
+
+```bash
+cargo build --release --locked -p market-sim --example export_replay_paths
+exporter=target/release/examples/export_replay_paths
+protocol=research/protocol-v1.json
+reference=data/processed/fred-sp500/metadata.json
+uv run --locked python scripts/run_market_calibration.py fit \
+  --exporter "$exporter" --protocol "$protocol" --reference "$reference" \
+  --output data/calibration/fit
+uv run --locked python scripts/run_market_calibration.py holdout \
+  --exporter "$exporter" --protocol "$protocol" --reference "$reference" \
+  --fit data/calibration/fit --output data/calibration/holdout
+```
+
+Fit сохраняет девять конфигов, сводки по seeds, ранжирование, ошибки кандидатов
+и точные байты конфигурации победителя. Holdout использует только этого победителя.
+Перед запуском он сверяет его SHA256 и provenance fit. Результат включает
+`selection` и `holdout` в `calibration.json`, диагностику ACF обычных и абсолютных
+доходностей, единицы и происхождение параметров. `simulation-config.json`
+сохраняется побайтно. Эти два файла передаются в #21 после проверки Федей.
 
 ## Интерфейс оценки
 
