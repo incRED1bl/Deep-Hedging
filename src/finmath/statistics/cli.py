@@ -45,8 +45,8 @@ _JSONL_SUFFIXES = frozenset({".jsonl", ".ndjson"})
 _JSON_SUFFIXES = frozenset({".json"})
 
 REGISTERED_PROTOCOL_PATH = Path(__file__).resolve().parents[3] / "research" / "protocol-v1.json"
-# Issue #1 has no team-approved revision yet. Pin its exact bytes when the team accepts it.
-APPROVED_PROTOCOL_SHA256: str | None = None
+# Ratified Protocol v1.0 (Issue #1 / Issue #9); pinned to the exact approved bytes.
+APPROVED_PROTOCOL_SHA256 = "75dcf6811b8844885f39701796fefd953ba8fabd21fed16885214391a8d7282e"
 _FINAL_SEED_COUNT = 50
 
 
@@ -205,6 +205,12 @@ def _verify_and_load_final_manifest(
         val = protocol.get(key)
         if isinstance(val, bool) or not isinstance(val, int | float):
             raise ValueError(f"{protocol_path}: registered protocol field {key!r} must be numeric")
+
+    if manifest_spec.get("used_for_runs") is not True:
+        raise ValueError(
+            "final analysis requires issue #17 freeze release "
+            "(final_test_seed_manifest.used_for_runs must be true)"
+        )
 
     if manifest_path.is_symlink() or not manifest_path.is_file():
         raise ValueError(

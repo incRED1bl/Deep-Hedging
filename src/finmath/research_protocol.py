@@ -16,7 +16,7 @@ def read_protocol(data: bytes) -> dict:
         not isinstance(document, dict)
         or type(document.get("schema_version")) is not int
         or document["schema_version"] != 1
-        or document.get("protocol_version") != "1.0-draft"
+        or document.get("protocol_version") != "1.0"
     ):
         raise ValueError(f"{SOURCE}: unsupported research protocol version")
     # These settings describe implemented operations, including the checkpoint layout.
