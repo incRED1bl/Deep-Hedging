@@ -369,9 +369,7 @@ must use the corrected engine. [Market dynamics](architecture/market-dynamics.md
 
 Параметр `calibration_holdout_first_seed = 10050` в `research/protocol-v1.json` фиксирует
 границу между fit (`10000–10049`) и holdout (`10050–10099`) на уровне протокола.
-При этом runtime-проверка в CLI калибровки (отклоняющая, например, `10050` как fit
-или `10000` как holdout) на `main` ещё не активна и зависит от #11 (PR #71 или
-эквивалентной проверки CLI) до приёмки любой исследовательской калибровки.
+CLI оценки проверяет эту границу на обоих этапах (#71).
 
 Final-test manifest создаётся до test, сохраняется локально в игнорируемом
 `artifacts/issue-1/private/final-test-seeds.json`; в Git хранится только его
