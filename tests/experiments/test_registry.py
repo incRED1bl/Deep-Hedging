@@ -1,4 +1,4 @@
-# AI assistance: OpenAI ChatGPT. All seeds and outcomes in this module are fixtures.
+# All seeds and outcomes in this module are fixtures.
 import hashlib
 import json
 import multiprocessing

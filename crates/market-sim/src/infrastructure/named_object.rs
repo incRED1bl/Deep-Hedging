@@ -28,7 +28,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for NamedObject<T> {
     }
 }
 
-// AI-assisted (OpenAI Codex). Used by scenario fields that store the decoded value.
+// Used by scenario fields that store the decoded value.
 pub(super) fn deserialize_named_object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,

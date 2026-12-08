@@ -1,6 +1,6 @@
 """Paired classical replay and checkpoint selection on a pinned training release.
 
-AI assistance: OpenAI Codex. Covered by continuous accounting and static artifact tests.
+Covered by continuous accounting and static artifact tests.
 """
 
 from __future__ import annotations

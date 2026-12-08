@@ -1,4 +1,4 @@
-# AI assistance: OpenAI ChatGPT, 2026-11-28. Pin tampering and inference regression cases.
+# Pin tampering and inference regression cases.
 
 import hashlib
 import io

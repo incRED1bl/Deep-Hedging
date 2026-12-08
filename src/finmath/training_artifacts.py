@@ -1,6 +1,6 @@
 """Verify a versioned Kaggle result and prepare the validation-selected export.
 
-AI assistance: OpenAI ChatGPT. See the static artifact and inference tests.
+See the static artifact and inference tests.
 """
 
 import hashlib

@@ -1,4 +1,4 @@
-"""AI assistance: OpenAI ChatGPT, 2026-11-28. Синтетические проверки §7.2."""
+"""Синтетические проверки §7.2."""
 
 import json
 import math

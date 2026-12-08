@@ -1,4 +1,3 @@
-# AI assistance: OpenAI ChatGPT, 2026-11-27 (initial repository scaffold).
 [project]
 name = "finmath-abm"
 version = "0.1.0"

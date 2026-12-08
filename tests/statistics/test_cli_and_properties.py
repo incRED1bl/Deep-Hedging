@@ -1,6 +1,6 @@
 """CLI integration tests and statistical property verification for issue #13."""
 
-# AI assistance: Antigravity (Google DeepMind). Protocol #1 and docs/metrics-and-statistics.md.
+# Protocol #1 and docs/metrics-and-statistics.md.
 
 from __future__ import annotations
 

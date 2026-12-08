@@ -1,6 +1,6 @@
 """Verify that a failed scenario keeps its evidence and its planned path can be retried."""
 
-# AI assistance: OpenAI Codex. The overflow fixture reaches the first funding operation.
+# The overflow fixture reaches the first funding operation.
 import argparse
 import json
 import subprocess

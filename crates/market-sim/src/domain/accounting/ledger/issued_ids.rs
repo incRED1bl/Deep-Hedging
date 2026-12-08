@@ -1,5 +1,5 @@
 //! Membership of all contract IDs issued by the ledger, including settled calls.
-//! AI-assisted (OpenAI Codex). Tests cover out-of-order issuance and rollback.
+//! Tests cover out-of-order issuance and rollback.
 
 use std::collections::BTreeMap;
 

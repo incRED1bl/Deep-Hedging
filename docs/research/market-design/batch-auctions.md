@@ -23,7 +23,7 @@ daily interval and equal-price allocation are separate modeling choices.
 [Auction rules](../../architecture/batch-auction.md) · [Rust clearing implementation](../../../crates/market-sim/src/domain/market/auction.rs)
 
 Contribution for issue #3 by Daniil Parfenov (`@bani2016up`).
-Drafted with OpenAI Codex. The linked sections and clearing rules were checked
+The linked sections and clearing rules were checked
 during preparation. Independent review by Lev (`@Levonidor`) and Tim (`@incRED1bl`)
 was completed in [PR #66](https://github.com/incRED1bl/Deep-Hedging/pull/66)
 (2026-12-02, merged to `main` as `b0fb545`).

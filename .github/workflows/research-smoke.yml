@@ -1,4 +1,4 @@
-# AI assistance: OpenAI Codex. This job runs the documented synthetic experiment.
+# This job runs the documented synthetic experiment.
 name: Research smoke
 
 on:

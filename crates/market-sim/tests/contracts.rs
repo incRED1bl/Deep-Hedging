@@ -178,7 +178,7 @@ fn one_step_books_actual_fill_and_expiring_call_before_roll() {
     assert!(GrossReturn::new(0.0).is_err());
 }
 
-// AI-assisted (OpenAI Codex). Each array uses the v1 field declaration order.
+// Each array uses the v1 field declaration order.
 #[test]
 fn scenario_and_nested_records_require_named_json_objects() {
     use serde_json::{Value, json};

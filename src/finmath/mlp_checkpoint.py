@@ -1,7 +1,5 @@
 """Portable inference for the two-hidden-layer hedge policy."""
 
-# AI assistance: OpenAI ChatGPT, 2026-11-28 (schema and inference implementation).
-
 import json
 import math
 from collections.abc import Iterable, Sequence

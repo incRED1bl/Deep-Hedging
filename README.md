@@ -6,6 +6,7 @@ This project compares neural and classical hedging in a simulated market where t
 In the bundled scenario, 40 agents sell 20-day European calls and hedge them by trading stock alongside 160 other traders.
 All 40 hedgers use the same policy in a given run. Reusing the seed holds external shocks fixed while allowing prices and fills to diverge.
 
+
 ```mermaid
 flowchart LR
     State["Closing price and holdings"] --> Hedge["Hedgers choose stock targets"]
@@ -111,4 +112,4 @@ uv run --no-sync pytest
 
 [Documentation index](docs/README.md) · [Team and contribution guide](CONTRIBUTING.md) · [Open issues](https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/issues) · [MIT license](LICENSE)
 
-<!-- AI assistance: OpenAI Codex. The example commands and journal fields were checked against the bundled scenario. -->
+<!-- The example commands and journal fields were checked against the bundled scenario. -->

@@ -1,6 +1,6 @@
 """Preflight a pinned, read-only Kaggle mount for training on fixed paths.
 
-AI assistance: OpenAI ChatGPT. Verified with staged synthetic releases.
+Verified with staged synthetic releases.
 """
 
 import argparse

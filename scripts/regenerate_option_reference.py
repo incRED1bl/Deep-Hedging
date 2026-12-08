@@ -1,6 +1,6 @@
 """Regenerate the finite-extreme Black–Scholes fixture with mpmath 1.3.0.
 
-AI assistance: OpenAI ChatGPT. The price oracle integrates total-volatility vega.
+The price oracle integrates total-volatility vega.
 """
 
 import argparse

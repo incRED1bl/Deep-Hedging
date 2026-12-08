@@ -1,4 +1,3 @@
-# AI assistance: OpenAI Codex (synthetic export fixture).
 import csv
 import json
 import math

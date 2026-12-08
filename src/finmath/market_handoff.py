@@ -1,6 +1,6 @@
 """Plan the #16 interactive validation and verify its transfer into the #17 freeze.
 
-AI assistance: OpenAI ChatGPT. See the static transfer and inference tests.
+See the static transfer and inference tests.
 """
 
 import argparse

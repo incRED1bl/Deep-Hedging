@@ -1,7 +1,5 @@
 """Fit and verify a portable hedge checkpoint on synthetic fixture paths."""
 
-# AI assistance: OpenAI ChatGPT, 2026-11-28 (MLP and fixture smoke implementation).
-
 import argparse
 import json
 import math

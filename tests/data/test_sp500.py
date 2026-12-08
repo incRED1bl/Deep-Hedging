@@ -1,4 +1,4 @@
-# AI assistance: OpenAI ChatGPT. Prices below are synthetic.
+# Prices below are synthetic.
 import csv
 import hashlib
 import json

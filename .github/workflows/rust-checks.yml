@@ -1,4 +1,3 @@
-# AI assistance: OpenAI Codex (documentation-only PR detection and coverage tool setup).
 name: Rust checks
 
 on:
