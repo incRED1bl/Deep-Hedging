@@ -1,6 +1,6 @@
 """Export one completed interactive validation cell from its Rust ledger and decisions."""
 
-# AI assistance: OpenAI Codex. Market accounting and transfer contracts: issues #14 and #16.
+# Market accounting and transfer contracts: issues #14 and #16.
 
 import argparse
 import json

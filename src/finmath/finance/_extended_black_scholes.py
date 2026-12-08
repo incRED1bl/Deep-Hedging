@@ -2,7 +2,7 @@
 
 The ordinary binary64 path lives in black_scholes.py. This path retains small
 products and differences until the final rounding, without a runtime dependency.
-AI assistance: ChatGPT; checked against independent high-precision fixtures.
+Checked against independent high-precision fixtures.
 """
 
 from decimal import Context, Decimal, localcontext

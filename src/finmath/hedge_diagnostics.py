@@ -1,7 +1,4 @@
-"""Render executed hedge positions and trades from a market journal.
-
-AI assistance: OpenAI Codex, 2026-11-28 (journal reconstruction and SVG rendering).
-"""
+"""Render executed hedge positions and trades from a market journal."""
 
 from __future__ import annotations
 

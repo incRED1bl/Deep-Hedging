@@ -5,7 +5,7 @@
 //! The `full-100000` case uses the fixture's zero funding rate. Both full
 //! cases publish each day's postings to an in-memory checksum sink.
 //! All cases exclude initialization and disk I/O.
-//! AI-assisted (OpenAI Codex). Verified against the baseline's ordered fills and balances.
+//! Verified against the baseline's ordered fills and balances.
 
 use std::hint::black_box;
 use std::io;

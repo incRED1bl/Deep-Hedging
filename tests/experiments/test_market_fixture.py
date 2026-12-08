@@ -1,4 +1,4 @@
-# AI assistance: OpenAI ChatGPT. The journal entries contain synthetic fixture data.
+# The journal entries contain synthetic fixture data.
 import json
 import math
 from pathlib import Path

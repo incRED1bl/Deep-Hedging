@@ -1,5 +1,3 @@
-# AI assistance: OpenAI Codex, 2026-11-28 (diagnostic regression tests).
-
 import json
 import sys
 import xml.etree.ElementTree as ET

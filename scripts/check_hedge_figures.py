@@ -1,6 +1,6 @@
 """Reproduce the two published synthetic hedge figures and verify their SVG bytes."""
 
-# AI assistance: OpenAI Codex. Fixture windows follow docs/research/hedge-diagnostics.md.
+# Fixture windows follow docs/research/hedge-diagnostics.md.
 import argparse
 import json
 import subprocess

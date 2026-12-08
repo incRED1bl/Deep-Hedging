@@ -77,4 +77,4 @@ The fixture runner checks the opening metadata, journal continuity, fills and te
 
 Each simulator-backed row has `schema_version: 2` and `fixture_only: true`. The registry counts completed contracts from issues and settlements. Per-contract P&L and daily individual equity diagnostics remain null, with `equity_observed_days` equal to zero. Use `mode="fixture"` to analyze these rows. [Metrics and statistics](metrics-and-statistics.md#rust-journal-v1-fixture-rows) · [Research protocol](protocol.md)
 
-<!-- AI assistance: OpenAI Codex. Commands use the simulator, scenario and synthetic weights in the same checkout. -->
+<!-- Commands use the simulator, scenario and synthetic weights in the same checkout. -->

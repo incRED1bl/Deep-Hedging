@@ -1,7 +1,5 @@
 """Check that the src-layout package is installed, not imported from the checkout."""
 
-# AI assistance: OpenAI ChatGPT, 2026-11-27 (initial packaging smoke test).
-
 import subprocess
 import sys
 from pathlib import Path

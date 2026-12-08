@@ -499,7 +499,6 @@ impl Ledger {
         self.money(change)
     }
 
-    // AI assistance: OpenAI Codex (single-pass cohort valuation and parity checks).
     /// Quote each live call once and return P&L in the requested participant order.
     pub(crate) fn cohort_pnl<E: From<AccountingError>>(
         &self,

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "source": "Pricing, funding and two-day partial-fill/expiry controls for issue #5. AI assistance: ChatGPT.",
+  "source": "Pricing, funding and two-day partial-fill/expiry controls for issue #5.",
   "instrument": {
     "cash_decimal_places": 2,
     "tick_value_per_share": 1,

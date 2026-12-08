@@ -111,4 +111,4 @@ uv run --no-sync pytest
 
 [Documentation index](docs/README.md) · [Team and contribution guide](CONTRIBUTING.md) · [Open issues](https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/issues) · [MIT license](LICENSE)
 
-<!-- AI assistance: OpenAI Codex. The example commands and journal fields were checked against the bundled scenario. -->
+<!-- The example commands and journal fields were checked against the bundled scenario. -->

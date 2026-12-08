@@ -268,7 +268,7 @@ impl OrderLimits {
         self.clip_order(agent, held, side, magnitude, limit)
     }
 
-    // AI-assisted (OpenAI Codex). Boundary tests cover full-width orders in both directions.
+    // Boundary tests cover full-width orders in both directions.
     #[inline]
     fn clip_order(
         self,

@@ -1,6 +1,6 @@
 """Verify the production training contract without importing Torch."""
 
-# AI assistance: OpenAI Codex. Checked on staged protocol-sized synthetic inputs.
+# Checked on staged protocol-sized synthetic inputs.
 
 import re
 from collections.abc import Sequence

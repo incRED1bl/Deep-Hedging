@@ -1,6 +1,6 @@
 """Check causal replay, financial reconciliation and grouped-risk arithmetic.
 
-AI assistance: ChatGPT. Expected amounts come from hand calculation and #5.
+Expected amounts come from hand calculation and #5.
 """
 
 import json

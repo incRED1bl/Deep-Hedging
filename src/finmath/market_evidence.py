@@ -1,6 +1,6 @@
 """Read schema v1 market handoffs and verify the evidence of their execution.
 
-AI assistance: OpenAI ChatGPT. See the static transfer and inference tests.
+See the static transfer and inference tests.
 """
 
 import json

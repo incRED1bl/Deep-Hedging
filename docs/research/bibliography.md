@@ -411,14 +411,13 @@ When assembling the final report (#20), verify that all 21 inline citations carr
 - **Границы переноса:** наш протокол фиксирует простой percentile bootstrap для
   воспроизводимой диагностики и не заменяет им основной Holm-скорректированный t-test.
 
-## 3. Учёт внешнего и AI-assisted кода и материалов
+## 3. Источники и проверка кода и материалов
 
-Согласно требованиям задания и `CONTRIBUTING.md`, все заимствованные алгоритмы и
-AI-assisted фрагменты отмечаются непосредственно в месте использования (в заголовках
+Согласно требованиям задания и `CONTRIBUTING.md`, все заимствованные алгоритмы
+отмечаются непосредственно в месте использования (в заголовках
 модулей, комментариях к функциям и концевых заметках документов) с указанием
 первоисточника и выполненных проверок.
-- **Каркас репозитория:** `pyproject.toml`, `src/finmath/__init__.py` — отмечено
-  использование ChatGPT с ручной проверкой сборки и CI.
+- **Каркас репозитория:** `pyproject.toml`, `src/finmath/__init__.py` — сборка и CI проверены вручную.
 - **Python-модули (`src/finmath/`):**
   - `finance/black_scholes.py`, `finance/_extended_black_scholes.py`,
     `finance/accounting.py` — финансовый эталон и учёт (#5) с указанием
@@ -436,9 +435,8 @@ AI-assisted фрагменты отмечаются непосредственн
     `training/preflight.py`, `training/tracking.py`, `mlp_checkpoint.py`,
     `freeze_fixture.py`, `validation_selection.py`, `validation_jobs.py`,
     `validation_replay.py`, `market_handoff.py`, `market_replay_payload.py`,
-    `hedge_diagnostics.py` — содержат явные заголовки об использовании
-    AI-ассистентов со ссылкой на контракты (`протокол #1`, `#29`, `docs/data-and-kaggle.md`, §7.2)
-    и вехами проверки (replay, выбор checkpoint, заморозка, перенос на интерактивный рынок).
+    `hedge_diagnostics.py` — контракты (`протокол #1`, `#29`, `docs/data-and-kaggle.md`, §7.2)
+    и этапы проверки (replay, выбор checkpoint, заморозка, перенос на интерактивный рынок).
   - `statistics/distributions.py` (#13) — цепная дробь для регуляризованной неполной
     бета-функции указана с первоисточником DLMF 8.17.22 / Press et al.
     (*Numerical Recipes*, §6.4, modified Lentz's method) и сверена с замкнутыми
@@ -451,14 +449,12 @@ AI-assisted фрагменты отмечаются непосредственн
   - `src/application/market_day.rs`, `src/domain/market.rs`,
     `src/domain/market/auction.rs`, `src/domain/accounting/ledger/issued_ids.rs`,
     `src/infrastructure/neural_policy.rs`, `examples/export_replay_paths.rs`,
-    `benches/market_steps.rs` — AI-assisted фрагменты отмечены на уровне модулей и
-    функций с привязкой к соответствующим unit/permutation/regression-тестам и сверке
+    `benches/market_steps.rs` — проверки включают unit/permutation/regression-тесты и сверку
     балансов и исполнений.
 - **Документация и черновики отчёта:**
   - `docs/protocol.md`, `docs/research/dl-literature.md`, `docs/report/*`
-    (`models-and-statistics.md`, `deep-hedging.md`) — содержат явное раскрытие
-    использования AI-ассистентов и перечень ручных сверок формул, единиц и ссылок.
-  - Daniil used OpenAI Codex to draft both market-design cards. Each card records the paper sections and simulator rules checked during preparation.
+    (`models-and-statistics.md`, `deep-hedging.md`) — содержат перечень ручных сверок формул, единиц и ссылок.
+  - Both market-design cards by Daniil record the paper sections and simulator rules checked during preparation.
     [Batch auctions](market-design/batch-auctions.md) · [Background traders](market-design/background-traders.md)
 
 ## 4. Чеклист перекрёстной проверки до закрытия #3

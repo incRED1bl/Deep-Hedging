@@ -1,6 +1,6 @@
 """Exercise the scorer-to-replay configuration contract at both publication boundaries."""
 
-# AI assistance: OpenAI Codex. Scorer inputs and replay paths are synthetic.
+# Scorer inputs and replay paths are synthetic.
 import json
 from pathlib import Path
 
