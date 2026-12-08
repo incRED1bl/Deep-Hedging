@@ -852,3 +852,42 @@ def test_final_cli_rejects_unfrozen_protocol(
 
     with pytest.raises(ValueError, match="issue #17 freeze"):
         cli._verify_and_load_final_manifest(tmp_path / "absent.json")
+
+
+@pytest.mark.parametrize("alias", ["identical", "parent", "symlink"])
+def test_cli_rejects_output_aliases_before_writing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], alias: str
+) -> None:
+    sqlite_path = tmp_path / "runs.sqlite"
+    rows = _build_synthetic_matrix(list(range(1000, 1006)), rng=random.Random(1))
+    _create_sqlite_db(sqlite_path, rows)
+    report = tmp_path / "report"
+    if alias == "identical":
+        markdown = report
+    elif alias == "parent":
+        (tmp_path / "nested").mkdir()
+        markdown = tmp_path / "nested" / ".." / "report"
+    else:
+        (tmp_path / "alias").symlink_to(tmp_path, target_is_directory=True)
+        markdown = tmp_path / "alias" / "report"
+    assert (
+        main(
+            [
+                "--input",
+                str(sqlite_path),
+                "--mode",
+                "fixture",
+                "--bootstrap-resamples",
+                "10",
+                "--output-json",
+                str(report),
+                "--output-markdown",
+                str(markdown),
+            ]
+        )
+        == 1
+    )
+    captured = capsys.readouterr()
+    assert "distinct paths" in captured.err
+    assert captured.out == ""
+    assert not report.exists()
