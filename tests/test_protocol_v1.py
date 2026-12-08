@@ -5,13 +5,14 @@ from __future__ import annotations
 import copy
 import json
 import re
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 
 from finmath.experiments.registry import POLICIES
 from finmath.metrics import ALLOWED_POLICIES
-from finmath.statistics import DEFAULT_COST_BPS_GRID
+from finmath.statistics import DEFAULT_COST_BPS_GRID, cli, final_protocol
 from finmath.training import preflight
 from finmath.training.replay import COMMISSION_GRID, RISK_AVERSION
 from finmath.validation_selection import BAND_WIDTHS
@@ -40,16 +41,20 @@ def _assert_governance_matches_docs(protocol: dict, doc_text: str) -> None:
     assert issue9_approved is issue9_checked
 
 
-def test_protocol_v1_governance_and_pending_approvals_match_docs() -> None:
+def test_protocol_v1_governance_and_ratified_approvals_match_docs() -> None:
     protocol = _load_protocol()
     doc_text = PROTOCOL_DOC_PATH.read_text(encoding="utf-8")
 
-    assert protocol["protocol_version"] == "1.0-draft"
-    assert protocol["status"] == "pending-team-review"
-    assert protocol["team_review_completed"] is False
-    assert protocol["dl_selection"]["approval"] == "issue-9-team-review-required"
+    assert protocol["protocol_version"] == "1.0"
+    assert protocol["status"] == "approved"
+    assert protocol["team_review_completed"] is True
+    assert protocol["dl_selection"]["approval"] == "approved"
     assert protocol["final_test_seed_manifest"]["used_for_runs"] is False
-    assert len(protocol["revisions"]) >= 3
+    assert len(protocol["revisions"]) >= 4
+
+    expected_sha256 = sha256(PROTOCOL_PATH.read_bytes()).hexdigest()
+    assert final_protocol.APPROVED_PROTOCOL_SHA256 == expected_sha256
+    assert cli.APPROVED_PROTOCOL_SHA256 == expected_sha256
 
     _assert_governance_matches_docs(protocol, doc_text)
 
@@ -58,26 +63,28 @@ def test_protocol_v1_governance_mismatch_fails() -> None:
     protocol = _load_protocol()
     doc_text = PROTOCOL_DOC_PATH.read_text(encoding="utf-8")
 
-    doc_team_checked = doc_text.replace("- [ ] Тим/Лев рассмотрели", "- [x] Тим/Лев рассмотрели", 1)
-    assert doc_team_checked != doc_text
+    doc_team_unchecked = doc_text.replace(
+        "- [x] Тим/Лев рассмотрели", "- [ ] Тим/Лев рассмотрели", 1
+    )
+    assert doc_team_unchecked != doc_text
     with pytest.raises(AssertionError):
-        _assert_governance_matches_docs(protocol, doc_team_checked)
+        _assert_governance_matches_docs(protocol, doc_team_unchecked)
 
-    doc_issue9_checked = doc_text.replace("- [ ] #9 приняла", "- [x] #9 приняла", 1)
-    assert doc_issue9_checked != doc_text
+    doc_issue9_unchecked = doc_text.replace("- [x] #9 приняла", "- [ ] #9 приняла", 1)
+    assert doc_issue9_unchecked != doc_text
     with pytest.raises(AssertionError):
-        _assert_governance_matches_docs(protocol, doc_issue9_checked)
+        _assert_governance_matches_docs(protocol, doc_issue9_unchecked)
 
-    json_team_approved = copy.deepcopy(protocol)
-    json_team_approved["status"] = "approved"
-    json_team_approved["team_review_completed"] = True
+    json_team_pending = copy.deepcopy(protocol)
+    json_team_pending["status"] = "pending-team-review"
+    json_team_pending["team_review_completed"] = False
     with pytest.raises(AssertionError):
-        _assert_governance_matches_docs(json_team_approved, doc_text)
+        _assert_governance_matches_docs(json_team_pending, doc_text)
 
-    json_issue9_approved = copy.deepcopy(protocol)
-    json_issue9_approved["dl_selection"]["approval"] = "approved"
+    json_issue9_pending = copy.deepcopy(protocol)
+    json_issue9_pending["dl_selection"]["approval"] = "issue-9-team-review-required"
     with pytest.raises(AssertionError):
-        _assert_governance_matches_docs(json_issue9_approved, doc_text)
+        _assert_governance_matches_docs(json_issue9_pending, doc_text)
 
 
 def test_protocol_v1_design_dimensions() -> None:
