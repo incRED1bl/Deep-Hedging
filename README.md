@@ -6,6 +6,7 @@ This project compares neural and classical hedging in a simulated market where t
 In the bundled scenario, 40 agents sell 20-day European calls and hedge them by trading stock alongside 160 other traders.
 All 40 hedgers use the same policy in a given run. Reusing the seed holds external shocks fixed while allowing prices and fills to diverge.
 
+
 ```mermaid
 flowchart LR
     State["Closing price and holdings"] --> Hedge["Hedgers choose stock targets"]
