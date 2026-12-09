@@ -891,3 +891,85 @@ def test_cli_rejects_output_aliases_before_writing(
     assert "distinct paths" in captured.err
     assert captured.out == ""
     assert not report.exists()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_cli_rejects_nested_outputs_without_creating_files(tmp_path, capsys, reverse):
+    out = tmp_path / "out"
+    out.mkdir()
+    paths = [out / "report", out / "report" / "nested"]
+    if reverse:
+        paths.reverse()
+    assert (
+        main(
+            [
+                "--input",
+                str(tmp_path / "unused.sqlite"),
+                "--mode",
+                "fixture",
+                "--output-json",
+                str(paths[0]),
+                "--output-markdown",
+                str(paths[1]),
+            ]
+        )
+        == 1
+    )
+    assert "without nesting" in capsys.readouterr().err
+    assert list(out.iterdir()) == []
+
+
+@pytest.mark.parametrize("parent_loop", [False, True])
+def test_cli_handles_output_symlink_loop(tmp_path, capsys, parent_loop):
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    out = tmp_path / "out"
+    out.mkdir()
+    assert (
+        main(
+            [
+                "--input",
+                str(tmp_path / "unused.sqlite"),
+                "--mode",
+                "fixture",
+                "--output-json",
+                str(out / "report"),
+                "--output-markdown",
+                str(loop / "report" if parent_loop else loop),
+            ]
+        )
+        == 1
+    )
+    assert "error:" in capsys.readouterr().err
+    assert list(out.iterdir()) == []
+
+
+def test_cli_rejects_case_aliases_on_destination_filesystem(tmp_path, capsys):
+    if not cli._case_insensitive_directory(tmp_path):
+        pytest.skip("destination filesystem distinguishes case")
+    out = tmp_path / "out"
+    out.mkdir()
+    assert (
+        main(
+            [
+                "--input",
+                str(tmp_path / "unused.sqlite"),
+                "--mode",
+                "fixture",
+                "--output-json",
+                str(out / "report"),
+                "--output-markdown",
+                str(out / "REPORT"),
+            ]
+        )
+        == 1
+    )
+    assert "distinct paths" in capsys.readouterr().err
+    assert list(out.iterdir()) == []
+
+
+def test_case_sensitive_destinations_allow_distinct_case_paths(tmp_path):
+    if cli._case_insensitive_directory(tmp_path):
+        pytest.skip("destination filesystem ignores case")
+    cli._check_output_paths(tmp_path / "report", tmp_path / "REPORT")
+    assert list(tmp_path.iterdir()) == []

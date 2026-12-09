@@ -449,6 +449,30 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _case_insensitive_directory(path: Path) -> bool:
+    while not path.exists():
+        path = path.parent
+    with NamedTemporaryFile(prefix=".report-case-", dir=path) as probe:
+        name = Path(probe.name)
+        return name.with_name(name.name.upper()).exists()
+
+
+def _check_output_paths(first: Path, second: Path) -> None:
+    try:
+        first, second = first.resolve(), second.resolve()
+    except RuntimeError as error:
+        raise ValueError(f"cannot resolve output paths: {error}") from error
+    first_parts, second_parts = first.parts, second.parts
+    common = min(len(first_parts), len(second_parts))
+    overlaps = first_parts[:common] == second_parts[:common]
+    folded_first = tuple(part.casefold() for part in first_parts)
+    folded_second = tuple(part.casefold() for part in second_parts)
+    if not overlaps and folded_first[:common] == folded_second[:common]:
+        overlaps = _case_insensitive_directory(first.parent)
+    if overlaps:
+        raise ValueError("JSON and Markdown outputs must use distinct paths without nesting")
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point returning 0 on success and 1 on validation or I/O errors."""
     parser = _build_parser()
@@ -458,16 +482,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.mode == "final" and args.expected_seeds is None:
             raise ValueError("--expected-seeds is required when --mode is 'final'")
 
-        if (
-            args.output_json is not None
-            and args.output_markdown is not None
-            and args.output_json.resolve() == args.output_markdown.resolve()
-        ):
-            raise ValueError("JSON and Markdown outputs must use distinct paths")
-
         for out_path in (args.output_json, args.output_markdown):
             if out_path is not None and (out_path.exists() or out_path.is_symlink()):
                 raise FileExistsError(f"refusing to overwrite existing output file: {out_path}")
+        if args.output_json is not None and args.output_markdown is not None:
+            _check_output_paths(args.output_json, args.output_markdown)
 
         protocol_sha256: str | None = None
         manifest_sha256: str | None = None
