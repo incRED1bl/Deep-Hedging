@@ -21,6 +21,7 @@ import json
 import os
 import sqlite3
 import sys
+import unicodedata
 from collections.abc import Mapping, Sequence
 from contextlib import closing
 from pathlib import Path
@@ -449,12 +450,18 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _case_insensitive_directory(path: Path) -> bool:
+def _directory_aliases(path: Path, first: str, second: str) -> bool:
     while not path.exists():
         path = path.parent
-    with NamedTemporaryFile(prefix=".report-case-", dir=path) as probe:
+    prefix = f".report-{first}-"
+    with NamedTemporaryFile(prefix=prefix, dir=path) as probe:
         name = Path(probe.name)
-        return name.with_name(name.name.upper()).exists()
+        alias = f".report-{second}-" + name.name[len(prefix) :]
+        return name.with_name(alias).exists()
+
+
+def _case_insensitive_directory(path: Path) -> bool:
+    return _directory_aliases(path, "a", "A")
 
 
 def _check_output_paths(first: Path, second: Path) -> None:
@@ -465,10 +472,18 @@ def _check_output_paths(first: Path, second: Path) -> None:
     first_parts, second_parts = first.parts, second.parts
     common = min(len(first_parts), len(second_parts))
     overlaps = first_parts[:common] == second_parts[:common]
-    folded_first = tuple(part.casefold() for part in first_parts)
-    folded_second = tuple(part.casefold() for part in second_parts)
-    if not overlaps and folded_first[:common] == folded_second[:common]:
-        overlaps = _case_insensitive_directory(first.parent)
+    normalized_first = tuple(unicodedata.normalize("NFC", part).casefold() for part in first_parts)
+    normalized_second = tuple(
+        unicodedata.normalize("NFC", part).casefold() for part in second_parts
+    )
+    if not overlaps and normalized_first[:common] == normalized_second[:common]:
+        if _directory_aliases(first.parent, "\u00e9", "e\u0301"):
+            first_parts = tuple(unicodedata.normalize("NFC", part) for part in first_parts)
+            second_parts = tuple(unicodedata.normalize("NFC", part) for part in second_parts)
+        if _case_insensitive_directory(first.parent):
+            first_parts = tuple(part.casefold() for part in first_parts)
+            second_parts = tuple(part.casefold() for part in second_parts)
+        overlaps = first_parts[:common] == second_parts[:common]
     if overlaps:
         raise ValueError("JSON and Markdown outputs must use distinct paths without nesting")
 

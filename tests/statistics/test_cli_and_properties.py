@@ -973,3 +973,41 @@ def test_case_sensitive_destinations_allow_distinct_case_paths(tmp_path):
         pytest.skip("destination filesystem ignores case")
     cli._check_output_paths(tmp_path / "report", tmp_path / "REPORT")
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("nested", [False, True])
+def test_cli_rejects_unicode_aliases_without_writing(tmp_path, capsys, reverse, nested):
+    if not cli._directory_aliases(tmp_path, "\u00e9", "e\u0301"):
+        pytest.skip("destination filesystem distinguishes Unicode normalization")
+    out = tmp_path / "out"
+    out.mkdir()
+    paths = [out / "report-\u00e9", out / "report-e\u0301"]
+    if nested:
+        paths[1] = paths[1] / "nested"
+    if reverse:
+        paths.reverse()
+    assert (
+        main(
+            [
+                "--input",
+                str(tmp_path / "unused.sqlite"),
+                "--mode",
+                "fixture",
+                "--output-json",
+                str(paths[0]),
+                "--output-markdown",
+                str(paths[1]),
+            ]
+        )
+        == 1
+    )
+    assert "distinct paths" in capsys.readouterr().err
+    assert list(out.iterdir()) == []
+
+
+def test_normalization_sensitive_destinations_allow_distinct_unicode_paths(tmp_path):
+    if cli._directory_aliases(tmp_path, "\u00e9", "e\u0301"):
+        pytest.skip("destination filesystem ignores Unicode normalization")
+    cli._check_output_paths(tmp_path / "report-\u00e9", tmp_path / "report-e\u0301")
+    assert list(tmp_path.iterdir()) == []
