@@ -19,10 +19,12 @@ from finmath.market_evidence import (
     build_market_plan,
     encode_evidence,
     parse_evidence_object,
+    read_evidence_file,
     read_handoff,
     read_release_provenance,
+    sha256_bytes,
 )
-from finmath.market_source import SOURCE_NAME, write_market_source
+from finmath.market_source import CELL_DIRECTORY, SOURCE_NAME, source_rows, write_market_source
 from finmath.training.preflight import preflight_training_release
 
 CELL_FILES = ("config.json", "source.json", "run.json", "actions.json")
@@ -79,6 +81,24 @@ def run_cell(args: argparse.Namespace, cell: dict) -> None:
         stage.rename(destination)
 
 
+def verify_build(args: argparse.Namespace, source_commit: str) -> dict:
+    pin = parse_evidence_object(
+        read_evidence_file(args.build_pin, args.build_pin_sha256), args.build_pin.name
+    )
+    if pin["source_commit"] != source_commit:
+        raise ValueError("pinned build source commit differs from the validation plan")
+    digest = sha256_file(args.executable)
+    if digest != pin["executable_sha256"]:
+        raise ValueError("executable SHA256 differs from the pinned build")
+    build = _read_build_info(args.executable)
+    _validate_build_info(build)
+    if build["profile"]["base"] != "release" or build["profile"]["debug_assertions"]:
+        raise ValueError("market validation requires a release build without debug assertions")
+    if build != pin["build"]:
+        raise ValueError("executable build info differs from the pinned build")
+    return {"source_commit": source_commit, "executable_sha256": digest, "build": build}
+
+
 def verify_inputs(args: argparse.Namespace) -> tuple[dict, dict]:
     _, files = read_handoff(args.handoff, args.handoff_sha256)
     plan = parse_evidence_object(files["market-plan.json"], "market-plan.json")
@@ -92,59 +112,75 @@ def verify_inputs(args: argparse.Namespace) -> tuple[dict, dict]:
         raise ValueError("validation plan and pinned release differ")
     if plan != build_market_plan(config, selection, provenance):
         raise ValueError("handoff does not contain the complete protocol validation plan")
-    build = _read_build_info(args.executable)
-    _validate_build_info(build)
+    build = verify_build(args, provenance["market_source_commit"])
     return plan, {
         "handoff_sha256": args.handoff_sha256,
         "plan_sha256": sha256_file(args.handoff / "market-plan.json"),
-        "source_commit": provenance["market_source_commit"],
-        "executable_sha256": sha256_file(args.executable),
         "provenance": provenance,
-        "build": build,
+        **build,
     }
 
 
-def publish(args: argparse.Namespace, cells: list[dict], identity: dict) -> str:
-    destination = args.work / "matrix"
-    with TemporaryDirectory(dir=args.work) as temp:
+def source_header(identity: dict) -> dict:
+    header_keys = ("source_commit", "plan_sha256", "executable_sha256")
+    return {key: identity[key] for key in header_keys} | {
+        "purpose": "interactive_market_runner_source",
+        "split": "validation",
+        "fixture_only": False,
+        "final_test_included": False,
+    }
+
+
+def matrix_files(directories: list[Path], identity: dict, source_pin: str) -> dict[str, bytes]:
+    runs = [load_object(directory / "run.json") for directory in directories]
+    actions = [
+        action
+        for directory in directories
+        for action in load_object(directory / "actions.json")["records"]
+    ]
+    provenance = identity | {
+        "market_source_sha256": source_pin,
+        "cells": len(runs),
+        "negative_pnl_cells": sum(row["metrics"]["net_pnl_per_hedger"] < 0 for row in runs),
+    }
+    return {
+        "runs.json": encode_evidence({"runs": runs}),
+        "actions.json": encode_evidence({"records": actions}),
+        "provenance.json": encode_evidence(provenance),
+    }
+
+
+def publish(destination: Path, directories: list[Path], identity: dict) -> str:
+    with TemporaryDirectory(dir=destination.parent) as temp:
         draft = Path(temp) / "matrix"
         draft.mkdir()
-        directories = [args.work / "cells" / cell["scenario_id"] for cell in cells]
-        header_keys = ("source_commit", "plan_sha256", "executable_sha256")
-        header = {key: identity[key] for key in header_keys}
         source_pin = write_market_source(
             draft / "source",
-            header
-            | {
-                "purpose": "interactive_market_runner_source",
-                "split": "validation",
-                "fixture_only": False,
-                "final_test_included": False,
-            },
+            source_header(identity),
             (load_object(directory / "source.json") for directory in directories),
         )
-        runs = [load_object(directory / "run.json") for directory in directories]
-        actions = [
-            action
-            for directory in directories
-            for action in load_object(directory / "actions.json")["records"]
-        ]
-        (draft / "runs.json").write_bytes(encode_evidence({"runs": runs}))
-        (draft / "actions.json").write_bytes(encode_evidence({"records": actions}))
-        (draft / "provenance.json").write_bytes(
-            encode_evidence(
-                identity
-                | {
-                    "market_source_sha256": source_pin,
-                    "cells": len(runs),
-                    "negative_pnl_cells": sum(
-                        row["metrics"]["net_pnl_per_hedger"] < 0 for row in runs
-                    ),
-                }
-            )
-        )
+        for name, data in matrix_files(directories, identity, source_pin).items():
+            (draft / name).write_bytes(data)
         draft.rename(destination)
     return source_pin
+
+
+def verify_publication(matrix: Path, directories: list[Path], identity: dict) -> str:
+    source = matrix / "source"
+    data = read_evidence_file(source / SOURCE_NAME)
+    digest = sha256_bytes(data)
+    index = parse_evidence_object(data, SOURCE_NAME)
+    header = {key: value for key, value in index.items() if key != "runs"}
+    if header != source_header(identity) | {"schema_version": 2}:
+        raise ValueError("published market source provenance differs from the run")
+    rows = source_rows(index, source / CELL_DIRECTORY)
+    for row, directory in zip(rows, directories, strict=True):
+        if row != load_object(directory / "source.json"):
+            raise ValueError(f"{directory.name}: published source differs from the completed cell")
+    for name, expected in matrix_files(directories, identity, digest).items():
+        if read_evidence_file(matrix / name) != expected:
+            raise ValueError(f"published {name} differs from the completed cells")
+    return digest
 
 
 def run_matrix(args: argparse.Namespace) -> int:
@@ -201,14 +237,11 @@ def run_matrix(args: argparse.Namespace) -> int:
             if sha256_file(args.executable) != identity["executable_sha256"]:
                 raise ValueError("market executable changed before the matrix was published")
             matrix = args.work / "matrix"
+            directories = [args.work / "cells" / cell["scenario_id"] for cell in cells]
             if matrix.exists():
-                provenance = load_object(matrix / "provenance.json")
-                digest = provenance["market_source_sha256"]
-                if sha256_file(matrix / "source" / SOURCE_NAME) != digest:
-                    raise ValueError("published market source index differs from its pin")
-                summary["market_source_sha256"] = digest
+                summary["market_source_sha256"] = verify_publication(matrix, directories, identity)
             else:
-                summary["market_source_sha256"] = publish(args, cells, identity)
+                summary["market_source_sha256"] = publish(matrix, directories, identity)
         with (args.work / "attempts.jsonl").open("a") as log:
             log.write(json.dumps(summary, allow_nan=False) + "\n")
         print(json.dumps(summary, allow_nan=False), flush=True)
@@ -217,9 +250,10 @@ def run_matrix(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("handoff", "release", "dataset-pin", "executable", "work"):
+    for name in ("handoff", "release", "dataset-pin", "executable", "build-pin", "work"):
         parser.add_argument(f"--{name}", type=lambda p: Path(p).resolve(), required=True)
     parser.add_argument("--handoff-sha256", required=True)
+    parser.add_argument("--build-pin-sha256", required=True)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--limit", type=int, help="run only the first N validation cells")
     args = parser.parse_args()

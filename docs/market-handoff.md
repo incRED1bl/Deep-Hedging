@@ -55,12 +55,18 @@ The exporter checks the cell against the handoff contract and replays its sample
 
 Build `run_scenario` in release mode from the plan's `market_source_commit`. Use the
 versioned train/validation release and its independent pin to check the plan inputs.
+Obtain the build record and its SHA256 from the producer who verified the checkout
+and compiled it. The JSON record has `source_commit`, `executable_sha256` and
+`build`. Use the full Git SHA, the SHA256 of `run_scenario` and the JSON object
+from `run_scenario --build-info`, respectively. The runner checks them before it
+executes validation cells.
 
 ```bash
 uv run --locked --group release python scripts/run_market_validation.py \
   --handoff "$HANDOFF" --handoff-sha256 "$HANDOFF_SHA256" \
   --release "$RELEASE" --dataset-pin "$DATASET_PIN" \
-  --executable "$RUN_SCENARIO" --work "$VALIDATION_WORK" --workers 4
+  --executable "$RUN_SCENARIO" --build-pin "$BUILD_PIN" \
+  --build-pin-sha256 "$BUILD_PIN_SHA256" --work "$VALIDATION_WORK" --workers 4
 ```
 
 Repeat the command with the same work directory to resume. The runner checks the
@@ -68,7 +74,9 @@ plan, executable, and completed cell receipts, including their journal hashes,
 before skipping completed cells. `--limit N` runs the first N cells for a pilot and
 leaves the same work directory ready for the full run. Each failed cell records its
 reason in `attempts.jsonl` and can be retried in a fresh staging directory. A
-completed cell with economic losses remains in the matrix.
+completed cell with economic losses remains in the matrix. If the matrix already
+exists, resume also checks every published source row, run metric and action
+against the completed cells.
 
 After all 1,000 cells complete, `matrix/source/` contains the pinned source index
 and its cell directory. `matrix/` also contains the run metrics, original sampled
