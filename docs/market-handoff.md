@@ -74,7 +74,8 @@ After all 1,000 cells complete, `matrix/source/` contains the pinned source inde
 and its cell directory. `matrix/` also contains the run metrics, original sampled
 actions and provenance. The journals remain in `cells/` for the producer's audit.
 
-For figures, add `--figure-window HEDGER_ID FIRST_STEP LAST_STEP` for each window in the cell.
+The matrix runner retains the example figure window below. To retain other windows,
+pass `--figure-window HEDGER_ID FIRST_STEP LAST_STEP` to the single-cell exporter.
 Use the same hedger and inclusive close bounds as `figure_windows` in the report.
 For example, `--figure-window 160 500 520` retains decisions from close 500 through close 519.
 Close 500 is the opening balance for the observed window. A later starting close also needs the
