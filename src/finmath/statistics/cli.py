@@ -36,6 +36,7 @@ from finmath.statistics.analysis import (
     DEFAULT_C0_BPS,
     DEFAULT_CI_LEVEL,
     ConfidenceInterval,
+    DescriptiveContrastRow,
     ProtocolAnalysisResult,
     analyze_protocol_matrix,
 )
@@ -280,6 +281,27 @@ def _format_ci(ci: ConfidenceInterval | None) -> str:
     return f"[{ci.lower:.6g}, {ci.upper:.6g}]"
 
 
+def _contrast_table(
+    rows: Sequence[DescriptiveContrastRow], *, mark_degenerate: bool = False
+) -> list[str]:
+    lines = [
+        "| Metric | Comparator | Cost (bps) | Pairs (complete/total) | "
+        "Estimate | Rel. Change | Bootstrap CI |",
+        "| --- | --- | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for row in rows:
+        ci = row.bootstrap_ci
+        interval = _format_ci(ci)
+        if mark_degenerate and ci is not None and ci.degenerate:
+            interval = f"{_format_float(ci.lower)} (degenerate)"
+        lines.append(
+            f"| {row.metric} | {row.comparator} | {row.cost_bps} | "
+            f"{row.n_complete_pairs}/{row.n_seeds} | {_format_float(row.estimate)} | "
+            f"{_format_float(row.relative_change)} | {interval} |"
+        )
+    return lines
+
+
 def _render_markdown(result: ProtocolAnalysisResult) -> str:
     to_markdown = getattr(result, "to_markdown", None)
     if callable(to_markdown):
@@ -323,32 +345,27 @@ def _render_markdown(result: ProtocolAnalysisResult) -> str:
         )
 
     if result.descriptive_contrasts:
+        lines.extend(["", "## Descriptive Contrasts", ""])
+        lines.extend(_contrast_table(result.descriptive_contrasts))
+    if result.failure_contrasts:
+        treatment = result.failure_contrasts[0].treatment
         lines.extend(
             [
                 "",
-                "## Descriptive Contrasts",
+                "## Failure Diagnostics",
                 "",
-                "| Metric | Comparator | Cost (bps) | Pairs (complete/total) | "
-                "Estimate | Rel. Change | Bootstrap CI |",
-                "| --- | --- | ---: | ---: | ---: | ---: | --- |",
+                f"Each estimate averages paired differences (`{treatment}` minus comparator) "
+                "over equally weighted market seeds.",
+                "Tail loss is the mean normalized shortfall across the worst 5% of completed "
+                "contracts in each run, rounding the count up.",
+                f"The seed-block bootstrap gives marginal {100 * result.ci_level:.6g}% intervals. "
+                "A degenerate point has no coverage guarantee.",
+                "A missing pair makes the estimate and interval NA. "
+                "Relative change is also NA when the comparator mean is zero.",
+                "",
             ]
         )
-        for row in result.descriptive_contrasts:
-            lines.append(
-                "| "
-                + " | ".join(
-                    [
-                        row.metric,
-                        row.comparator,
-                        str(row.cost_bps),
-                        f"{row.n_complete_pairs}/{row.n_seeds}",
-                        _format_float(row.estimate),
-                        _format_float(row.relative_change),
-                        _format_ci(row.bootstrap_ci),
-                    ]
-                )
-                + " |"
-            )
+        lines.extend(_contrast_table(result.failure_contrasts, mark_degenerate=True))
 
     lines.append("")
     return "\n".join(lines)
