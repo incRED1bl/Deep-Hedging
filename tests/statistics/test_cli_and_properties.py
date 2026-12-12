@@ -852,3 +852,162 @@ def test_final_cli_rejects_unfrozen_protocol(
 
     with pytest.raises(ValueError, match="issue #17 freeze"):
         cli._verify_and_load_final_manifest(tmp_path / "absent.json")
+
+
+@pytest.mark.parametrize("alias", ["identical", "parent", "symlink"])
+def test_cli_rejects_output_aliases_before_writing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], alias: str
+) -> None:
+    sqlite_path = tmp_path / "runs.sqlite"
+    rows = _build_synthetic_matrix(list(range(1000, 1006)), rng=random.Random(1))
+    _create_sqlite_db(sqlite_path, rows)
+    report = tmp_path / "report"
+    if alias == "identical":
+        markdown = report
+    elif alias == "parent":
+        (tmp_path / "nested").mkdir()
+        markdown = tmp_path / "nested" / ".." / "report"
+    else:
+        (tmp_path / "alias").symlink_to(tmp_path, target_is_directory=True)
+        markdown = tmp_path / "alias" / "report"
+    assert (
+        main(
+            [
+                "--input",
+                str(sqlite_path),
+                "--mode",
+                "fixture",
+                "--bootstrap-resamples",
+                "10",
+                "--output-json",
+                str(report),
+                "--output-markdown",
+                str(markdown),
+            ]
+        )
+        == 1
+    )
+    captured = capsys.readouterr()
+    assert "distinct paths" in captured.err
+    assert captured.out == ""
+    assert not report.exists()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_cli_rejects_nested_outputs_without_creating_files(tmp_path, capsys, reverse):
+    out = tmp_path / "out"
+    out.mkdir()
+    paths = [out / "report", out / "report" / "nested"]
+    if reverse:
+        paths.reverse()
+    assert (
+        main(
+            [
+                "--input",
+                str(tmp_path / "unused.sqlite"),
+                "--mode",
+                "fixture",
+                "--output-json",
+                str(paths[0]),
+                "--output-markdown",
+                str(paths[1]),
+            ]
+        )
+        == 1
+    )
+    assert "without nesting" in capsys.readouterr().err
+    assert list(out.iterdir()) == []
+
+
+@pytest.mark.parametrize("parent_loop", [False, True])
+def test_cli_handles_output_symlink_loop(tmp_path, capsys, parent_loop):
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    out = tmp_path / "out"
+    out.mkdir()
+    assert (
+        main(
+            [
+                "--input",
+                str(tmp_path / "unused.sqlite"),
+                "--mode",
+                "fixture",
+                "--output-json",
+                str(out / "report"),
+                "--output-markdown",
+                str(loop / "report" if parent_loop else loop),
+            ]
+        )
+        == 1
+    )
+    assert "error:" in capsys.readouterr().err
+    assert list(out.iterdir()) == []
+
+
+def test_cli_rejects_case_aliases_on_destination_filesystem(tmp_path, capsys):
+    if not cli._case_insensitive_directory(tmp_path):
+        pytest.skip("destination filesystem distinguishes case")
+    out = tmp_path / "out"
+    out.mkdir()
+    assert (
+        main(
+            [
+                "--input",
+                str(tmp_path / "unused.sqlite"),
+                "--mode",
+                "fixture",
+                "--output-json",
+                str(out / "report"),
+                "--output-markdown",
+                str(out / "REPORT"),
+            ]
+        )
+        == 1
+    )
+    assert "distinct paths" in capsys.readouterr().err
+    assert list(out.iterdir()) == []
+
+
+def test_case_sensitive_destinations_allow_distinct_case_paths(tmp_path):
+    if cli._case_insensitive_directory(tmp_path):
+        pytest.skip("destination filesystem ignores case")
+    cli._check_output_paths(tmp_path / "report", tmp_path / "REPORT")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("nested", [False, True])
+def test_cli_rejects_unicode_aliases_without_writing(tmp_path, capsys, reverse, nested):
+    if not cli._directory_aliases(tmp_path, "\u00e9", "e\u0301"):
+        pytest.skip("destination filesystem distinguishes Unicode normalization")
+    out = tmp_path / "out"
+    out.mkdir()
+    paths = [out / "report-\u00e9", out / "report-e\u0301"]
+    if nested:
+        paths[1] = paths[1] / "nested"
+    if reverse:
+        paths.reverse()
+    assert (
+        main(
+            [
+                "--input",
+                str(tmp_path / "unused.sqlite"),
+                "--mode",
+                "fixture",
+                "--output-json",
+                str(paths[0]),
+                "--output-markdown",
+                str(paths[1]),
+            ]
+        )
+        == 1
+    )
+    assert "distinct paths" in capsys.readouterr().err
+    assert list(out.iterdir()) == []
+
+
+def test_normalization_sensitive_destinations_allow_distinct_unicode_paths(tmp_path):
+    if cli._directory_aliases(tmp_path, "\u00e9", "e\u0301"):
+        pytest.skip("destination filesystem ignores Unicode normalization")
+    cli._check_output_paths(tmp_path / "report-\u00e9", tmp_path / "report-e\u0301")
+    assert list(tmp_path.iterdir()) == []

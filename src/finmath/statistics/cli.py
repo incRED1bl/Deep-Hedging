@@ -21,6 +21,7 @@ import json
 import os
 import sqlite3
 import sys
+import unicodedata
 from collections.abc import Mapping, Sequence
 from contextlib import closing
 from pathlib import Path
@@ -449,6 +450,44 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _directory_aliases(path: Path, first: str, second: str) -> bool:
+    while not path.exists():
+        path = path.parent
+    prefix = f".report-{first}-"
+    with NamedTemporaryFile(prefix=prefix, dir=path) as probe:
+        name = Path(probe.name)
+        alias = f".report-{second}-" + name.name[len(prefix) :]
+        return name.with_name(alias).exists()
+
+
+def _case_insensitive_directory(path: Path) -> bool:
+    return _directory_aliases(path, "a", "A")
+
+
+def _check_output_paths(first: Path, second: Path) -> None:
+    try:
+        first, second = first.resolve(), second.resolve()
+    except RuntimeError as error:
+        raise ValueError(f"cannot resolve output paths: {error}") from error
+    first_parts, second_parts = first.parts, second.parts
+    common = min(len(first_parts), len(second_parts))
+    overlaps = first_parts[:common] == second_parts[:common]
+    normalized_first = tuple(unicodedata.normalize("NFC", part).casefold() for part in first_parts)
+    normalized_second = tuple(
+        unicodedata.normalize("NFC", part).casefold() for part in second_parts
+    )
+    if not overlaps and normalized_first[:common] == normalized_second[:common]:
+        if _directory_aliases(first.parent, "\u00e9", "e\u0301"):
+            first_parts = tuple(unicodedata.normalize("NFC", part) for part in first_parts)
+            second_parts = tuple(unicodedata.normalize("NFC", part) for part in second_parts)
+        if _case_insensitive_directory(first.parent):
+            first_parts = tuple(part.casefold() for part in first_parts)
+            second_parts = tuple(part.casefold() for part in second_parts)
+        overlaps = first_parts[:common] == second_parts[:common]
+    if overlaps:
+        raise ValueError("JSON and Markdown outputs must use distinct paths without nesting")
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point returning 0 on success and 1 on validation or I/O errors."""
     parser = _build_parser()
@@ -461,6 +500,8 @@ def main(argv: list[str] | None = None) -> int:
         for out_path in (args.output_json, args.output_markdown):
             if out_path is not None and (out_path.exists() or out_path.is_symlink()):
                 raise FileExistsError(f"refusing to overwrite existing output file: {out_path}")
+        if args.output_json is not None and args.output_markdown is not None:
+            _check_output_paths(args.output_json, args.output_markdown)
 
         protocol_sha256: str | None = None
         manifest_sha256: str | None = None
