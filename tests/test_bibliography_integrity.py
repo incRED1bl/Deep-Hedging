@@ -195,45 +195,41 @@ def _assert_all_sources_cited_in_reports(
 
 
 def test_all_sources_cited_inline_in_report_drafts() -> None:
-    """Verify every [B1]..[B21] source is cited inline in at least one docs/report/*.md file."""
-    text = BIBLIOGRAPHY_PATH.read_text(encoding="utf-8")
-    cards = _parse_cards(text)
+    """Check the four source chapters independently of the assembled study."""
+    cards = _parse_cards(BIBLIOGRAPHY_PATH.read_text(encoding="utf-8"))
+    chapters = ("data-and-calibration", "market-simulator", "models-and-statistics", "deep-hedging")
     report_texts = {
-        path.name: path.read_text(encoding="utf-8") for path in sorted(REPORT_DIR.glob("*.md"))
+        name: (REPORT_DIR / f"{name}.md").read_text(encoding="utf-8") for name in chapters
     }
-    assert report_texts, "Expected at least one report draft in docs/report/*.md"
     _assert_all_sources_cited_in_reports(cards, report_texts)
 
 
-def test_unused_reference_definition_does_not_count_as_citation() -> None:
-    """Removing inline Cao citation while keeping [cao] ref definition must fail."""
+def test_study_cites_every_card_and_links_the_matching_source() -> None:
+    """Require both in-text citations and a linked reference for every cited work."""
     cards = _parse_cards(BIBLIOGRAPHY_PATH.read_text(encoding="utf-8"))
-    report_texts = {
-        path.name: path.read_text(encoding="utf-8") for path in sorted(REPORT_DIR.glob("*.md"))
-    }
-    original = report_texts["deep-hedging.md"]
-    assert "[Cao et al. (2021)][cao]" in original
-    report_texts["deep-hedging.md"] = original.replace("[Cao et al. (2021)][cao]", "источник")
-    assert "[cao]: https://doi.org/10.3905/jfds.2020.1.052" in report_texts["deep-hedging.md"]
+    study, _ = _split_prose_and_ref_defs((REPORT_DIR / "study.md").read_text(encoding="utf-8"))
+    body, _, sources = study.partition("\n## Источники\n")
+    groups = re.findall(r"\[(B\d+(?:, B\d+)*)\]", body)
+    cited = {int(label[1:]) for group in groups for label in group.split(", ")}
+    assert cited == set(cards)
+    references = re.findall(r"^- \[B(\d+)\] (.+)$", sources, re.MULTILINE)
+    assert [int(number) for number, _ in references] == list(cards)
+    for number, reference in references:
+        links = set(MARKDOWN_LINK_RE.findall(reference))
+        assert links.intersection(MARKDOWN_LINK_RE.findall(cards[int(number)])), reference
 
-    with pytest.raises(AssertionError, match=r"\[B15\]"):
-        _assert_all_sources_cited_in_reports(cards, report_texts)
 
-
-def test_html_commented_citation_does_not_count() -> None:
-    """Wrapping an inline citation in an HTML comment must not satisfy citation checks."""
+@pytest.mark.parametrize("replacement", ["источник", "<!-- [Cao et al. (2021)][cao] -->"])
+def test_unused_or_commented_reference_does_not_count(replacement: str) -> None:
+    """Another chapter citing Cao must not mask a missing citation in the DL chapter."""
     cards = _parse_cards(BIBLIOGRAPHY_PATH.read_text(encoding="utf-8"))
-    report_texts = {
-        path.name: path.read_text(encoding="utf-8") for path in sorted(REPORT_DIR.glob("*.md"))
-    }
-    original = report_texts["deep-hedging.md"]
-    assert "[Cao et al. (2021)][cao]" in original
-    report_texts["deep-hedging.md"] = original.replace(
-        "[Cao et al. (2021)][cao]", "<!-- [Cao et al. (2021)][cao] -->"
-    )
-
+    chapter = REPORT_DIR / "deep-hedging.md"
+    original = chapter.read_text(encoding="utf-8")
+    _assert_all_sources_cited_in_reports({15: cards[15]}, {chapter.name: original})
+    mutated = original.replace("[Cao et al. (2021)][cao]", replacement)
+    assert "[cao]: https://doi.org/10.3905/jfds.2020.1.052" in mutated
     with pytest.raises(AssertionError, match=r"\[B15\]"):
-        _assert_all_sources_cited_in_reports(cards, report_texts)
+        _assert_all_sources_cited_in_reports({15: cards[15]}, {chapter.name: mutated})
 
 
 def test_distant_author_and_year_without_link_does_not_count_as_citation() -> None:
