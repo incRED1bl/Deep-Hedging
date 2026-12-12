@@ -8,40 +8,75 @@
 
 ## Как повторить расчёт по валидации
 
-Для проверки таблиц 2 и 3 нужен `matrix/runs.json` из полного
-[прогона валидации](../market-handoff.md#run-the-validation-matrix).
-Задайте `VALIDATION_WORK` как каталог этого прогона. Команда проверяет
-состав 1 000 ячеек и рассчитывает средние показателей по 50 сценариям.
-Первые четыре строки содержат уровни метрик при 10 б.п. Следующие пять
-показывают изменение волатильности в процентных пунктах, относительное
-изменение оборота в процентах и RMSE сети в процентах номинала.
-Затем идут проверки показателей риска, исполнения и полноты наблюдений.
-Округляйте только при переносе чисел в текст.
+Задайте `VALIDATION_WORK` как каталог полного
+[прогона валидации](../market-handoff.md#run-the-validation-matrix) с файлом
+`matrix/runs.json` и каталогом [`matrix/source/`](../market-evidence-storage.md#producer-and-freeze).
+В `MARKET_SOURCE_SHA256` укажите полученную отдельно от владельца прогона
+контрольную сумму `matrix/source/market-source.json`. Для [исходного прогона](https://github.com/incRED1bl/Deep-Hedging/issues/15#issuecomment-7548950633)
+и [независимого повтора](https://github.com/incRED1bl/Deep-Hedging/issues/16#issuecomment-7649390128)
+суммы различаются, поскольку индекс включает хеш исполняемого файла.
 
-SHA-256 файла `runs.json`, по которому рассчитаны таблицы,
-равен `61e1472331095714b1cd1e5d0f2641231a0a4d10735500138e349c4e54895962`.
+Запустите команду из корня репозитория. Она сверит SHA-256 файла метрик
+с закреплённым ниже значением, проверит индекс и каждую из 1 000 ячеек.
+Число частично исполненных заявок хеджеров за дни 501–2 500 берём из
+`ledger_totals` каждой ячейки. В `runs.json` этого счётчика нет.
 
 ```bash
-python - "$VALIDATION_WORK/matrix/runs.json" <<'PY'
-import json
+PYTHONPATH=src python -B - "${VALIDATION_WORK:?}/matrix" "${MARKET_SOURCE_SHA256:?}" <<'PY'
 import sys
+from hashlib import sha256
 from itertools import product
 from pathlib import Path
 from statistics import fmean
 
-rows = json.loads(Path(sys.argv[1]).read_bytes())["runs"]
+from finmath.market_evidence import encode_evidence, parse_evidence_object, read_evidence_file
+from finmath.market_source import CELL_DIRECTORY, SOURCE_NAME, source_rows
+
+matrix = Path(sys.argv[1])
+runs_sha256 = "61e1472331095714b1cd1e5d0f2641231a0a4d10735500138e349c4e54895962"
+data = read_evidence_file(matrix / "runs.json", runs_sha256)
+rows = parse_evidence_object(data, "runs.json")["runs"]
+directory = matrix / "source"
+data = read_evidence_file(directory / SOURCE_NAME, sys.argv[2])
+source = parse_evidence_object(data, SOURCE_NAME)
+if (
+    source["schema_version"] != 2
+    or source["split"] != "validation"
+    or source["purpose"] != "interactive_market_runner_source"
+    or source["fixture_only"] is not False
+    or source["final_test_included"] is not False
+):
+    raise ValueError("Expected the indexed validation export")
+
 seeds = range(30000, 30050)
 policies = ("bs", "leland", "band", "dl")
 fees = (0, 5, 10, 20, 40)
 index = {}
+pending = {}
 for row in rows:
     m = row["metrics"]
     key = int(m["seed"]), m["policy"], m["cost_bps"]
-    assert row["scenario_id"] == "validation-{}-{}-{}bps".format(*key)
-    assert row["status"] == "completed" and not m.get("fixture_only", False)
-    assert key not in index
+    name = "validation-{}-{}-{}bps".format(*key)
+    if key in index or row["scenario_id"] != name or row["status"] != "completed":
+        raise ValueError(f"{name}: duplicate, mismatched or incomplete run")
+    if m.get("fixture_only", False) or m["equity_observed_days"] != m["observed_days"]:
+        raise ValueError(f"{name}: fixture or incomplete equity data")
     index[key] = m
-assert set(index) == set(product(seeds, policies, fees))
+    pending[name] = row["source_record_sha256"]
+if set(index) != set(product(seeds, policies, fees)):
+    raise ValueError("Unexpected validation matrix")
+
+partial = 0
+for cell in source_rows(source, directory / CELL_DIRECTORY):
+    name = cell["scenario_id"]
+    if sha256(encode_evidence(cell)).hexdigest() != pending.pop(name, None):
+        raise ValueError(f"{name}: source differs from runs.json")
+    count = cell["ledger_totals"]["partial_fill_orders"]
+    if type(count) is not int or count < 0:
+        raise ValueError(f"{name}: invalid partial fill count")
+    partial += count
+if pending:
+    raise ValueError(f"Missing {len(pending)} source cells")
 
 
 def avg(policy, cost, field):
@@ -62,13 +97,21 @@ for c in fees:
     print(c, 100 * gap, 100 * relative, 100 * avg("dl", c, rmse))
 for field in ("hedging_error_tail_loss", "unfilled_hedge_demand_share", "max_drawdown"):
     print(field, [100 * avg(p, 10, field) for p in policies])
+print("partial hedge orders", partial)
 print("contracts", sum(m["complete_contracts_count"] for m in index.values()))
 print("losses", sum(m["net_pnl_observed"] < 0 for m in index.values()))
 print("limits", sum(m["limit_hit_count"] for m in index.values()))
 print("negative equity days", sum(m["negative_equity_days"] for m in index.values()))
+print("minimum hedger equity", min(m["min_hedger_equity"] for m in index.values()))
 print("no-trade days", sum(m["no_trade_day_share"] * m["observed_days"] for m in index.values()))
 PY
 ```
+
+Первые четыре строки дают средние по 50 сценариям при 10 б.п. для таблицы 2.
+Следующие пять содержат ΔV в процентных пунктах, относительное изменение U
+в процентах и RMSE сети в процентах номинала для таблицы 3. Далее идут
+показатели риска и исполнения. В строке `partial hedge orders` должно быть
+190 321. Округляйте только при переносе чисел в текст.
 
 ## Проверка входных данных после итогового анализа
 
