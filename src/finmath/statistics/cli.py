@@ -466,9 +466,25 @@ def _case_insensitive_directory(path: Path) -> bool:
 
 def _check_output_paths(first: Path, second: Path) -> None:
     try:
-        first, second = first.resolve(), second.resolve()
+        outputs = first.resolve(), second.resolve()
+        # mkdir traverses the original paths, including directories erased by resolving "..".
+        traversed = [
+            parent.parent.resolve()
+            for path in (first, second)
+            for parent in path.parents
+            if parent.name == ".."
+        ]
     except RuntimeError as error:
         raise ValueError(f"cannot resolve output paths: {error}") from error
+    _check_resolved_paths(*outputs)
+    for directory in traversed:
+        for output in outputs:
+            # A report may live under this directory, but cannot be the directory or its parent.
+            if len(output.parts) <= len(directory.parts):
+                _check_resolved_paths(output, directory)
+
+
+def _check_resolved_paths(first: Path, second: Path) -> None:
     first_parts, second_parts = first.parts, second.parts
     common = min(len(first_parts), len(second_parts))
     overlaps = first_parts[:common] == second_parts[:common]
@@ -498,8 +514,15 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("--expected-seeds is required when --mode is 'final'")
 
         for out_path in (args.output_json, args.output_markdown):
-            if out_path is not None and (out_path.exists() or out_path.is_symlink()):
+            if out_path is None:
+                continue
+            if out_path.exists() or out_path.is_symlink():
                 raise FileExistsError(f"refusing to overwrite existing output file: {out_path}")
+            if out_path.name == "..":
+                raise ValueError(f"output path must name a file: {out_path}")
+            for parent in out_path.parents:
+                if (parent.exists() or parent.is_symlink()) and not parent.is_dir():
+                    raise NotADirectoryError(f"output parent is not a directory: {parent}")
         if args.output_json is not None and args.output_markdown is not None:
             _check_output_paths(args.output_json, args.output_markdown)
 

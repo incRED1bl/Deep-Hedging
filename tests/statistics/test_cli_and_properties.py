@@ -894,10 +894,15 @@ def test_cli_rejects_output_aliases_before_writing(
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_cli_rejects_nested_outputs_without_creating_files(tmp_path, capsys, reverse):
+@pytest.mark.parametrize(
+    "other", ["out/report/nested", "out/report/../summary", "alias/report/child/../../summary"]
+)
+def test_cli_rejects_nested_outputs_without_creating_files(tmp_path, capsys, reverse, other):
     out = tmp_path / "out"
     out.mkdir()
-    paths = [out / "report", out / "report" / "nested"]
+    if other.startswith("alias/"):
+        (tmp_path / "alias").symlink_to(out, target_is_directory=True)
+    paths = [out / "report", tmp_path / other]
     if reverse:
         paths.reverse()
     assert (
@@ -917,6 +922,40 @@ def test_cli_rejects_nested_outputs_without_creating_files(tmp_path, capsys, rev
     )
     assert "without nesting" in capsys.readouterr().err
     assert list(out.iterdir()) == []
+
+
+@pytest.mark.parametrize("other", ["unused/..", "file/child", "file/../summary", "dangling/child"])
+def test_cli_rejects_unusable_output_parents_before_writing(tmp_path, capsys, other):
+    out = tmp_path / "out"
+    out.mkdir()
+    (tmp_path / "file").write_text("unchanged")
+    (tmp_path / "dangling").symlink_to(tmp_path / "missing")
+    assert (
+        main(
+            [
+                "--mode",
+                "fixture",
+                "--input",
+                str(tmp_path / "unused.sqlite"),
+                "--output-json",
+                str(out / "report"),
+                "--output-markdown",
+                str(tmp_path / other),
+            ]
+        )
+        == 1
+    )
+    assert "output" in capsys.readouterr().err
+    assert not (tmp_path / "unused").exists()
+    assert list(out.iterdir()) == []
+
+
+def test_output_paths_allow_traversing_a_shared_directory(tmp_path):
+    alias = tmp_path / "alias"
+    alias.symlink_to(tmp_path, target_is_directory=True)
+    cli._check_output_paths(tmp_path / "report", alias / "shared" / ".." / "summary")
+    cli._check_output_paths(tmp_path / "shared" / "report", alias / "shared" / ".." / "summary")
+    assert not (tmp_path / "shared").exists()
 
 
 @pytest.mark.parametrize("parent_loop", [False, True])
@@ -976,15 +1015,14 @@ def test_case_sensitive_destinations_allow_distinct_case_paths(tmp_path):
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("nested", [False, True])
-def test_cli_rejects_unicode_aliases_without_writing(tmp_path, capsys, reverse, nested):
+@pytest.mark.parametrize("suffix", ["", "nested", "../summary"])
+def test_cli_rejects_unicode_aliases_without_writing(tmp_path, capsys, reverse, suffix):
     if not cli._directory_aliases(tmp_path, "\u00e9", "e\u0301"):
         pytest.skip("destination filesystem distinguishes Unicode normalization")
     out = tmp_path / "out"
     out.mkdir()
     paths = [out / "report-\u00e9", out / "report-e\u0301"]
-    if nested:
-        paths[1] = paths[1] / "nested"
+    paths[1] = paths[1] / suffix
     if reverse:
         paths.reverse()
     assert (
