@@ -1,11 +1,13 @@
 """Run the final market matrix from a verified research freeze and seed manifest."""
 
 import argparse
+import subprocess
 from functools import partial
 from pathlib import Path
 
 from run_market_validation import execute_cell, run_matrix, verify_build
 
+import finmath
 from finmath.freeze_evidence import load_frozen
 from finmath.market_evidence import (
     CONFIG_NAME,
@@ -18,6 +20,36 @@ from finmath.market_evidence import (
 )
 from finmath.research_protocol import PROTOCOL, seed_range
 from finmath.statistics.final_protocol import load_final_protocol
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def experiment_commit() -> str:
+    """Pin the Python runner separately from the simulator build in the freeze."""
+    if Path(finmath.__file__).resolve().parent != ROOT / "src/finmath":
+        raise ValueError("final-test requires the finmath package from this checkout")
+    status = subprocess.check_output(
+        [
+            "git",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--",
+            "scripts/run_market_final_test.py",
+            "scripts/run_market_validation.py",
+            "scripts/prepare_market_cell.py",
+            "src/finmath",
+            "research/protocol-v1.json",
+            "pyproject.toml",
+            "uv.lock",
+            ".python-version",
+        ],
+        cwd=ROOT,
+        text=True,
+    )
+    if status:
+        raise ValueError(f"final-test runner has local changes:\n{status.rstrip()}")
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
 
 
 def verify_inputs(args: argparse.Namespace) -> tuple[list[dict], dict, dict, bytes]:
@@ -90,6 +122,16 @@ def run_final_cell(
     execute_cell(args, cell, lambda stage: prepare_final_cell(stage, cell, config, checkpoint))
 
 
+def run(args: argparse.Namespace) -> int:
+    commit = experiment_commit()
+    cells, identity, config, checkpoint = verify_inputs(args)
+    if experiment_commit() != commit:
+        raise ValueError("final-test runner HEAD changed during input verification")
+    identity["experiment_commit"] = commit
+    run_one = partial(run_final_cell, config=config, checkpoint=checkpoint)
+    return run_matrix(args, cells, identity, run_one)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("freeze", "release", "seed-manifest", "executable", "build-pin", "work"):
@@ -104,10 +146,8 @@ def main() -> int:
     if args.work.is_relative_to(args.freeze) or args.work.is_relative_to(args.release):
         parser.error("work directory must be outside the frozen inputs and release")
     try:
-        cells, identity, config, checkpoint = verify_inputs(args)
-        run_one = partial(run_final_cell, config=config, checkpoint=checkpoint)
-        return run_matrix(args, cells, identity, run_one)
-    except (OSError, ValueError, KeyError, TypeError) as error:
+        return run(args)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Final market evaluation failed: {error}\n")
 
 
