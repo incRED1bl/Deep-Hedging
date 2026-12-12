@@ -6,6 +6,7 @@ See the static transfer and inference tests.
 import json
 import math
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from itertools import product
 from pathlib import Path
 from re import Pattern
@@ -40,7 +41,7 @@ ACTIONS_NAME = "actions.json"
 EVIDENCE_PURPOSE = "interactive_market_validation"
 
 
-def encode_evidence(value: dict) -> bytes:
+def encode_evidence(value: dict | list) -> bytes:
     """Serialize an evidence object in the canonical handoff representation."""
     return (json.dumps(value, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
 
@@ -136,14 +137,16 @@ def read_release_provenance(release: Path) -> dict:
     }
 
 
-def build_market_plan(config: dict, selection: dict, provenance: dict) -> dict:
-    """Build the schema v1 plan from the verified configuration and selection."""
+def build_market_cells(
+    config: dict, selection: dict, checkpoint_sha256: str, seeds: Iterable[int], split: str
+) -> list[dict]:
+    """Construct the paired policy and fee grid for a verified seed set."""
     cells = []
-    for seed, policy, fee in product(VALIDATION_SEEDS, POLICIES, FEES_BPS):
+    for seed, policy, fee in product(seeds, POLICIES, FEES_BPS):
         rate = fee / 10_000
         cells.append(
             {
-                "scenario_id": f"validation-{seed}-{policy}-{fee}bps",
+                "scenario_id": f"{split}-{seed}-{policy}-{fee}bps",
                 "seed": str(seed),
                 "policy": policy,
                 "cost_bps": fee,
@@ -156,12 +159,15 @@ def build_market_plan(config: dict, selection: dict, provenance: dict) -> dict:
                     "band_half_width": (
                         selection["band_width_by_fee_bps"][str(fee)] if policy == "band" else None
                     ),
-                    "checkpoint_sha256": provenance["checkpoint_sha256"]
-                    if policy == "dl"
-                    else None,
+                    "checkpoint_sha256": checkpoint_sha256 if policy == "dl" else None,
                 },
             }
         )
+    return cells
+
+
+def build_market_plan(config: dict, selection: dict, provenance: dict) -> dict:
+    """Build the schema v1 validation plan from the verified configuration and selection."""
     return {
         "schema_version": 1,
         "purpose": "interactive_validation_plan",
@@ -169,7 +175,9 @@ def build_market_plan(config: dict, selection: dict, provenance: dict) -> dict:
         "status": "planned",
         "final_test_included": False,
         "provenance": provenance,
-        "cells": cells,
+        "cells": build_market_cells(
+            config, selection, provenance["checkpoint_sha256"], VALIDATION_SEEDS, "validation"
+        ),
     }
 
 

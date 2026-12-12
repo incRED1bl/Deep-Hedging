@@ -1,3 +1,4 @@
+import json
 import runpy
 from hashlib import sha256
 from pathlib import Path
@@ -127,4 +128,39 @@ def test_resume_rejects_missing_or_changed_published_payloads(tmp_path, runner, 
     else:
         (matrix / corruption).write_text("{}\n")
     with pytest.raises(ValueError, match="source cell directory|source cell|differs from"):
+        runner["verify_publication"](matrix, [cell], identity)
+
+
+def test_final_publication_pins_the_metrics_for_statistics(tmp_path, runner):
+    cell = tmp_path / "final-test-90000-dl-10bps"
+    cell.mkdir()
+    metrics = {"seed": "90000", "net_pnl_per_hedger": -1}
+    for name, value in {
+        "source.json": {"scenario_id": cell.name},
+        "run.json": {"scenario_id": cell.name, "metrics": metrics},
+        "actions.json": {"records": []},
+    }.items():
+        (cell / name).write_bytes(runner["encode_evidence"](value))
+    identity = {
+        "split": "final-test",
+        "source_commit": "1" * 40,
+        "executable_sha256": "2" * 64,
+        "plan_sha256": "3" * 64,
+        "freeze_sha256": "4" * 64,
+        "seed_manifest_sha256": "5" * 64,
+    }
+    matrix = tmp_path / "matrix"
+    digest = runner["publish"](matrix, [cell], identity)
+    index = json.loads((matrix / "source/market-source.json").read_bytes())
+    assert index["split"] == "final-test"
+    assert index["final_test_included"] is True
+    assert index["freeze_sha256"] == identity["freeze_sha256"]
+    metrics_file = matrix / "metrics.json"
+    assert json.loads(metrics_file.read_bytes()) == [metrics]
+    provenance = json.loads((matrix / "provenance.json").read_bytes())
+    assert provenance["metrics_sha256"] == sha256(metrics_file.read_bytes()).hexdigest()
+    assert runner["verify_publication"](matrix, [cell], identity) == digest
+
+    metrics_file.write_text("[]\n")
+    with pytest.raises(ValueError, match="published metrics.json differs"):
         runner["verify_publication"](matrix, [cell], identity)

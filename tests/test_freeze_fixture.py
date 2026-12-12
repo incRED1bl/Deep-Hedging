@@ -5,6 +5,7 @@ import io
 import json
 import math
 import platform
+import runpy
 import shutil
 import struct
 import subprocess
@@ -12,6 +13,7 @@ import sys
 from dataclasses import replace
 from itertools import product
 from pathlib import Path
+from types import SimpleNamespace
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
@@ -32,6 +34,7 @@ from finmath.market_evidence import (
 from finmath.market_handoff import finalize_freeze
 from finmath.market_source import CELL_DIRECTORY, SOURCE_NAME, write_market_source
 from finmath.metrics import DailyMarketRecord, summarize_run
+from finmath.statistics import final_protocol
 
 _MOCK_FIGURE_TRACE = HedgeTrace(
     160, 30000, 0.0, 10_000, (HedgeDay(500, 30, 0, 0), HedgeDay(501, 31, 1, 0))
@@ -753,6 +756,64 @@ def _load_research(research_bundle):
     directory, manifest, release = research_bundle
     pin = _write_json(directory / "manifest.json", manifest)
     return load_frozen(directory, pin, release)
+
+
+def test_final_runner_authenticates_the_freeze_before_planning(
+    research_bundle, tmp_path_factory, monkeypatch
+):
+    directory, manifest, release = research_bundle
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    verify = runpy.run_path(str(scripts / "run_market_final_test.py"))["verify_inputs"]
+    monkeypatch.setitem(
+        verify.__globals__, "verify_build", lambda _args, commit: {"source_commit": commit}
+    )
+    registration = tmp_path_factory.mktemp("final-registration")
+    seed_manifest = registration / "synthetic-final-seeds.json"
+    protocol_path = registration / "synthetic-final-protocol.json"
+    monkeypatch.setattr(final_protocol, "REGISTERED_PROTOCOL", protocol_path)
+    args = SimpleNamespace(
+        freeze=directory,
+        freeze_sha256=_write_json(directory / "manifest.json", manifest),
+        release=release,
+        seed_manifest=seed_manifest,
+    )
+
+    def register(seeds, active):
+        seed_manifest.write_bytes(json.dumps([str(seed) for seed in seeds]).encode())
+        protocol = json.loads((scripts.parent / "research/protocol-v1.json").read_bytes())
+        protocol["final_test_seed_manifest"].update(
+            sha256=hashlib.sha256(seed_manifest.read_bytes()).hexdigest(), used_for_runs=active
+        )
+        pin = _write_json(protocol_path, protocol)
+        monkeypatch.setattr(final_protocol, "APPROVED_PROTOCOL_SHA256", pin)
+        return pin
+
+    register(range(90_000, 90_050), False)
+    seed_manifest.unlink()
+    with pytest.raises(ValueError, match="requires issue #17 freeze release"):
+        verify(args)
+
+    register([30_000, *range(90_001, 90_050)], True)
+    with pytest.raises(ValueError, match="overlap a reserved protocol seed space"):
+        verify(args)
+
+    protocol_pin = register(range(90_000, 90_050), True)
+    cells, identity, config, checkpoint = verify(args)
+    assert len({cell["scenario_id"] for cell in cells}) == 1000
+    assert {int(cell["seed"]) for cell in cells} == set(range(90_000, 90_050))
+    assert all(cell["scenario_id"].startswith("final-test-") for cell in cells)
+    assert identity["freeze_sha256"] == args.freeze_sha256
+    assert identity["protocol_sha256"] == protocol_pin
+    seed_pin = hashlib.sha256(seed_manifest.read_bytes()).hexdigest()
+    assert identity["seed_manifest_sha256"] == seed_pin
+    assert identity["checkpoint_sha256"] == hashlib.sha256(checkpoint).hexdigest()
+    assert (config["burn_in_days"], config["observed_days"]) == (500, 2000)
+
+    (directory / "checkpoint.json").write_bytes(b"tampered")
+    seed_manifest.unlink()
+    with pytest.raises(ValueError, match="checkpoint.json: SHA256 differs"):
+        verify(args)
 
 
 def test_freeze_loads_indexed_source_and_detects_per_cell_tampering(research_bundle):
