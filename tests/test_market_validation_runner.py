@@ -6,6 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from finmath.market_cell_export import _journal_digest
+from finmath.market_matrix import CELL_FILES
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
@@ -20,14 +23,14 @@ def test_resume_verifies_recorded_files_and_original_journal(tmp_path, runner):
     journal.mkdir()
     chunk = journal / "0000000000.jsonl"
     chunk.write_text('{"step":0}\n')
-    for name in runner["CELL_FILES"]:
+    for name in CELL_FILES:
         (tmp_path / name).write_text("{}\n")
     files = runner["cell_hashes"](tmp_path)
     cell = {
         "scenario_id": "validation-30000-bs-0bps",
         "effective_config_sha256": files["config.json"],
     }
-    receipt = cell | {"files": files, "journal_sha256": runner["_journal_digest"](journal)}
+    receipt = cell | {"files": files, "journal_sha256": _journal_digest(journal)}
     (tmp_path / "receipt.json").write_bytes(runner["encode_evidence"](receipt))
 
     runner["verify_completed"](tmp_path, cell)
