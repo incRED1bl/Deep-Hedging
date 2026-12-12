@@ -229,3 +229,9 @@ bootstrap settings. Fixture mode permits overrides.
 
 The CLI refuses to overwrite output files. If neither output option is supplied,
 it prints the Markdown report to stdout.
+
+## Таблицы и графики для отчёта
+
+Из одного `analysis.json` можно [получить и побайтно проверить таблицы и SVG](analysis-exhibits.md)
+для H1–H3, чувствительности к комиссии и сопоставления оборота с риском хеджеров.
+На демонстрационных данных укажите `--mode fixture`.
