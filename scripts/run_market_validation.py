@@ -6,6 +6,7 @@ import fcntl
 import json
 import subprocess
 import time
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -51,20 +52,24 @@ def verify_completed(directory: Path, cell: dict) -> None:
         raise ValueError(f"{cell['scenario_id']}: completed cell differs from its receipt")
 
 
-def run_cell(args: argparse.Namespace, cell: dict) -> None:
+def execute_cell(
+    args: argparse.Namespace,
+    cell: dict,
+    prepare: Callable[[Path], list[str]],
+    figure_windows: tuple[tuple[int, int, int], ...] = (),
+) -> None:
     identifier = cell["scenario_id"]
     destination = args.work / "cells" / identifier
     begin = time.monotonic()
     with TemporaryDirectory(dir=args.work) as temporary:
         stage = Path(temporary) / "cell"
-        command = prepare_cell(args.handoff, args.handoff_sha256, identifier, stage)
+        command = prepare(stage)
         result = subprocess.run([args.executable, *command], capture_output=True, check=False)
         if result.returncode:
             message = result.stderr.decode(errors="replace").strip()
             raise ValueError(f"simulator exit {result.returncode}: {message}")
-        windows = [FIGURE_WINDOW] if identifier == FIGURE_CELL else []
         source, run, actions = export_cell(
-            stage / "config.json", stage / "journal", cell, figure_windows=windows
+            stage / "config.json", stage / "journal", cell, figure_windows=figure_windows
         )
         for name, value in (("source", source), ("run", run), ("actions", {"records": actions})):
             (stage / f"{name}.json").write_bytes(encode_evidence(value))
@@ -81,19 +86,29 @@ def run_cell(args: argparse.Namespace, cell: dict) -> None:
         stage.rename(destination)
 
 
+def run_cell(args: argparse.Namespace, cell: dict) -> None:
+    identifier = cell["scenario_id"]
+    execute_cell(
+        args,
+        cell,
+        lambda stage: prepare_cell(args.handoff, args.handoff_sha256, identifier, stage),
+        (FIGURE_WINDOW,) if identifier == FIGURE_CELL else (),
+    )
+
+
 def verify_build(args: argparse.Namespace, source_commit: str) -> dict:
     pin = parse_evidence_object(
         read_evidence_file(args.build_pin, args.build_pin_sha256), args.build_pin.name
     )
     if pin["source_commit"] != source_commit:
-        raise ValueError("pinned build source commit differs from the validation plan")
+        raise ValueError("pinned build source commit differs from the market plan")
     digest = sha256_file(args.executable)
     if digest != pin["executable_sha256"]:
         raise ValueError("executable SHA256 differs from the pinned build")
     build = _read_build_info(args.executable)
     _validate_build_info(build)
     if build["profile"]["base"] != "release" or build["profile"]["debug_assertions"]:
-        raise ValueError("market validation requires a release build without debug assertions")
+        raise ValueError("market execution requires a release build without debug assertions")
     if build != pin["build"]:
         raise ValueError("executable build info differs from the pinned build")
     return {"source_commit": source_commit, "executable_sha256": digest, "build": build}
@@ -123,6 +138,15 @@ def verify_inputs(args: argparse.Namespace) -> tuple[dict, dict]:
 
 def source_header(identity: dict) -> dict:
     header_keys = ("source_commit", "plan_sha256", "executable_sha256")
+    if identity.get("split") == "final-test":
+        return {key: identity[key] for key in header_keys} | {
+            "purpose": "final_market_runner_source",
+            "split": "final-test",
+            "fixture_only": False,
+            "final_test_included": True,
+            "freeze_sha256": identity["freeze_sha256"],
+            "seed_manifest_sha256": identity["seed_manifest_sha256"],
+        }
     return {key: identity[key] for key in header_keys} | {
         "purpose": "interactive_market_runner_source",
         "split": "validation",
@@ -143,11 +167,15 @@ def matrix_files(directories: list[Path], identity: dict, source_pin: str) -> di
         "cells": len(runs),
         "negative_pnl_cells": sum(row["metrics"]["net_pnl_per_hedger"] < 0 for row in runs),
     }
-    return {
+    files = {
         "runs.json": encode_evidence({"runs": runs}),
         "actions.json": encode_evidence({"records": actions}),
-        "provenance.json": encode_evidence(provenance),
     }
+    if identity.get("split") == "final-test":
+        metrics = encode_evidence([row["metrics"] for row in runs])
+        files["metrics.json"] = metrics
+        provenance["metrics_sha256"] = sha256_bytes(metrics)
+    return files | {"provenance.json": encode_evidence(provenance)}
 
 
 def publish(destination: Path, directories: list[Path], identity: dict) -> str:
@@ -183,8 +211,13 @@ def verify_publication(matrix: Path, directories: list[Path], identity: dict) ->
     return digest
 
 
-def run_matrix(args: argparse.Namespace) -> int:
-    plan, identity = verify_inputs(args)
+def run_matrix(
+    args: argparse.Namespace,
+    cells: list[dict],
+    identity: dict,
+    run_one: Callable[[argparse.Namespace, dict], None],
+) -> int:
+    split = identity.get("split", "validation")
     args.work.mkdir(parents=True, exist_ok=True)
     with (args.work / ".runner.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -199,7 +232,6 @@ def run_matrix(args: argparse.Namespace) -> int:
                 staged_identity.rename(identity_path)
         (args.work / "cells").mkdir(exist_ok=True)
         start = time.monotonic()
-        cells = plan["cells"]
         selected = cells[: args.limit]
         pending = []
         for cell in selected:
@@ -209,13 +241,11 @@ def run_matrix(args: argparse.Namespace) -> int:
             else:
                 pending.append(cell)
         resumed = len(selected) - len(pending)
-        print(
-            f"Verified and skipped {resumed}; running {len(pending)} validation cells.", flush=True
-        )
+        print(f"Verified and skipped {resumed}; running {len(pending)} {split} cells.", flush=True)
         completed = resumed
         failures = {}
         with ProcessPoolExecutor(max_workers=args.workers) as pool:
-            jobs = {pool.submit(run_cell, args, cell): cell["scenario_id"] for cell in pending}
+            jobs = {pool.submit(run_one, args, cell): cell["scenario_id"] for cell in pending}
             for job in as_completed(jobs):
                 identifier = jobs[job]
                 try:
@@ -226,7 +256,7 @@ def run_matrix(args: argparse.Namespace) -> int:
                 else:
                     completed += 1
                     if completed % 25 == 0:
-                        print(f"Completed {completed}/{len(cells)} validation cells.", flush=True)
+                        print(f"Completed {completed}/{len(cells)} {split} cells.", flush=True)
         summary = {
             "completed": completed,
             "resumed": resumed,
@@ -262,7 +292,8 @@ def main() -> int:
     if args.work.is_relative_to(args.handoff) or args.work.is_relative_to(args.release):
         parser.error("work directory must be outside the pinned inputs")
     try:
-        return run_matrix(args)
+        plan, identity = verify_inputs(args)
+        return run_matrix(args, plan["cells"], identity, run_cell)
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.exit(1, f"Market validation failed: {error}\n")
 
