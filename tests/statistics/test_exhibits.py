@@ -98,6 +98,50 @@ def test_exhibits_cover_all_pairs_and_diagnostics_without_fixture_claims(analysi
     assert "нулевая дисперсия" in "".join(diag.itertext())
 
 
+def test_optional_failure_table_preserves_sign_intervals_and_missing_pairs(analysis):
+    analysis.pop("failure_contrasts", None)
+    old = render_exhibits(_bytes(analysis), "fixture")["index.md"].decode()
+    assert "нет поля `failure_contrasts`" in old
+    # Reuse serialized contrasts so this test works with both analyzer versions.
+    metrics = (
+        "max_drawdown",
+        "no_trade_day_share",
+        "unfilled_hedge_demand_share",
+        "limit_hit_count",
+        "negative_equity_days",
+        "min_hedger_equity",
+        "mean_open_calls_shares",
+        "hedging_error_tail_loss",
+    )
+    pairs = [
+        row for row in analysis["descriptive_contrasts"] if row["metric"] == "hedging_error_rmse"
+    ]
+    entries = [dict(row, metric=metric) for row in reversed(pairs) for metric in metrics]
+    drawdown = next(
+        row
+        for row in analysis["descriptive_contrasts"]
+        if row["metric"] == "annualized_realized_volatility" and row["cost_bps"] == 10
+    )
+    entries[0] = dict(drawdown, metric="max_drawdown", comparator="band", cost_bps=40)
+    analysis["failure_contrasts"] = entries
+    report = render_exhibits(_bytes(analysis), "fixture")["index.md"].decode()
+    before, table = report.split("### Неблагоприятные исходы")
+    assert (
+        before.split("## Гипотезы")[1]
+        == old.split("## Гипотезы")[1].split("### Неблагоприятные исходы")[0]
+    )
+    rows = [
+        line for line in table.split("## Диагностика")[0].splitlines() if line.startswith("| ")
+    ][2:]
+    assert len(rows) == 15 and all(row.count("|") == 11 for row in rows)
+    assert rows[0].startswith("| Black–Scholes | 0 | 0.01 (точка)")
+    assert rows[-1].startswith("| Пороговая | 40 | -0.0195 [")
+    assert rows[-1].count("NA (3/4)") == 7
+    entries.pop()
+    with pytest.raises(ValueError, match="120"):
+        render_exhibits(_bytes(analysis), "fixture")
+
+
 def test_synthetic_postfreeze_keeps_all_three_decisions(synthetic_final_inputs):
     analysis = analyze_protocol_matrix(_rows(50), **synthetic_final_inputs).to_dict()
     report = render_exhibits(_bytes(analysis), "final")["index.md"].decode()

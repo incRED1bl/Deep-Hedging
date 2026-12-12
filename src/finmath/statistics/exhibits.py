@@ -27,6 +27,17 @@ from finmath.statistics._exhibit_plots import (
     effects,
 )
 
+_FAILURE_METRICS = {
+    "max_drawdown": "Макс. просадка, доля",
+    "no_trade_day_share": "Дни без сделок, доля",
+    "unfilled_hedge_demand_share": "Неисполненный объём, доля",
+    "limit_hit_count": "Срабатывания лимитов",
+    "negative_equity_days": "Дни с отрицательным капиталом",
+    "min_hedger_equity": "Мин. капитал, USD",
+    "mean_open_calls_shares": "Открытые call, акций",
+    "hedging_error_tail_loss": "Хвостовая потеря, доля",
+}
+
 
 def _require(row, **expected):
     for key, value in expected.items():
@@ -52,6 +63,35 @@ def _check_ci(ci, level, *, bootstrap=False, family=False):
         or (ci["degenerate"] and low != high)
     ):
         raise ValueError("invalid interval")
+
+
+def _contrast_index(contrasts, metrics, n, level):
+    rows = {}
+    for row in contrasts:
+        cost = row["cost_bps"]
+        key = row["comparator"], cost, row["metric"]
+        missing = row["n_missing_pairs"]
+        if (
+            key in rows
+            or type(cost) is not int
+            or type(missing) is not int
+            or not 0 <= missing <= n
+        ):
+            raise ValueError(f"invalid or duplicate contrast {key}")
+        _require(row, treatment="dl", n_seeds=n, n_complete_pairs=n - missing)
+        if missing:
+            if row["metric"] != RMSE and row["metric"] not in _FAILURE_METRICS:
+                raise ValueError(f"unexpected missing pairs for {key}")
+            _require(row, estimate=None, bootstrap_ci=None, relative_change=None)
+        else:
+            if type(row["estimate"]) not in (float, int):
+                raise ValueError(f"missing estimate for {key}")
+            _check_ci(row["bootstrap_ci"], level, bootstrap=True)
+        rows[key] = row
+    expected = set(product(DEFAULT_COMPARATORS, DEFAULT_COST_BPS_GRID, metrics))
+    if rows.keys() != expected:
+        raise ValueError(f"expected all {len(expected)} contrasts for {tuple(metrics)}")
+    return rows
 
 
 def _index(data: dict, mode: str) -> dict:
@@ -92,28 +132,9 @@ def _index(data: dict, mode: str) -> dict:
     if n < 2 or not (0 < alpha < 1 and 0 < level < 1):
         raise ValueError("invalid sample size, alpha or interval level")
 
-    rows = {}
-    for row in data["descriptive_contrasts"]:
-        cost = row["cost_bps"]
-        key = row["comparator"], cost, row["metric"]
-        missing = row["n_missing_pairs"]
-        if (
-            key in rows
-            or type(cost) is not int
-            or type(missing) is not int
-            or not 0 <= missing <= n
-        ):
-            raise ValueError(f"invalid or duplicate descriptive contrast {key}")
-        _require(row, treatment="dl", n_seeds=n, n_complete_pairs=n - missing)
-        if missing:
-            _require(row, metric=RMSE, estimate=None, bootstrap_ci=None, relative_change=None)
-        else:
-            if type(row["estimate"]) not in (float, int):
-                raise ValueError(f"missing estimate for {key}")
-            _check_ci(row["bootstrap_ci"], level, bootstrap=True)
-        rows[key] = row
-    if rows.keys() != set(product(DEFAULT_COMPARATORS, DEFAULT_COST_BPS_GRID, METRICS)):
-        raise ValueError("expected all 75 descriptive contrasts")
+    rows = _contrast_index(data["descriptive_contrasts"], METRICS, n, level)
+    if "failure_contrasts" in data:
+        rows.update(_contrast_index(data["failure_contrasts"], _FAILURE_METRICS, n, level))
 
     hypotheses = data["hypotheses"]
     holm = holm_adjust([h["p_raw"] for h in hypotheses])
@@ -318,6 +339,30 @@ def _report(data, rows, digest):
         cells = " | ".join(_cell(rows[policy, cost, metric]) for metric in (U, FEES, RMSE, PNL))
         lines.append(f"| {POLICIES[policy]} | {cost} | {cells} | {_tradeoff(rows, policy, cost)} |")
 
+    lines += ["", "### Неблагоприятные исходы", ""]
+    if "failure_contrasts" in data:
+        lines += [
+            "Средние парные разности DL минус стратегия сравнения и маргинальные интервалы "
+            "бутстрэпа. Отдельных проверок гипотез нет. Положительная разность означает "
+            "большее значение у DL, в том числе более высокий минимум капитала. "
+            "Сравниваем долю неисполненного объёма заявок хеджеров после лимитов и средний "
+            "дневной объём открытых коротких call. Хвостовая потеря — средняя нормированная "
+            "потеря по худшим 5% полных контрактов запуска с округлением числа контрактов вверх. "
+            "При пропуске пары вместо оценки и интервала указано NA с числом полных пар из N.",
+            "",
+            "| Сравнение | б.п. | " + " | ".join(_FAILURE_METRICS.values()) + " |",
+            "| --- | ---: |" + " --- |" * len(_FAILURE_METRICS),
+        ]
+        for policy, cost in product(DEFAULT_COMPARATORS, DEFAULT_COST_BPS_GRID):
+            cells = " | ".join(_cell(rows[policy, cost, metric]) for metric in _FAILURE_METRICS)
+            lines.append(f"| {POLICIES[policy]} | {cost} | {cells} |")
+    else:
+        lines.append(
+            "В этой версии анализа нет поля `failure_contrasts`. Для дополнительной таблицы "
+            "пересчитайте `analysis.json` по исходным метрикам версией "
+            "`finmath.statistics` с поддержкой §6.7 протокола."
+        )
+
     lines += [
         "",
         "## Диагностика и ограничения",
@@ -359,7 +404,7 @@ def _report(data, rows, digest):
         "даже при отклонении H₀. Малое N ограничивает оценку формы распределения. "
         "До экономической интерпретации нужны отдельные проверки простоев, просадок, "
         "отрицательного капитала, лимитов, неисполненных заявок и открытых контрактов. "
-        "В этом файле анализа таких рядов нет. Снижение волатильности само по себе "
+        "Снижение волатильности само по себе "
         "не доказывает повышение устойчивости рынка.",
         "",
     ]
