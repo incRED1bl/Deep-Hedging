@@ -22,12 +22,61 @@ from finmath.research_protocol import PROTOCOL, seed_range
 from finmath.statistics.final_protocol import load_final_protocol
 
 ROOT = Path(__file__).resolve().parents[1]
+REQUIRED_TRACKED_FILES = (
+    "scripts/run_market_final_test.py",
+    "scripts/run_market_validation.py",
+    "scripts/prepare_market_cell.py",
+    "src/finmath/__init__.py",
+    "research/protocol-v1.json",
+    "pyproject.toml",
+    "uv.lock",
+    ".python-version",
+)
+PINNED_STATUS_PATHS = (
+    "scripts/run_market_final_test.py",
+    "scripts/run_market_validation.py",
+    "scripts/prepare_market_cell.py",
+    "src/finmath",
+    "research/protocol-v1.json",
+    "pyproject.toml",
+    "uv.lock",
+    ".python-version",
+)
 
 
 def experiment_commit() -> str:
     """Pin the Python runner separately from the simulator build in the freeze."""
-    if Path(finmath.__file__).resolve().parent != ROOT / "src/finmath":
+    root = ROOT.resolve()
+    if finmath.__file__ is None or Path(finmath.__file__).resolve().parent != root / "src/finmath":
         raise ValueError("final-test requires the finmath package from this checkout")
+    toplevel = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    toplevel_path = toplevel.stdout.rstrip("\r\n")
+    if toplevel.returncode != 0 or not toplevel_path:
+        raise ValueError("final-test runner requires a Git checkout")
+    if Path(toplevel_path).resolve() != root:
+        raise ValueError("final-test runner must run from its own Git checkout root")
+    tracked = subprocess.run(
+        ["git", "ls-files", "-z", "--", *REQUIRED_TRACKED_FILES],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if tracked.returncode != 0:
+        detail = tracked.stderr.strip() or f"git ls-files exited {tracked.returncode}"
+        raise ValueError(f"final-test runner could not verify tracked files: {detail}")
+    tracked_files = {entry for entry in tracked.stdout.split("\0") if entry}
+    missing = [path for path in REQUIRED_TRACKED_FILES if path not in tracked_files]
+    if missing:
+        raise ValueError(
+            f"final-test runner is missing required tracked files: {', '.join(missing)}"
+        )
     status = subprocess.check_output(
         [
             "git",
@@ -35,21 +84,16 @@ def experiment_commit() -> str:
             "--porcelain=v1",
             "--untracked-files=all",
             "--",
-            "scripts/run_market_final_test.py",
-            "scripts/run_market_validation.py",
-            "scripts/prepare_market_cell.py",
-            "src/finmath",
-            "research/protocol-v1.json",
-            "pyproject.toml",
-            "uv.lock",
-            ".python-version",
+            *PINNED_STATUS_PATHS,
         ],
-        cwd=ROOT,
+        cwd=root,
         text=True,
     )
     if status:
         raise ValueError(f"final-test runner has local changes:\n{status.rstrip()}")
-    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    return subprocess.check_output(
+        ["git", "rev-parse", "--verify", "HEAD"], cwd=root, text=True
+    ).strip()
 
 
 def verify_inputs(args: argparse.Namespace) -> tuple[list[dict], dict, dict, bytes]:
