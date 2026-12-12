@@ -5,9 +5,10 @@
 зафиксированы в ратифицированной версии `1.0` исследовательского протокола
 (коммит [`81cf4f7`][protocol]); финансовый расчёт, обучение на release #21 и
 отбор на validation replay прошли командную приёмку в части [#9][replay],
-[#12][mlp] (финансовое ревью) и [#16][validation] (replay-отбор). Полный
-1 000-ячеечный интерактивный перенос, заморозка [#17][freeze] и итоговые
-прогоны `final-test` (#18–#19) остаются открытыми этапами.
+[#12][mlp] (финансовое ревью) и [#16][validation] (replay-отбор).
+Полный интерактивный прогон validation завершён. Независимая
+приёмка экспорта, заморозка [#17][freeze] и итоговая оценка
+`final-test` (#18–#19) остаются открытыми этапами.
 
 ## Политика хеджирования
 
@@ -176,9 +177,20 @@ checkpoints прошли воспроизводимую проверку, а `fi
 отклонении `+0,0084` между `5` и `10 bps` на этом единичном seed) и сопровождалась
 повышенной реализованной волатильностью (`0,4901–0,4979` против `0,4687–0,4744` у
 классических правил) при доле неисполненных лотов около 64–66%. Эти наблюдения
-подчёркивают разрыв между экзогенным replay и эндогенным рынком; статистические
-выводы по всей выборке будут сделаны после завершения 1 000 ячеек интерактивной
-validation (#16), заморозки (#17) и закрытого final-test (#18–#19).
+относятся к пилоту на одном рыночном seed.
+
+### Полный интерактивный прогон validation
+
+На 50 рыночных seeds выполнили все 1 000 ячеек (четыре политики и пять
+уровней комиссии на seed). Технических сбоев не было. Отрицательные P&L
+сохранены в выходных данных. Проверка возобновления сверила все 1 000
+ячеек и пропустила их без повторных симуляций. Прогон на шести воркерах
+занял 4 мин 24 с, проверка возобновления — 49 с. Параметры сборки и хеши
+записаны в [протоколе прогона][matrix-run].
+
+Экспорт ожидает [независимой приёмки в #16][matrix-review]. Сравнение
+на закрытом `final-test` и проверка гипотез H1–H3 предусмотрены после
+заморозки [#17][freeze].
 
 ## Ограничения интерпретации
 
@@ -209,6 +221,8 @@ validation (#16), заморозки (#17) и закрытого final-test (#18
 [market]: ../architecture/scenario-contracts.md
 [finance]: https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/issues/5
 [validation]: https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/issues/16
+[matrix-run]: https://github.com/incRED1bl/Deep-Hedging/issues/15#issuecomment-7548950633
+[matrix-review]: https://github.com/incRED1bl/Deep-Hedging/issues/16#issuecomment-7584101547
 [freeze]: https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/issues/17
 [release]: https://github.com/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market/issues/21
 [buehler]: https://arxiv.org/abs/1802.03042v1
