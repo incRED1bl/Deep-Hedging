@@ -160,3 +160,31 @@ uv run --locked --group release python -m finmath.market_handoff finalize \
 ```
 
 Отсутствующие входы команда перечисляет по именам. Для проверки наличия можно опустить контрольные суммы ещё не полученных evidence и market source. После проверки команда атомарно публикует комплект, который повторно читает обычный `finmath.freeze_fixture --release`. Исследовательский runner, экспорт исходных записей, фактические результаты 1 000 ячеек и визуальная проверка команды нужны перед исследовательской заморозкой. Синтетический загрузчик `--fixture` остаётся доступен для проверки inference.
+
+### Run the final-test matrix
+
+After the team accepts the #17 freeze and records the final seed release in the
+registered protocol, provide the accepted freeze SHA256, its train/validation
+release, the separately held seed manifest and a pinned release build from the
+market source commit in the freeze.
+
+```bash
+uv run --locked --group release python scripts/run_market_final_test.py \
+  --freeze "$FREEZE" --freeze-sha256 "$FREEZE_SHA256" \
+  --release "$RELEASE" --seed-manifest "$FINAL_SEEDS" \
+  --executable "$RUN_SCENARIO" --build-pin "$BUILD_PIN" \
+  --build-pin-sha256 "$BUILD_PIN_SHA256" --work "$FINAL_WORK" --workers 6
+```
+
+The runner verifies the freeze and build before reading the registered seed
+manifest. It uses the frozen checkpoint, market configuration and band widths
+for all 50 seeds and five fee levels. Use a separate work directory for this
+matrix. Repeat the command with the same directory to verify and skip completed
+cells. A failed cell can be retried without discarding economic losses in
+successful cells.
+
+Once all 1,000 cells are complete, `matrix/metrics.json` contains the rows for the
+[final statistics CLI](metrics-and-statistics.md#run-the-final-analysis).
+`matrix/provenance.json` records the metrics and source hashes, freeze hash,
+protocol and seed manifest hashes, and simulator build. Keep the work directory
+for the audit of individual cells.
