@@ -118,7 +118,7 @@
     "storage": "artifacts/issue-1/private/final-test-seeds.json",
     "release_gate": "issue-17-freeze",
     "seed_encoding": "uint64-decimal-string",
-    "used_for_runs": false
+    "used_for_runs": true
   },
   "dl_selection": {
     "policy": "one-commission-conditional-mlp",
