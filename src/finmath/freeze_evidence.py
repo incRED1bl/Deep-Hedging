@@ -101,7 +101,6 @@ def _verify_actions(
 def _load(directory: Path, manifest_sha256: str, release: Path | None) -> MlpCheckpoint:
     fixture = release is None
     purpose = "synthetic_fixture" if fixture else "research_freeze"
-    split = "fixture" if fixture else "validation"
     manifest = json.loads(_read_pinned(directory / "manifest.json", manifest_sha256))
     if (
         manifest["schema_version"] != 1
@@ -131,6 +130,22 @@ def _load(directory: Path, manifest_sha256: str, release: Path | None) -> MlpChe
         for name, expected in manifest["files"].items()
     }
 
+    return verify_payload(
+        files, manifest, release, candidate=directory, cell_directory=directory / CELL_DIRECTORY
+    )
+
+
+def verify_payload(
+    files: dict[str, bytes],
+    manifest: dict,
+    release: Path | None,
+    *,
+    candidate: Path,
+    cell_directory: Path,
+) -> MlpCheckpoint:
+    """Check pinned payload bytes during report production and again on freeze intake."""
+    fixture = release is None
+    split = "fixture" if fixture else "validation"
     checkpoint = json.loads(files["checkpoint.json"])
     if normalization_sha256(checkpoint["normalization"]) != manifest["normalization_sha256"]:
         raise ValueError("normalization SHA256 differs from the manifest")
@@ -174,7 +189,7 @@ def _load(directory: Path, manifest_sha256: str, release: Path | None) -> MlpChe
     scenarios = set()
     if release is not None:
         verify_validation_selection(selection, run)
-        _verify_provenance(directory, release, manifest, files, run, selection)
+        _verify_provenance(candidate, release, manifest, files, run, selection)
         scenarios = _interactive_scenarios(files, manifest, checkpoint_sha256)
 
     model = MlpCheckpoint.loads(files["checkpoint.json"])
@@ -182,9 +197,7 @@ def _load(directory: Path, manifest_sha256: str, release: Path | None) -> MlpChe
         json.loads(files["actions.json"]), files["checkpoint.json"], model, split, scenarios
     )
     if release is not None:
-        verify_interactive_transfer(
-            files, manifest, release, cell_directory=directory / CELL_DIRECTORY
-        )
+        verify_interactive_transfer(files, manifest, release, cell_directory=cell_directory)
     return model
 
 
