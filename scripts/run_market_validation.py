@@ -6,16 +6,18 @@ import fcntl
 import json
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 
 from prepare_market_cell import prepare_cell
 
+from finmath import market_journal
 from finmath.data_release import sha256_file
-from finmath.experiments.registry import _read_build_info, _validate_build_info
-from finmath.market_cell_export import _journal_digest, export_cell
+from finmath.experiments.registry import _read_build_info
+from finmath.market_cell_export import export_cell
 from finmath.market_evidence import (
     build_market_plan,
     encode_evidence,
@@ -25,31 +27,19 @@ from finmath.market_evidence import (
     read_release_provenance,
     sha256_bytes,
 )
+from finmath.market_matrix import (
+    FIGURE_CELL,
+    FIGURE_WINDOW,
+    cell_hashes,
+    load_object,
+    matrix_files,
+    source_header,
+    verified_matrix_files,
+    verify_completed,
+    verify_release_build,
+)
 from finmath.market_source import CELL_DIRECTORY, SOURCE_NAME, source_rows, write_market_source
 from finmath.training.preflight import preflight_training_release
-
-CELL_FILES = ("config.json", "source.json", "run.json", "actions.json")
-FIGURE_CELL = "validation-30000-dl-0bps"
-FIGURE_WINDOW = (160, 500, 520)
-
-
-def load_object(path: Path) -> dict:
-    return parse_evidence_object(path.read_bytes(), path.name)
-
-
-def cell_hashes(directory: Path) -> dict[str, str]:
-    return {name: sha256_file(directory / name) for name in CELL_FILES}
-
-
-def verify_completed(directory: Path, cell: dict) -> None:
-    receipt = load_object(directory / "receipt.json")
-    if (
-        receipt["scenario_id"] != cell["scenario_id"]
-        or receipt["files"] != cell_hashes(directory)
-        or receipt["files"]["config.json"] != cell["effective_config_sha256"]
-        or _journal_digest(directory / "journal") != receipt["journal_sha256"]
-    ):
-        raise ValueError(f"{cell['scenario_id']}: completed cell differs from its receipt")
 
 
 def execute_cell(
@@ -61,8 +51,7 @@ def execute_cell(
     identifier = cell["scenario_id"]
     destination = args.work / "cells" / identifier
     begin = time.monotonic()
-    with TemporaryDirectory(dir=args.work) as temporary:
-        stage = Path(temporary) / "cell"
+    with _cell_stage(args.work, identifier) as stage:
         command = prepare(stage)
         result = subprocess.run([args.executable, *command], capture_output=True, check=False)
         if result.returncode:
@@ -86,6 +75,57 @@ def execute_cell(
         stage.rename(destination)
 
 
+class _CellFailure(ValueError):
+    def __init__(self, reason: str, step: int | None = None, journal: str | None = None):
+        super().__init__(reason)
+        self.details = {"last_committed_step": step, "journal": journal}
+
+
+def _last_committed_step(stage: Path, journal: Path) -> int | None:
+    last = None
+    try:
+        config = load_object(stage / "config.json")
+        end = config["burn_in_days"] + config["observed_days"]
+        for day in market_journal.journal_days(journal, end, complete=False):
+            last = day["step"]
+    except (OSError, ValueError, KeyError, TypeError):
+        # A partial run ends at the first missing, torn or invalid record.
+        pass
+    return last
+
+
+@contextmanager
+def _cell_stage(work: Path, identifier: str) -> Iterator[Path]:
+    with TemporaryDirectory(dir=work) as temporary:
+        stage = Path(temporary) / "cell"
+        try:
+            yield stage
+        except Exception as error:
+            reason = str(error)
+            step = retained = None
+            try:
+                # Rust keeps unpublished attempts under a private staging directory.
+                # After simulator success, export can still fail on the published journal.
+                candidates = [stage / "journal", *stage.glob(".market-journal-*/journal")]
+                journals = [
+                    path
+                    for path in candidates
+                    if not path.parent.is_symlink() and not path.is_symlink() and path.is_dir()
+                ]
+                if not stage.is_symlink() and len(journals) == 1:
+                    journal = journals[0]
+                    step = _last_committed_step(stage, journal)
+                    failures = work / "failures"
+                    failures.mkdir(exist_ok=True)
+                    attempt = Path(mkdtemp(prefix=f"{identifier}-", dir=failures))
+                    saved = journal.rename(attempt / "journal")
+                    retained = str(saved.relative_to(work))
+                    reason = reason.replace(str(journal), str(saved))
+            except OSError as retention_error:
+                reason += f" (journal retention failed: {retention_error})"
+            raise _CellFailure(reason, step, retained) from error
+
+
 def run_cell(args: argparse.Namespace, cell: dict) -> None:
     identifier = cell["scenario_id"]
     execute_cell(
@@ -106,9 +146,7 @@ def verify_build(args: argparse.Namespace, source_commit: str) -> dict:
     if digest != pin["executable_sha256"]:
         raise ValueError("executable SHA256 differs from the pinned build")
     build = _read_build_info(args.executable)
-    _validate_build_info(build)
-    if build["profile"]["base"] != "release" or build["profile"]["debug_assertions"]:
-        raise ValueError("market execution requires a release build without debug assertions")
+    verify_release_build(build)
     if build != pin["build"]:
         raise ValueError("executable build info differs from the pinned build")
     return {"source_commit": source_commit, "executable_sha256": digest, "build": build}
@@ -134,48 +172,6 @@ def verify_inputs(args: argparse.Namespace) -> tuple[dict, dict]:
         "provenance": provenance,
         **build,
     }
-
-
-def source_header(identity: dict) -> dict:
-    header_keys = ("source_commit", "plan_sha256", "executable_sha256")
-    if identity.get("split") == "final-test":
-        return {key: identity[key] for key in header_keys} | {
-            "purpose": "final_market_runner_source",
-            "split": "final-test",
-            "fixture_only": False,
-            "final_test_included": True,
-            "freeze_sha256": identity["freeze_sha256"],
-            "seed_manifest_sha256": identity["seed_manifest_sha256"],
-        }
-    return {key: identity[key] for key in header_keys} | {
-        "purpose": "interactive_market_runner_source",
-        "split": "validation",
-        "fixture_only": False,
-        "final_test_included": False,
-    }
-
-
-def matrix_files(directories: list[Path], identity: dict, source_pin: str) -> dict[str, bytes]:
-    runs = [load_object(directory / "run.json") for directory in directories]
-    actions = [
-        action
-        for directory in directories
-        for action in load_object(directory / "actions.json")["records"]
-    ]
-    provenance = identity | {
-        "market_source_sha256": source_pin,
-        "cells": len(runs),
-        "negative_pnl_cells": sum(row["metrics"]["net_pnl_per_hedger"] < 0 for row in runs),
-    }
-    files = {
-        "runs.json": encode_evidence({"runs": runs}),
-        "actions.json": encode_evidence({"records": actions}),
-    }
-    if identity.get("split") == "final-test":
-        metrics = encode_evidence([row["metrics"] for row in runs])
-        files["metrics.json"] = metrics
-        provenance["metrics_sha256"] = sha256_bytes(metrics)
-    return files | {"provenance.json": encode_evidence(provenance)}
 
 
 def publish(destination: Path, directories: list[Path], identity: dict) -> str:
@@ -205,9 +201,7 @@ def verify_publication(matrix: Path, directories: list[Path], identity: dict) ->
     for row, directory in zip(rows, directories, strict=True):
         if row != load_object(directory / "source.json"):
             raise ValueError(f"{directory.name}: published source differs from the completed cell")
-    for name, expected in matrix_files(directories, identity, digest).items():
-        if read_evidence_file(matrix / name) != expected:
-            raise ValueError(f"published {name} differs from the completed cells")
+    verified_matrix_files(matrix, directories, identity, digest)
     return digest
 
 
@@ -244,6 +238,7 @@ def run_matrix(
         print(f"Verified and skipped {resumed}; running {len(pending)} {split} cells.", flush=True)
         completed = resumed
         failures = {}
+        failure_details = {}
         with ProcessPoolExecutor(max_workers=args.workers) as pool:
             jobs = {pool.submit(run_one, args, cell): cell["scenario_id"] for cell in pending}
             for job in as_completed(jobs):
@@ -252,6 +247,11 @@ def run_matrix(
                     job.result()
                 except Exception as error:
                     failures[identifier] = str(error)
+                    failure_details[identifier] = (
+                        error.details
+                        if isinstance(error, _CellFailure)
+                        else {"last_committed_step": None, "journal": None}
+                    )
                     print(f"{identifier} failed: {error}", flush=True)
                 else:
                     completed += 1
@@ -263,6 +263,8 @@ def run_matrix(
             "failed": failures,
             "wall_seconds": time.monotonic() - start,
         }
+        if failures:
+            summary["failure_details"] = failure_details
         if completed == len(cells):
             if sha256_file(args.executable) != identity["executable_sha256"]:
                 raise ValueError("market executable changed before the matrix was published")
