@@ -4,12 +4,13 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
-from finmath.data_release import parse_finite_json, parse_seeds
+from finmath.data_release import parse_finite_json
+from finmath.statistics._seed_manifest import parse_manifest_seeds
 
 # The package carries the repository protocol. Analysis callers supply only the private manifest.
 REGISTERED_PROTOCOL = Path(__file__).resolve().parents[1] / "protocol-v1.json"
-# Ratified Protocol v1.0 (Issue #1 / Issue #9); pinned to the exact approved bytes.
-APPROVED_PROTOCOL_SHA256 = "75dcf6811b8844885f39701796fefd953ba8fabd21fed16885214391a8d7282e"
+# Protocol v1.0 after the #17 freeze, including the final manifest release for #18.
+APPROVED_PROTOCOL_SHA256 = "dad44f0ed04a05fe91529c1c71c3f22f30a3db8fd182d18e10ac2d18f1008516"
 
 
 @dataclass(frozen=True)
@@ -53,10 +54,7 @@ def load_final_protocol(seed_manifest: Path) -> FinalProtocol:
     if manifest_sha256 != manifest["sha256"]:
         raise ValueError("seed manifest SHA256 differs from the registered protocol")
     values = parse_finite_json(manifest_bytes, source="seed manifest")
-    # Seed files may use a bare array or a manifest object with a seeds array.
-    if isinstance(values, dict):
-        values = values.get("seeds")
-    seeds = parse_seeds(values, source="seed manifest")
+    seeds = parse_manifest_seeds(values, source="seed manifest")
     if len(seeds) != manifest["count"]:
         raise ValueError("final seed manifest must contain exactly 50 seeds")
 

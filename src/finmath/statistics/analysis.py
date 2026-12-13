@@ -260,6 +260,7 @@ class ProtocolAnalysisResult:
     descriptive_contrasts: tuple[DescriptiveContrastRow, ...]
     protocol_sha256: str | None = None
     seed_manifest_sha256: str | None = None
+    failure_contrasts: tuple[DescriptiveContrastRow, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         data = {
@@ -276,6 +277,7 @@ class ProtocolAnalysisResult:
             "diagnostics": {k: v.to_dict() for k, v in self.diagnostics.items()},
             "ci_disagreement": dict(self.ci_disagreement),
             "descriptive_contrasts": [row.to_dict() for row in self.descriptive_contrasts],
+            "failure_contrasts": [row.to_dict() for row in self.failure_contrasts],
         }
         if self.analysis_mode == "final":
             data.update(
@@ -892,7 +894,7 @@ def analyze_protocol_matrix(
         "H2": du_c0,
         "H3": slopes,
     }
-    descriptive_rows: list[DescriptiveContrastRow] = []
+    contrast_rows: list[DescriptiveContrastRow] = []
     descriptive_metrics = (
         "annualized_realized_volatility",
         "executed_shares_per_day",
@@ -900,9 +902,21 @@ def analyze_protocol_matrix(
         "net_pnl_observed",
         "hedging_error_rmse",
     )
+    # Protocol §6.7 concerns adverse outcomes in completed runs. Technical failures
+    # still block the analysis at the matrix completeness check.
+    failure_metrics = (
+        "max_drawdown",
+        "no_trade_day_share",
+        "unfilled_hedge_demand_share",
+        "limit_hit_count",
+        "negative_equity_days",
+        "min_hedger_equity",
+        "mean_open_calls_shares",
+        "hedging_error_tail_loss",
+    )
     for comp in available_comparators:
         for cost in cost_grid:
-            for metric in descriptive_metrics:
+            for metric in descriptive_metrics + failure_metrics:
                 t_vals = [getattr(index[(treatment, cost, s)], metric) for s in seeds]
                 c_vals = [getattr(index[(comp, cost, s)], metric) for s in seeds]
                 n_missing = sum(t is None or c is None for t, c in zip(t_vals, c_vals, strict=True))
@@ -913,7 +927,7 @@ def analyze_protocol_matrix(
                     estimate = fsum(diffs) / n_seeds
                     relative_change = estimate / comp_mean if comp_mean != 0.0 else None
                     boot_inputs[f"desc:{metric}:{comp}:{cost}"] = diffs
-                descriptive_rows.append(
+                contrast_rows.append(
                     DescriptiveContrastRow(
                         metric=metric,
                         treatment=treatment,
@@ -934,6 +948,12 @@ def analyze_protocol_matrix(
         bootstrap_seed=bootstrap_seed,
         ci_level=ci_level,
     )
+    contrasts = [
+        replace(
+            row, bootstrap_ci=boot_cis.get(f"desc:{row.metric}:{row.comparator}:{row.cost_bps}")
+        )
+        for row in contrast_rows
+    ]
 
     final_hypotheses: list[HypothesisTestResult] = []
     ci_disagreement: dict[str, bool] = {}
@@ -992,13 +1012,8 @@ def analyze_protocol_matrix(
         hypotheses=tuple(final_hypotheses),
         diagnostics=diagnostics,
         ci_disagreement=ci_disagreement,
-        descriptive_contrasts=tuple(
-            replace(
-                row,
-                bootstrap_ci=boot_cis.get(f"desc:{row.metric}:{row.comparator}:{row.cost_bps}"),
-            )
-            for row in descriptive_rows
-        ),
+        descriptive_contrasts=tuple(row for row in contrasts if row.metric in descriptive_metrics),
+        failure_contrasts=tuple(row for row in contrasts if row.metric in failure_metrics),
     )
 
 
