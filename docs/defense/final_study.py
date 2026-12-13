@@ -11,7 +11,7 @@ from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import Image
 
 REPORT = Path(__file__).resolve().parents[1] / "report"
-RESULTS = "f724018a0a2e6e8d435d997fe141ba801ad422da"
+RESULTS = "17bd87f3057992662aa6cc367c09e9ebf2889230"
 
 
 def figure(path, fonts):
