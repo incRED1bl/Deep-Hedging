@@ -133,6 +133,48 @@
 Потребители результата должны учитывать nullable `estimate` и `bootstrap_ci`;
 формат входных run metrics v2 не изменён.
 
+## Диагностика неблагоприятных исходов
+
+В [§6.7 протокола](protocol.md) предусмотрены описательные сравнения условий,
+при которых снижение волатильности может сопровождаться потерями или остановкой
+торговли. Раздел `Failure Diagnostics` в Markdown соответствует полю
+`failure_contrasts` в JSON. В полной матрице это ещё 120 строк
+(8 показателей × 3 сравнения × 5 ставок). Исходные 75 строк
+`descriptive_contrasts` и семейство H1–H3 сохраняются отдельно.
+
+| Показатель | Значение в одном запуске |
+| --- | --- |
+| `max_drawdown` | Максимальная просадка цены, в долях |
+| `no_trade_day_share` | Доля дней без сделок |
+| `unfilled_hedge_demand_share` | Доля неисполненного объёма заявок хеджеров после применения лимитов |
+| `limit_hit_count` | Число срабатываний лимитов |
+| `negative_equity_days` | Число дней, когда хотя бы у одного хеджера капитал отрицателен |
+| `min_hedger_equity` | Минимальный капитал среди хеджеров и дней, в денежных единицах |
+| `mean_open_calls_shares` | Средний за день объём открытых коротких call, в акциях |
+| `hedging_error_tail_loss` | Средняя нормированная потеря по худшим 5% полных контрактов запуска. Число контрактов округляется вверх |
+
+Для каждой ставки (0, 5, 10, 20, 40 б.п.) из значения DL вычитаем значение
+BS, Leland или band для того же seed. Усредняем разности с одинаковыми весами.
+Например, разность долей `+0.01` означает рост на 1 процентный пункт.
+Для минимального капитала положительная разность означает более высокий минимум.
+В каждом из 20 000 повторов bootstrap используются те же блоки seed, что и для
+H1–H3. Интервалы маргинальные, уровень 95%. Новых проверок гипотез нет.
+
+При пропуске хотя бы одной пары сохраняются счётчики пар, а оценка, относительное
+изменение и интервал получают `null` в JSON и `NA` в Markdown. Нулевое среднее
+компаратора делает неопределённым только относительное изменение. При одинаковых
+разностях на всех 50 сценариях показываем точку с пометкой `degenerate` без заявления
+о 95% покрытии. Неполная из-за технического сбоя матрица блокирует итоговый анализ.
+
+После разрешения final-test и завершения всех 1 000 ячеек можно получить оба
+отчёта за один запуск. Укажите новые имена файлов в локальном каталоге.
+
+```sh
+uv run --locked python -m finmath.statistics.cli \
+  --mode final --input "$FINAL_WORK/matrix/metrics.json" --seed-manifest "$FINAL_SEEDS" \
+  --output-json "$FINAL_WORK/analysis.json" --output-markdown "$FINAL_WORK/analysis.md"
+```
+
 ## Run row validation
 
 Direct construction and JSON loading enforce the same v2 rules. Matrix analysis also
@@ -194,18 +236,17 @@ uv run --locked python -m finmath.statistics \
 
 The API call is `analyze_protocol_matrix(rows, seed_manifest=Path(...))`.
 Both entry points read the ratified `research/protocol-v1.json` bundled with the
-package. When the team accepts #17, record the release of the final seed
-manifest by setting `final_test_seed_manifest.used_for_runs` to true in a
-reviewed protocol update. Update `APPROVED_PROTOCOL_SHA256` in
-`finmath.statistics.final_protocol` and `finmath.statistics.cli` to the SHA256
-of those exact file bytes in the same review. The final runner and analysis
-check the approval, protocol digest and release flag before opening the
-private manifest.
+package. The [#17 freeze](https://github.com/incRED1bl/Deep-Hedging/issues/17#issuecomment-7673045218)
+pins the model for #18. Use the reviewed release commit in main. The runner
+and analysis verify the protocol approval, digest and release flag before
+opening the private manifest. Both statistics entry points pin the same bytes.
 
-The protocol pins the SHA256 of the original manifest bytes, including whitespace.
-The manifest carries 50 unique unsigned decimal strings as an array or a `seeds` array
-in a JSON object. The result records `protocol_sha256` and `seed_manifest_sha256`.
-It uses the registered alpha, CI level, bootstrap resample count and bootstrap seed.
+Transfer the original file unchanged, including whitespace. Its
+`seeds_uint64_decimal` array holds 50 unique unsigned decimal strings. The
+loaders also accept a bare array or an object with a `seeds` array for existing
+fixtures. Objects containing both fields are rejected. The result records
+`protocol_sha256` and `seed_manifest_sha256`. It uses the registered alpha,
+CI level, bootstrap resample count and bootstrap seed.
 For exploratory settings, call `analyze_protocol_matrix(..., mode="fixture", ...)`.
 
 ## Statistics CLI for tabular input and reports
@@ -229,3 +270,9 @@ bootstrap settings. Fixture mode permits overrides.
 
 The CLI refuses to overwrite output files. If neither output option is supplied,
 it prints the Markdown report to stdout.
+
+## Таблицы и графики для отчёта
+
+Из одного `analysis.json` можно [получить и побайтно проверить таблицы и SVG](analysis-exhibits.md)
+для H1–H3, чувствительности к комиссии и сопоставления оборота с риском хеджеров.
+На демонстрационных данных укажите `--mode fixture`.

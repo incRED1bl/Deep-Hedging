@@ -210,10 +210,13 @@ def read_release_analysis(path: Path, experiment_commit: str) -> tuple[dict, lis
     protocol = read_object(protocol_bytes, "experiment protocol")
     if protocol.get("status") != "approved" or protocol.get("team_review_completed") is not True:
         raise ValueError("experiment protocol needs team approval")
+    manifest = protocol.get("final_test_seed_manifest")
+    if not isinstance(manifest, dict) or manifest.get("used_for_runs") is not True:
+        raise ValueError("experiment protocol requires final_test_seed_manifest.used_for_runs=true")
     analysis = read_object(path.read_bytes(), path.name)
     try:
         protocol_sha = hashlib.sha256(protocol_bytes).hexdigest()
-        seed_manifest_sha = protocol["final_test_seed_manifest"]["sha256"]
+        seed_manifest_sha = manifest["sha256"]
         require_fields(
             analysis,
             {

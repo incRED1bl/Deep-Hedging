@@ -17,15 +17,21 @@ Use a revision that emits both digests. Include the output in the submission PR
 after final-test evaluation, when the protocol permits publishing the seed manifest.
 
 The packager checks that the scenario passes the simulator's JSON parser.
-It checks that the final analysis matches the team-approved protocol at the
-experiment commit. It also recomputes the Holm correction across all three
-hypotheses before generating or verifying the CSV.
+Both CSV export and packaging check the final analysis against the team-approved
+protocol at `experiment_commit`. That revision must record the [seed release after
+the #17 freeze](metrics-and-statistics.md#run-the-final-analysis) with
+`final_test_seed_manifest.used_for_runs` set to the JSON boolean `true`.
+Both commands recompute the Holm correction across all three hypotheses.
+
+When the team accepts #17, include the release flag, both protocol digest updates
+and the matching `is True` assertion in `tests/test_protocol_v1.py` in the same
+protocol review. Keep the existing `is False` assertion until then.
 
 Add `provenance.json` in the same directory with these fields.
 
 | Field | Value |
 | --- | --- |
-| `experiment_commit` | Full 40-character Git SHA of the code used for the reported runs, in the history of the submission commit. |
+| `experiment_commit` | Full 40-character Git SHA of the final-test runner and released protocol used for the reported runs, in the history of the submission commit. The frozen simulator build has its own `source_commit` in the matrix provenance. |
 | `dataset.id`, `dataset.version` | Dataset identifier (for example, Kaggle owner/slug) and pinned version as strings. |
 | `dataset.sha256` | Lowercase SHA256 of the dataset manifest in the [data release contract](data-and-kaggle.md). |
 | `model.id`, `model.version` | Frozen checkpoint identifier and version as strings. |
