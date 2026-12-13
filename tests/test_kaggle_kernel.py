@@ -1,4 +1,4 @@
-"""Offline Kaggle workflow tests. AI assistance: OpenAI ChatGPT."""
+"""Offline Kaggle workflow tests."""
 
 import ast
 import base64

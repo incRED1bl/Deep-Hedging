@@ -1,6 +1,6 @@
 """Stage an allowlisted train/validation package for private Kaggle upload."""
 
-# AI assistance: OpenAI ChatGPT. See docs/data-and-kaggle.md for the package contract.
+# See docs/data-and-kaggle.md for the package contract.
 import argparse
 import json
 import re

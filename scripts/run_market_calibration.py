@@ -1,6 +1,5 @@
 """Run the frozen BS market grid and evaluate its winner on isolated holdout seeds."""
 
-# AI assistance: OpenAI Codex (calibration orchestration and validation).
 import argparse
 import csv
 import json

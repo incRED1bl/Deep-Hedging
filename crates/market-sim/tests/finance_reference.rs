@@ -1,5 +1,5 @@
 //! Shared, hand-calculated issue #5 fixtures; actual auction fills and domain cash rules.
-//! AI assistance: ChatGPT. The independent Python oracle consumes the same JSON.
+//! The independent Python oracle consumes the same JSON.
 
 use market_sim::domain::market::auction::clear_auction;
 use market_sim::domain::market::{InstrumentSpec, Order, Side, TickValuePerShare};

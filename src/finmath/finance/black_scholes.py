@@ -1,7 +1,7 @@
 """No-dividend European call; sigma and continuous rate are annual fractions.
 
 Source: Black & Scholes (1973), https://doi.org/10.1086/260062.
-AI assistance: ChatGPT; checked against analytic limits and finite differences.
+Checked against analytic limits and finite differences.
 """
 
 from dataclasses import dataclass

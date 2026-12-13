@@ -1,4 +1,4 @@
-# AI assistance: OpenAI ChatGPT. All input files are synthetic fixtures.
+# All input files are synthetic fixtures.
 import json
 import sys
 from pathlib import Path

@@ -1,6 +1,6 @@
 """Stage private training and pull the exact Kaggle kernel version.
 
-AI assistance: OpenAI ChatGPT. Workflow adapted from incRED1bl/DL_HW
+Workflow adapted from incRED1bl/DL_HW
 33a4966e646aad67fc3dc934a0f18a7424d83f11, kaggle/{kaggle_push.py,
 kaggle_pull_output.py,run_pipeline.py}.
 """

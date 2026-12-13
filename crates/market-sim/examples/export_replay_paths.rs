@@ -1,4 +1,3 @@
-// AI assistance: OpenAI Codex (dataset export from committed simulation state).
 use std::env;
 use std::error::Error;
 use std::fs;

@@ -1,6 +1,6 @@
 """Single short-call price-taking replay and commission-grouped risk.
 
-AI assistance: ChatGPT. See docs/dl-replay.md for conventions and checks.
+See docs/dl-replay.md for conventions and checks.
 """
 
 import sys

@@ -31,4 +31,4 @@ uv run --locked python -m finmath.hedge_diagnostics "$journal" \
   --agent 160 --start 6 --end 35 --label 'Fixture neural' --output hedge-position.svg
 ```
 
-<!-- AI assistance: OpenAI Codex. The figure checker reproduces both SVGs from bundled fixtures. -->
+<!-- The figure checker reproduces both SVGs from bundled fixtures. -->

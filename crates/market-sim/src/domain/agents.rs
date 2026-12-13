@@ -1,7 +1,6 @@
 use super::hedging::TargetPosition;
 use super::units::AgentId;
 
-// AI assistance: OpenAI Codex (scenario calibration controls and seeded replay checks).
 /// Amplitudes of uniform [-1, 1) innovations in the daily log fundamental and private signals.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShockScales {

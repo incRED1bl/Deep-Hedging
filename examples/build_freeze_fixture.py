@@ -1,6 +1,6 @@
 """Build a tiny synthetic #17 bundle and print its manifest SHA256."""
 
-# AI assistance: OpenAI ChatGPT, 2026-11-28. Synthetic fixture for the loader.
+# Synthetic fixture for the loader.
 
 import argparse
 import hashlib

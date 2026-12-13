@@ -1,6 +1,6 @@
 """Check decision evidence against a real Rust auction and the freeze cell verifier."""
 
-# AI assistance: OpenAI Codex. The source of the decision is the Rust executable.
+# The source of the decision is the Rust executable.
 
 import json
 import subprocess

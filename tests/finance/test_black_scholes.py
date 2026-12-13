@@ -1,6 +1,6 @@
 """Analytic limits and numerical derivatives, independent of simulator code.
 
-AI assistance: ChatGPT; inputs and tolerances are explicit below.
+Inputs and tolerances are explicit below.
 """
 
 import json

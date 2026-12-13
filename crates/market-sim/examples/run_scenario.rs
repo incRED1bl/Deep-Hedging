@@ -73,7 +73,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-// AI assistance: OpenAI Codex. The CLI smoke test retries a day-one accounting overflow.
+// The CLI smoke test retries a day-one accounting overflow.
 struct JournalAttempt {
     directory: tempfile::TempDir,
     staged: PathBuf,

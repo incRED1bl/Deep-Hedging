@@ -1,4 +1,3 @@
-# AI assistance: OpenAI Codex, 2026-11-28 (offline tracking tests).
 import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock

@@ -1,6 +1,6 @@
 """Run the Rust integration fixture and summarize its version 1 journal."""
 
-# AI assistance: OpenAI ChatGPT. Journal contract: docs/architecture/strategy-integration.md (#29).
+# Journal contract: docs/architecture/strategy-integration.md (#29).
 import json
 import math
 import subprocess

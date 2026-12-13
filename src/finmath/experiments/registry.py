@@ -1,6 +1,6 @@
 """Persist and resume the 4 × 5 × 50 experiment matrix on fixture seeds."""
 
-# AI assistance: OpenAI ChatGPT. Matrix and seed conventions: research protocol #1.
+# Matrix and seed conventions: research protocol #1.
 import argparse
 import hashlib
 import json

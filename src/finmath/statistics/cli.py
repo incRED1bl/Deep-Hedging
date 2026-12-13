@@ -9,7 +9,7 @@ and issue #13:
   and/or Markdown reports.
 """
 
-# AI assistance: Antigravity (Google DeepMind). Protocol #1 and docs/metrics-and-statistics.md.
+# Protocol #1 and docs/metrics-and-statistics.md.
 
 from __future__ import annotations
 

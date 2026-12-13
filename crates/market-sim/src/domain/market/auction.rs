@@ -105,7 +105,7 @@ pub fn clear_auction(
     })
 }
 
-// AI-assisted (OpenAI Codex). An exhaustive small-book test checks the full tick ranking.
+// An exhaustive small-book test checks the full tick ranking.
 // Return the worst level needed to fill the smaller side and the nearest fully excluded level.
 fn marginal_level(orders: &[&Order], mut excess: u64) -> (u64, Option<u64>) {
     let mut marginal = orders[orders.len() - 1].limit().get();
@@ -156,7 +156,7 @@ fn discover_price(prior: u64, total_demand: u64, buys: &[&Order], sells: &[&Orde
     best
 }
 
-// AI-assisted (OpenAI Codex). The permutation test compares ordered fills with the comparison sort.
+// The permutation test compares ordered fills with the comparison sort.
 fn sort_by_priority(orders: &mut Vec<&Order>, side: Side, sorted_ids: bool) {
     let price_key = |order: &Order| match side {
         Side::Buy => u64::MAX - order.limit().get(),

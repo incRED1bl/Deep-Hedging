@@ -1,4 +1,4 @@
-// AI assistance: OpenAI Codex. Capture the selected compiler and Cargo settings at build time.
+// Capture the selected compiler and Cargo settings at build time.
 use std::env;
 use std::process::Command;
 

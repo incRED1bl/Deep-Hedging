@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI assistance: OpenAI Codex. Apply the reviewed settings with an owner account.
+# Apply the reviewed settings with an owner account.
 set -euo pipefail
 
 repo='repos/incRED1bl/Deep-Hedging-and-Market-Stability-Neural-vs.-Classical-Option-Hedging-in-an-Agent-Based-Market'

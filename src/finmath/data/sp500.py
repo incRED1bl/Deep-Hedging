@@ -1,6 +1,6 @@
 """Prepare FRED's 2017–2025 S&P 500 close series for calibration and holdout."""
 
-# AI assistance: OpenAI ChatGPT. Source definitions: https://fred.stlouisfed.org/series/SP500
+# Source definitions: https://fred.stlouisfed.org/series/SP500
 import argparse
 import csv
 import hashlib

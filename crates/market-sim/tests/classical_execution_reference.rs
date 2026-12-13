@@ -1,5 +1,5 @@
 //! Issue #10 target fixtures checked by Python, passed through the common Rust executor.
-//! AI assistance: ChatGPT; controls distinguish intention, capped order and partial fill.
+//! Controls distinguish intention, capped order and partial fill.
 
 use market_sim::domain::classical::{BandWidth, ClassicalMethod, ClassicalPolicy};
 use market_sim::domain::hedging::{

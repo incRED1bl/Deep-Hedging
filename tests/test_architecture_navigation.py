@@ -1,4 +1,4 @@
-# AI-assisted (OpenAI Codex). Checks simulator entry points against the repository tree.
+# Checks simulator entry points against the repository tree.
 import re
 from pathlib import Path
 

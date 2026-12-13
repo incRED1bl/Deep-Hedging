@@ -1,7 +1,7 @@
 """Read and verify schema v1 fixture and research freeze bundles."""
 
-# AI assistance: OpenAI ChatGPT, 2026-11-28. Freeze profiles, artifact binding and inference checks.
-# AI assistance: OpenAI Codex. Extracted the reader used by finalization and verification.
+# Freeze profiles, artifact binding and inference checks.
+# Extracted the reader used by finalization and verification.
 
 import json
 import math

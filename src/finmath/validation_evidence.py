@@ -1,6 +1,6 @@
 """Shared v1 evidence constants, normalization hash and training selection audit."""
 
-# AI assistance: OpenAI Codex. Extracted the validation evidence contract.
+# Extracted the validation evidence contract.
 
 import hashlib
 import json

@@ -51,7 +51,39 @@ Each action pairs the original six inputs and sigmoid output with the absolute t
 executor at close t, and the order, limits and booked fills from auction t+1.
 The exporter checks the cell against the handoff contract and replays its sampled checkpoint actions.
 
-For figures, add `--figure-window HEDGER_ID FIRST_STEP LAST_STEP` for each window in the cell.
+### Run the validation matrix
+
+Build `run_scenario` in release mode from the plan's `market_source_commit`. Use the
+versioned train/validation release and its independent pin to check the plan inputs.
+Obtain the build record and its SHA256 from the producer who verified the checkout
+and compiled it. The JSON record has `source_commit`, `executable_sha256` and
+`build`. Use the full Git SHA, the SHA256 of `run_scenario` and the JSON object
+from `run_scenario --build-info`, respectively. The runner checks them before it
+executes validation cells.
+
+```bash
+uv run --locked --group release python scripts/run_market_validation.py \
+  --handoff "$HANDOFF" --handoff-sha256 "$HANDOFF_SHA256" \
+  --release "$RELEASE" --dataset-pin "$DATASET_PIN" \
+  --executable "$RUN_SCENARIO" --build-pin "$BUILD_PIN" \
+  --build-pin-sha256 "$BUILD_PIN_SHA256" --work "$VALIDATION_WORK" --workers 4
+```
+
+Repeat the command with the same work directory to resume. The runner checks the
+plan, executable, and completed cell receipts, including their journal hashes,
+before skipping completed cells. `--limit N` runs the first N cells for a pilot and
+leaves the same work directory ready for the full run. Each failed cell records its
+reason in `attempts.jsonl` and can be retried in a fresh staging directory. A
+completed cell with economic losses remains in the matrix. If the matrix already
+exists, resume also checks every published source row, run metric and action
+against the completed cells.
+
+After all 1,000 cells complete, `matrix/source/` contains the pinned source index
+and its cell directory. `matrix/` also contains the run metrics, original sampled
+actions and provenance. The journals remain in `cells/` for the producer's audit.
+
+The matrix runner retains the example figure window below. To retain other windows,
+pass `--figure-window HEDGER_ID FIRST_STEP LAST_STEP` to the single-cell exporter.
 Use the same hedger and inclusive close bounds as `figure_windows` in the report.
 For example, `--figure-window 160 500 520` retains decisions from close 500 through close 519.
 Close 500 is the opening balance for the observed window. A later starting close also needs the
@@ -128,3 +160,31 @@ uv run --locked --group release python -m finmath.market_handoff finalize \
 ```
 
 Отсутствующие входы команда перечисляет по именам. Для проверки наличия можно опустить контрольные суммы ещё не полученных evidence и market source. После проверки команда атомарно публикует комплект, который повторно читает обычный `finmath.freeze_fixture --release`. Исследовательский runner, экспорт исходных записей, фактические результаты 1 000 ячеек и визуальная проверка команды нужны перед исследовательской заморозкой. Синтетический загрузчик `--fixture` остаётся доступен для проверки inference.
+
+### Run the final-test matrix
+
+After the team accepts the #17 freeze and records the final seed release in the
+registered protocol, provide the accepted freeze SHA256, its train/validation
+release, the separately held seed manifest and a pinned release build from the
+market source commit in the freeze.
+
+```bash
+uv run --locked --group release python scripts/run_market_final_test.py \
+  --freeze "$FREEZE" --freeze-sha256 "$FREEZE_SHA256" \
+  --release "$RELEASE" --seed-manifest "$FINAL_SEEDS" \
+  --executable "$RUN_SCENARIO" --build-pin "$BUILD_PIN" \
+  --build-pin-sha256 "$BUILD_PIN_SHA256" --work "$FINAL_WORK" --workers 6
+```
+
+The runner verifies the freeze and build before reading the registered seed
+manifest. It uses the frozen checkpoint, market configuration and band widths
+for all 50 seeds and five fee levels. Use a separate work directory for this
+matrix. Repeat the command with the same directory to verify and skip completed
+cells. A failed cell can be retried without discarding economic losses in
+successful cells.
+
+Once all 1,000 cells are complete, `matrix/metrics.json` contains the rows for the
+[final statistics CLI](metrics-and-statistics.md#run-the-final-analysis).
+`matrix/provenance.json` records the metrics and source hashes, freeze hash,
+protocol and seed manifest hashes, and simulator build. Keep the work directory
+for the audit of individual cells.

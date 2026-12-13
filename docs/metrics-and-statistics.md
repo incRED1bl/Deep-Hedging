@@ -193,12 +193,14 @@ uv run --locked python -m finmath.statistics \
 ```
 
 The API call is `analyze_protocol_matrix(rows, seed_manifest=Path(...))`.
-Both entry points read the registered `research/protocol-v1.json` bundled with the package.
-When the team accepts a dated revision in #1, set `status` to `approved` and
-`team_review_completed` to true. Record the SHA256 of those exact file bytes as
-`APPROVED_PROTOCOL_SHA256` in `finmath.statistics.final_protocol` in the same review.
-The current draft has no approved pin. Final analysis checks approval and the
-protocol digest before opening the private manifest.
+Both entry points read the ratified `research/protocol-v1.json` bundled with the
+package. When the team accepts #17, record the release of the final seed
+manifest by setting `final_test_seed_manifest.used_for_runs` to true in a
+reviewed protocol update. Update `APPROVED_PROTOCOL_SHA256` in
+`finmath.statistics.final_protocol` and `finmath.statistics.cli` to the SHA256
+of those exact file bytes in the same review. The final runner and analysis
+check the approval, protocol digest and release flag before opening the
+private manifest.
 
 The protocol pins the SHA256 of the original manifest bytes, including whitespace.
 The manifest carries 50 unique unsigned decimal strings as an array or a `seeds` array

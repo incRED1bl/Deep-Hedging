@@ -1,6 +1,6 @@
 """Plan the four validation trainings and bind the candidate registry to their results."""
 
-# AI assistance: OpenAI Codex. Covered by the static four-job artifact tests.
+# Covered by the static four-job artifact tests.
 
 import argparse
 import hashlib

@@ -1,4 +1,3 @@
-# AI assistance: OpenAI ChatGPT, 2026-11-27 (initial shared CI workflow).
 # Reference: https://docs.astral.sh/uv/guides/integration/github/
 name: CI
 

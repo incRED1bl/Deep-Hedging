@@ -1,6 +1,5 @@
 """Verify the Rust replay export against a journal for the same market seed."""
 
-# AI assistance: OpenAI Codex (one-seed CLI parity check).
 import argparse
 import csv
 import json

@@ -2,7 +2,7 @@
 
 Leland convention: Nguyen & Pergamenshchikov, arXiv:1505.02546v1, (5)--(7).
 Band projection: Imaki et al., arXiv:2103.01775v1, (12)--(13).
-AI assistance: ChatGPT; checked with analytic limits and shared target fixtures.
+Checked with analytic limits and shared target fixtures.
 """
 
 from dataclasses import dataclass

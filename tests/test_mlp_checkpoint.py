@@ -1,7 +1,5 @@
 """Check the portable checkpoint contract without importing PyTorch."""
 
-# AI assistance: OpenAI ChatGPT, 2026-11-28 (portable inference test cases).
-
 import json
 import math
 

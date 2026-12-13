@@ -1,4 +1,4 @@
-# AI assistance: OpenAI ChatGPT. The reference and simulated statistics are synthetic.
+# The reference and simulated statistics are synthetic.
 import json
 import shutil
 import subprocess

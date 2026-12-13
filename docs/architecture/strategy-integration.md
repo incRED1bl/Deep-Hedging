@@ -26,7 +26,7 @@ The cutoff uses closing equity on the last burn-in day after its usual call sett
 - **No-trade band** centers its interval at Black–Scholes delta × signed hedge exposure, then clips the edges to the range between zero and that exposure. The policy keeps holdings inside the interval and targets the nearest edge when holdings fall outside. The fixture half-width is 5% of the call's underlying shares.
 - **Neural model** accepts the prototype's version 1 JSON and the trained MLP's version 2 export from #12. Both evaluate the active rows as one batch per step and reuse their inference buffers.
 
-<!-- AI-assisted (OpenAI Codex). The v2 contract was checked against the #12 fixture checkpoint. -->
+<!-- The v2 contract was checked against the #12 fixture checkpoint. -->
 
 The neural input columns, in order, are log moneyness, remaining trading days divided by trading days per year, annualized volatility, actual held shares divided by contract size, hedge direction, and one-way commission as a decimal fraction. Hedge direction is +1 for a short call and −1 for a long call. The sigmoid output is multiplied by signed exposure to obtain the target in shares. Observations without an active call target zero shares. All three classical policies also target zero stock when the call has zero trading days remaining.
 

@@ -1,6 +1,6 @@
 """Generate fixed train and validation paths with a pinned Rust reference market."""
 
-# AI assistance: OpenAI Codex. Simulated closes and causal vol are exported by Rust.
+# Simulated closes and causal vol are exported by Rust.
 import argparse
 import csv
 import math

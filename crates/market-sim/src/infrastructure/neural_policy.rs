@@ -46,7 +46,7 @@ struct PrototypeModel {
     output_bias: f64,
 }
 
-// AI-assisted (OpenAI Codex). Checked against v1 regression and v2 inference tests.
+// Checked against v1 regression and v2 inference tests.
 #[derive(Deserialize)]
 struct ModelVersion {
     schema_version: u32,

@@ -1,6 +1,6 @@
 """Train the conditional hedge on a pinned train/validation release."""
 
-# AI assistance: OpenAI Codex. Checked against protocol §7.2 and scalar replay.
+# Checked against protocol §7.2 and scalar replay.
 
 import argparse
 import json

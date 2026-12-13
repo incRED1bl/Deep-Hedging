@@ -1,6 +1,6 @@
 """Score the reference-market calibration grid using summary statistics from #4."""
 
-# AI assistance: OpenAI ChatGPT. ACF motivation: https://doi.org/10.1016/0927-5398(93)90006-D
+# ACF motivation: https://doi.org/10.1016/0927-5398(93)90006-D
 import argparse
 import json
 import math

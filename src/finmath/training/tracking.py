@@ -1,6 +1,5 @@
 # Adapted from DL_HW's WandBWriter and writer config (Timur Toktamysov).
 # Source: https://github.com/incRED1bl/DL_HW/tree/33a4966e646aad67fc3dc934a0f18a7424d83f11
-# AI assistance: OpenAI Codex, 2026-11-28 (offline hedging adaptation).
 """Opt-in local W&B tracking for the hedging trainer."""
 
 from __future__ import annotations

@@ -128,7 +128,6 @@ impl MarketDay {
         self.prepare_with_hedge_orders(shocks, opening_positions, hedge_targets, false)
     }
 
-    // AI assistance: OpenAI Codex (order diagnostics and fill reconciliation).
     pub(crate) fn prepare_with_hedge_orders(
         &self,
         shocks: &(impl ShockSource + ?Sized),
@@ -204,7 +203,7 @@ impl MarketDay {
         })
     }
 
-    // AI assistance: OpenAI Codex. The estimator follows research/protocol-v1.json.
+    // The estimator follows research/protocol-v1.json.
     fn record_close_volatility(
         &mut self,
         step: MarketStep,

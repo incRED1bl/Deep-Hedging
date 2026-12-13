@@ -1,6 +1,6 @@
 """Run the short, CPU-only market experiment used by the README and CI."""
 
-# AI assistance: OpenAI Codex. The example uses the fixture registry and protocol analysis.
+# The example uses the fixture registry and protocol analysis.
 import argparse
 import json
 import os

@@ -325,6 +325,5 @@ dataset установленным клиентом; авторизация, з�
 [kernels](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels.md),
 [kernel metadata](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels_metadata.md).
 Схема нашего manifest и протокол разделения данных — решения проекта, а не
-поля Kaggle API. Документ и `kaggle/templates/` подготовлены с помощью
-ChatGPT; перед использованием участники проверяют значения и применимость
-контракта к реализованному генератору.
+поля Kaggle API. Перед использованием `kaggle/templates/` участники проверяют значения
+и применимость контракта к реализованному генератору.

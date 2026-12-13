@@ -2,7 +2,7 @@
 
 Observation -> actual fills -> funding on opening cash -> settlement -> issue.
 Target positions and unfilled orders never enter this ledger.
-AI assistance: ChatGPT; independent integer arithmetic and hand-calculated tests.
+Independent integer arithmetic and hand-calculated tests.
 """
 
 from dataclasses import dataclass, replace

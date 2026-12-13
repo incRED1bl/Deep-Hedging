@@ -169,7 +169,7 @@ fn classical_policies_exercise_limits_and_position_sign() {
     assert_eq!(target[0].target_shares.get(), -1.0);
 }
 
-// AI-assisted (OpenAI Codex). Scalar expectations exercise both hidden layers and normalization.
+// Scalar expectations exercise both hidden layers and normalization.
 #[test]
 fn selected_checkpoint_requires_the_portable_export() {
     NeuralPolicy::from_portable_json(&portable_model().to_string(), YEAR).unwrap();
