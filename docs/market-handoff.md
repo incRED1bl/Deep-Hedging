@@ -208,6 +208,15 @@ registered protocol, provide the accepted freeze SHA256, its train/validation
 release, the separately held seed manifest and a pinned release build from the
 market source commit in the freeze.
 
+Run from the same clean Git revision of the Python runner and `finmath` package
+throughout the experiment. Keep the protocol and Python environment files
+(`pyproject.toml`, `uv.lock`, `.python-version`) at that revision. Ignored local
+environments and inputs under `artifacts/` can stay in the checkout.
+The runner records Git HEAD as `experiment_commit` in `identity.json` and
+`matrix/provenance.json`. Use it for the [submission](research-release.md).
+The simulator's `source_commit` remains pinned by the freeze. Resuming requires
+the same `experiment_commit`, even when the simulator is unchanged.
+
 ```bash
 uv run --locked --group release python scripts/run_market_final_test.py \
   --freeze "$FREEZE" --freeze-sha256 "$FREEZE_SHA256" \
