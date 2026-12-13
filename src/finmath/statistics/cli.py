@@ -21,6 +21,7 @@ import json
 import os
 import sqlite3
 import sys
+import unicodedata
 from collections.abc import Mapping, Sequence
 from contextlib import closing
 from pathlib import Path
@@ -356,8 +357,7 @@ def _render_markdown(result: ProtocolAnalysisResult) -> str:
 
 def _write_text_atomic(path: Path, content: str) -> str:
     """Write UTF-8 text atomically without overwriting an existing file; return sha256."""
-    if path.exists() or path.is_symlink():
-        raise FileExistsError(f"refusing to overwrite existing output file: {path}")
+    _validate_output_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     data = content.encode("utf-8")
     digest = hashlib.sha256(data).hexdigest()
@@ -449,6 +449,86 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _directory_aliases(path: Path, first: str, second: str) -> bool:
+    while not path.exists():
+        path = path.parent
+    prefix = f".report-{first}-"
+    with NamedTemporaryFile(prefix=prefix, dir=path) as probe:
+        name = Path(probe.name)
+        alias = f".report-{second}-" + name.name[len(prefix) :]
+        return name.with_name(alias).exists()
+
+
+def _case_insensitive_directory(path: Path) -> bool:
+    return _directory_aliases(path, "a", "A")
+
+
+def _check_output_parent_dir(parent: Path) -> None:
+    if (parent.exists() or parent.is_symlink()) and not parent.is_dir():
+        raise NotADirectoryError(f"output parent is not a directory: {parent}")
+
+
+def _validate_output_path(out_path: Path) -> None:
+    if out_path.exists() or out_path.is_symlink():
+        raise FileExistsError(f"refusing to overwrite existing output file: {out_path}")
+    if out_path.name in ("", ".."):
+        raise ValueError(f"output path must name a file: {out_path}")
+    for parent in out_path.parents:
+        _check_output_parent_dir(parent)
+    try:
+        for parent in reversed(out_path.parents):
+            if parent.name not in ("", ".."):
+                _check_output_parent_dir(parent.parent.resolve() / parent.name)
+        resolved_parent = out_path.parent.resolve()
+    except RuntimeError as error:
+        raise ValueError(f"cannot resolve output path: {error}") from error
+    for parent in (resolved_parent, *resolved_parent.parents):
+        _check_output_parent_dir(parent)
+    resolved_target = resolved_parent / out_path.name
+    if resolved_target.exists() or resolved_target.is_symlink():
+        raise FileExistsError(f"refusing to overwrite existing output file: {out_path}")
+
+
+def _check_output_paths(first: Path, second: Path) -> None:
+    try:
+        outputs = first.resolve(), second.resolve()
+        # mkdir traverses the original paths, including directories erased by resolving "..".
+        traversed = [
+            parent.parent.resolve()
+            for path in (first, second)
+            for parent in path.parents
+            if parent.name == ".."
+        ]
+    except RuntimeError as error:
+        raise ValueError(f"cannot resolve output paths: {error}") from error
+    _check_resolved_paths(*outputs)
+    for directory in traversed:
+        for output in outputs:
+            # A report may live under this directory, but cannot be the directory or its parent.
+            if len(output.parts) <= len(directory.parts):
+                _check_resolved_paths(output, directory)
+
+
+def _check_resolved_paths(first: Path, second: Path) -> None:
+    first_parts, second_parts = first.parts, second.parts
+    common = min(len(first_parts), len(second_parts))
+    overlaps = first_parts[:common] == second_parts[:common]
+    normalized_first = tuple(unicodedata.normalize("NFC", part).casefold() for part in first_parts)
+    normalized_second = tuple(
+        unicodedata.normalize("NFC", part).casefold() for part in second_parts
+    )
+    if not overlaps and normalized_first[:common] == normalized_second[:common]:
+        if _directory_aliases(first.parent, "\u00e9", "e\u0301"):
+            first_parts = tuple(unicodedata.normalize("NFC", part) for part in first_parts)
+            second_parts = tuple(unicodedata.normalize("NFC", part) for part in second_parts)
+        if _case_insensitive_directory(first.parent):
+            first_parts = tuple(part.casefold() for part in first_parts)
+            second_parts = tuple(part.casefold() for part in second_parts)
+        overlaps = first_parts[:common] == second_parts[:common]
+    if overlaps:
+        raise ValueError("JSON and Markdown outputs must use distinct paths without nesting")
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point returning 0 on success and 1 on validation or I/O errors."""
     parser = _build_parser()
@@ -459,8 +539,10 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("--expected-seeds is required when --mode is 'final'")
 
         for out_path in (args.output_json, args.output_markdown):
-            if out_path is not None and (out_path.exists() or out_path.is_symlink()):
-                raise FileExistsError(f"refusing to overwrite existing output file: {out_path}")
+            if out_path is not None:
+                _validate_output_path(out_path)
+        if args.output_json is not None and args.output_markdown is not None:
+            _check_output_paths(args.output_json, args.output_markdown)
 
         protocol_sha256: str | None = None
         manifest_sha256: str | None = None
