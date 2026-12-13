@@ -21,14 +21,16 @@ import json
 import os
 import sqlite3
 import sys
+import unicodedata
 from collections.abc import Mapping, Sequence
 from contextlib import closing
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from finmath.data_release import parse_finite_json, parse_seeds
+from finmath.data_release import parse_finite_json
 from finmath.metrics import RunMetricsRow
+from finmath.statistics._seed_manifest import parse_manifest_seeds
 from finmath.statistics.analysis import (
     DEFAULT_ALPHA,
     DEFAULT_BOOTSTRAP_RESAMPLES,
@@ -45,8 +47,8 @@ _JSONL_SUFFIXES = frozenset({".jsonl", ".ndjson"})
 _JSON_SUFFIXES = frozenset({".json"})
 
 REGISTERED_PROTOCOL_PATH = Path(__file__).resolve().parents[3] / "research" / "protocol-v1.json"
-# Ratified Protocol v1.0 (Issue #1 / Issue #9); pinned to the exact approved bytes.
-APPROVED_PROTOCOL_SHA256 = "75dcf6811b8844885f39701796fefd953ba8fabd21fed16885214391a8d7282e"
+# Protocol v1.0 after the #17 freeze, including the final manifest release for #18.
+APPROVED_PROTOCOL_SHA256 = "dad44f0ed04a05fe91529c1c71c3f22f30a3db8fd182d18e10ac2d18f1008516"
 _FINAL_SEED_COUNT = 50
 
 
@@ -135,14 +137,7 @@ def load_expected_seeds(path: Path) -> list[int]:
         raise ValueError(f"expected-seeds file does not exist or is not a regular file: {path}")
 
     payload = parse_finite_json(path.read_text(encoding="utf-8"), source=str(path))
-    if isinstance(payload, dict):
-        if "seeds" not in payload:
-            raise ValueError(f"{path}: JSON object must contain a 'seeds' array")
-        raw_seeds = payload["seeds"]
-    else:
-        raw_seeds = payload
-
-    return parse_seeds(raw_seeds, source=path.name)
+    return parse_manifest_seeds(payload, source=path.name)
 
 
 def _load_final_protocol_module() -> Any | None:
@@ -223,14 +218,7 @@ def _verify_and_load_final_manifest(
         raise ValueError("seed manifest SHA256 differs from the registered protocol")
 
     payload = parse_finite_json(manifest_bytes.decode("utf-8"), source=str(manifest_path))
-    if isinstance(payload, dict):
-        if "seeds" not in payload:
-            raise ValueError(f"{manifest_path}: JSON object must contain a 'seeds' array")
-        raw_seeds = payload["seeds"]
-    else:
-        raw_seeds = payload
-
-    seeds = parse_seeds(raw_seeds, source=manifest_path.name)
+    seeds = parse_manifest_seeds(payload, source=manifest_path.name)
     if len(seeds) != _FINAL_SEED_COUNT:
         raise ValueError(
             f"{manifest_path}: final seed manifest must contain exactly {_FINAL_SEED_COUNT} seeds"
@@ -356,8 +344,7 @@ def _render_markdown(result: ProtocolAnalysisResult) -> str:
 
 def _write_text_atomic(path: Path, content: str) -> str:
     """Write UTF-8 text atomically without overwriting an existing file; return sha256."""
-    if path.exists() or path.is_symlink():
-        raise FileExistsError(f"refusing to overwrite existing output file: {path}")
+    _validate_output_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     data = content.encode("utf-8")
     digest = hashlib.sha256(data).hexdigest()
@@ -449,6 +436,86 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _directory_aliases(path: Path, first: str, second: str) -> bool:
+    while not path.exists():
+        path = path.parent
+    prefix = f".report-{first}-"
+    with NamedTemporaryFile(prefix=prefix, dir=path) as probe:
+        name = Path(probe.name)
+        alias = f".report-{second}-" + name.name[len(prefix) :]
+        return name.with_name(alias).exists()
+
+
+def _case_insensitive_directory(path: Path) -> bool:
+    return _directory_aliases(path, "a", "A")
+
+
+def _check_output_parent_dir(parent: Path) -> None:
+    if (parent.exists() or parent.is_symlink()) and not parent.is_dir():
+        raise NotADirectoryError(f"output parent is not a directory: {parent}")
+
+
+def _validate_output_path(out_path: Path) -> None:
+    if out_path.exists() or out_path.is_symlink():
+        raise FileExistsError(f"refusing to overwrite existing output file: {out_path}")
+    if out_path.name in ("", ".."):
+        raise ValueError(f"output path must name a file: {out_path}")
+    for parent in out_path.parents:
+        _check_output_parent_dir(parent)
+    try:
+        for parent in reversed(out_path.parents):
+            if parent.name not in ("", ".."):
+                _check_output_parent_dir(parent.parent.resolve() / parent.name)
+        resolved_parent = out_path.parent.resolve()
+    except RuntimeError as error:
+        raise ValueError(f"cannot resolve output path: {error}") from error
+    for parent in (resolved_parent, *resolved_parent.parents):
+        _check_output_parent_dir(parent)
+    resolved_target = resolved_parent / out_path.name
+    if resolved_target.exists() or resolved_target.is_symlink():
+        raise FileExistsError(f"refusing to overwrite existing output file: {out_path}")
+
+
+def _check_output_paths(first: Path, second: Path) -> None:
+    try:
+        outputs = first.resolve(), second.resolve()
+        # mkdir traverses the original paths, including directories erased by resolving "..".
+        traversed = [
+            parent.parent.resolve()
+            for path in (first, second)
+            for parent in path.parents
+            if parent.name == ".."
+        ]
+    except RuntimeError as error:
+        raise ValueError(f"cannot resolve output paths: {error}") from error
+    _check_resolved_paths(*outputs)
+    for directory in traversed:
+        for output in outputs:
+            # A report may live under this directory, but cannot be the directory or its parent.
+            if len(output.parts) <= len(directory.parts):
+                _check_resolved_paths(output, directory)
+
+
+def _check_resolved_paths(first: Path, second: Path) -> None:
+    first_parts, second_parts = first.parts, second.parts
+    common = min(len(first_parts), len(second_parts))
+    overlaps = first_parts[:common] == second_parts[:common]
+    normalized_first = tuple(unicodedata.normalize("NFC", part).casefold() for part in first_parts)
+    normalized_second = tuple(
+        unicodedata.normalize("NFC", part).casefold() for part in second_parts
+    )
+    if not overlaps and normalized_first[:common] == normalized_second[:common]:
+        if _directory_aliases(first.parent, "\u00e9", "e\u0301"):
+            first_parts = tuple(unicodedata.normalize("NFC", part) for part in first_parts)
+            second_parts = tuple(unicodedata.normalize("NFC", part) for part in second_parts)
+        if _case_insensitive_directory(first.parent):
+            first_parts = tuple(part.casefold() for part in first_parts)
+            second_parts = tuple(part.casefold() for part in second_parts)
+        overlaps = first_parts[:common] == second_parts[:common]
+    if overlaps:
+        raise ValueError("JSON and Markdown outputs must use distinct paths without nesting")
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point returning 0 on success and 1 on validation or I/O errors."""
     parser = _build_parser()
@@ -459,8 +526,10 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("--expected-seeds is required when --mode is 'final'")
 
         for out_path in (args.output_json, args.output_markdown):
-            if out_path is not None and (out_path.exists() or out_path.is_symlink()):
-                raise FileExistsError(f"refusing to overwrite existing output file: {out_path}")
+            if out_path is not None:
+                _validate_output_path(out_path)
+        if args.output_json is not None and args.output_markdown is not None:
+            _check_output_paths(args.output_json, args.output_markdown)
 
         protocol_sha256: str | None = None
         manifest_sha256: str | None = None
