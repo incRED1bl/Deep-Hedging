@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="492" viewBox="0 0 900 492" role="img" aria-labelledby="title desc">
+<title id="title">validation-30000-dl-0bps</title>
+<desc id="desc">seed 30000 · hedger 160 · 0 bp · opening balance at close 500, executions from 501. End-of-step stock holdings and executed buy and sell quantities in shares by market step.</desc>
+<rect width="100%" height="100%" fill="white"/>
+<g font-family="system-ui,sans-serif" fill="#182338" font-size="13">
+<text x="100" y="32" font-size="21">validation-30000-dl-0bps</text>
+<text x="100" y="54" fill="#475569">seed 30000 · hedger 160 · 0 bp · opening balance at close 500, executions from 501</text>
+<text x="100" y="84">Closing position (shares)</text>
+<text x="100" y="279">Executed trades (shares)</text>
+<text x="675" y="279" fill="#086149">+ Buys</text>
+<text x="765" y="279" fill="#a13a22">− Sells</text>
+<path d="M100 230.00 H865" stroke="#9eacbc"/><text x="91" y="234.00" text-anchor="end">0</text>
+<path d="M100 99.00 H865" stroke="#e0e7ef"/><text x="91" y="103.00" text-anchor="end">0.92</text>
+<path d="M100 432.00 H865" stroke="#e0e7ef"/><text x="91" y="436.00" text-anchor="end">-0.7</text>
+<path d="M100 366.50 H865" stroke="#9eacbc"/><text x="91" y="370.50" text-anchor="end">0</text>
+<path d="M100 301.00 H865" stroke="#e0e7ef"/><text x="91" y="305.00" text-anchor="end">0.7</text>
+<path d="M100.00 99.00 H138.25 V99.00 H176.50 V198.67 H214.75 V198.67 H253.00 V198.67 H291.25 V198.67 H329.50 V198.67 H367.75 V198.67 H406.00 V188.71 H444.25 V181.59 H482.50 V170.20 H520.75 V160.23 H559.00 V160.23 H597.25 V160.23 H635.50 V153.11 H673.75 V144.57 H712.00 V117.51 H750.25 V110.39 H788.50 V106.12 H826.75 V106.12 H865.00 V106.12" stroke="#1b51a2" stroke-width="2" fill="none"/>
+<circle cx="100.00" cy="99.00" r="2.4" fill="#1b51a2"><title>Step 500: 0.92 shares</title></circle>
+<circle cx="138.25" cy="99.00" r="2.4" fill="#1b51a2"><title>Step 501: 0.92 shares</title></circle>
+<circle cx="176.50" cy="198.67" r="2.4" fill="#1b51a2"><title>Step 502: 0.22 shares</title></circle>
+<rect x="171.50" y="366.50" width="10.00" height="65.50" fill="#a13a22"><title>Step 502: Sold 0.7 shares</title></rect>
+<circle cx="214.75" cy="198.67" r="2.4" fill="#1b51a2"><title>Step 503: 0.22 shares</title></circle>
+<circle cx="253.00" cy="198.67" r="2.4" fill="#1b51a2"><title>Step 504: 0.22 shares</title></circle>
+<circle cx="291.25" cy="198.67" r="2.4" fill="#1b51a2"><title>Step 505: 0.22 shares</title></circle>
+<circle cx="329.50" cy="198.67" r="2.4" fill="#1b51a2"><title>Step 506: 0.22 shares</title></circle>
+<circle cx="367.75" cy="198.67" r="2.4" fill="#1b51a2"><title>Step 507: 0.22 shares</title></circle>
+<circle cx="406.00" cy="188.71" r="2.4" fill="#1b51a2"><title>Step 508: 0.29 shares</title></circle>
+<rect x="401.00" y="359.95" width="10.00" height="6.55" fill="#086149"><title>Step 508: Bought 0.07 shares</title></rect>
+<circle cx="444.25" cy="181.59" r="2.4" fill="#1b51a2"><title>Step 509: 0.34 shares</title></circle>
+<rect x="439.25" y="361.82" width="10.00" height="4.68" fill="#086149"><title>Step 509: Bought 0.05 shares</title></rect>
+<circle cx="482.50" cy="170.20" r="2.4" fill="#1b51a2"><title>Step 510: 0.42 shares</title></circle>
+<rect x="477.50" y="359.01" width="10.00" height="7.49" fill="#086149"><title>Step 510: Bought 0.08 shares</title></rect>
+<circle cx="520.75" cy="160.23" r="2.4" fill="#1b51a2"><title>Step 511: 0.49 shares</title></circle>
+<rect x="515.75" y="359.95" width="10.00" height="6.55" fill="#086149"><title>Step 511: Bought 0.07 shares</title></rect>
+<circle cx="559.00" cy="160.23" r="2.4" fill="#1b51a2"><title>Step 512: 0.49 shares</title></circle>
+<circle cx="597.25" cy="160.23" r="2.4" fill="#1b51a2"><title>Step 513: 0.49 shares</title></circle>
+<circle cx="635.50" cy="153.11" r="2.4" fill="#1b51a2"><title>Step 514: 0.54 shares</title></circle>
+<rect x="630.50" y="361.82" width="10.00" height="4.68" fill="#086149"><title>Step 514: Bought 0.05 shares</title></rect>
+<circle cx="673.75" cy="144.57" r="2.4" fill="#1b51a2"><title>Step 515: 0.6 shares</title></circle>
+<rect x="668.75" y="360.89" width="10.00" height="5.61" fill="#086149"><title>Step 515: Bought 0.06 shares</title></rect>
+<circle cx="712.00" cy="117.51" r="2.4" fill="#1b51a2"><title>Step 516: 0.79 shares</title></circle>
+<rect x="707.00" y="348.72" width="10.00" height="17.78" fill="#086149"><title>Step 516: Bought 0.19 shares</title></rect>
+<circle cx="750.25" cy="110.39" r="2.4" fill="#1b51a2"><title>Step 517: 0.84 shares</title></circle>
+<rect x="745.25" y="361.82" width="10.00" height="4.68" fill="#086149"><title>Step 517: Bought 0.05 shares</title></rect>
+<circle cx="788.50" cy="106.12" r="2.4" fill="#1b51a2"><title>Step 518: 0.87 shares</title></circle>
+<rect x="783.50" y="363.69" width="10.00" height="2.81" fill="#086149"><title>Step 518: Bought 0.03 shares</title></rect>
+<circle cx="826.75" cy="106.12" r="2.4" fill="#1b51a2"><title>Step 519: 0.87 shares</title></circle>
+<circle cx="865.00" cy="106.12" r="2.4" fill="#1b51a2"><title>Step 520: 0.87 shares</title></circle>
+<text x="100.00" y="452" text-anchor="middle">500</text>
+<text x="214.75" y="452" text-anchor="middle">503</text>
+<text x="329.50" y="452" text-anchor="middle">506</text>
+<text x="482.50" y="452" text-anchor="middle">510</text>
+<text x="597.25" y="452" text-anchor="middle">513</text>
+<text x="712.00" y="452" text-anchor="middle">516</text>
+<text x="865.00" y="452" text-anchor="middle">520</text>
+<text x="483" y="478" text-anchor="middle">Market step</text></g></svg>

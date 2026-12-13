@@ -4,6 +4,7 @@ To run the first comparison, start with the [repository quickstart](../README.md
 
 | Task | Guide |
 | --- | --- |
+| Read the validation report and rehearse the presentation | [Report, slides, figures and questions (RU)](defense/README.md) |
 | Understand the hypotheses, seeds, commission grid and evaluation window | [Research protocol (RU)](protocol.md) · [Machine-readable design](../research/protocol-v1.json) |
 | Run a simulation and inspect its journal | [Strategy integration (EN)](architecture/strategy-integration.md) · [Scenario contracts (EN)](architecture/scenario-contracts.md) |
 | Resume fixture runs or inspect a SQLite result | [Experiment registry (EN)](experiment-registry.md) |
