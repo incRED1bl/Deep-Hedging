@@ -161,8 +161,19 @@ def prepare_final_cell(stage: Path, cell: dict, config: dict, checkpoint: bytes)
 
 
 def run_final_cell(
-    args: argparse.Namespace, cell: dict, *, config: dict, checkpoint: bytes
+    args: argparse.Namespace,
+    cell: dict,
+    *,
+    config: dict,
+    checkpoint: bytes,
+    expected_commit: str,
 ) -> None:
+    actual_commit = experiment_commit()
+    if actual_commit != expected_commit:
+        raise ValueError(
+            "final-test runner revision changed before cell execution: "
+            f"expected {expected_commit}, got {actual_commit}"
+        )
     execute_cell(args, cell, lambda stage: prepare_final_cell(stage, cell, config, checkpoint))
 
 
@@ -172,7 +183,12 @@ def run(args: argparse.Namespace) -> int:
     if experiment_commit() != commit:
         raise ValueError("final-test runner HEAD changed during input verification")
     identity["experiment_commit"] = commit
-    run_one = partial(run_final_cell, config=config, checkpoint=checkpoint)
+    run_one = partial(
+        run_final_cell,
+        config=config,
+        checkpoint=checkpoint,
+        expected_commit=commit,
+    )
     return run_matrix(args, cells, identity, run_one)
 
 
