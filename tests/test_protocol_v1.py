@@ -49,7 +49,7 @@ def test_protocol_v1_governance_and_ratified_approvals_match_docs() -> None:
     assert protocol["status"] == "approved"
     assert protocol["team_review_completed"] is True
     assert protocol["dl_selection"]["approval"] == "approved"
-    assert protocol["final_test_seed_manifest"]["used_for_runs"] is False
+    assert protocol["final_test_seed_manifest"]["used_for_runs"] is True
     assert len(protocol["revisions"]) >= 4
 
     expected_sha256 = sha256(PROTOCOL_PATH.read_bytes()).hexdigest()
@@ -57,6 +57,53 @@ def test_protocol_v1_governance_and_ratified_approvals_match_docs() -> None:
     assert cli.APPROVED_PROTOCOL_SHA256 == expected_sha256
 
     _assert_governance_matches_docs(protocol, doc_text)
+
+
+def test_final_release_preserves_registration_and_rejects_another_manifest(tmp_path: Path) -> None:
+    released = PROTOCOL_PATH.read_bytes()
+    assert final_protocol.REGISTERED_PROTOCOL.read_bytes() == released
+    # Undo only the release flag and recover the exact pre-freeze registration.
+    original = released.replace(b'"used_for_runs": true', b'"used_for_runs": false')
+    assert sha256(original).hexdigest() == (
+        "75dcf6811b8844885f39701796fefd953ba8fabd21fed16885214391a8d7282e"
+    )
+
+    other = tmp_path / "synthetic.json"
+    other.write_text(json.dumps([str(i) for i in range(90000, 90050)]), encoding="utf-8")
+    for load in (final_protocol.load_final_protocol, cli._verify_and_load_final_manifest):
+        with pytest.raises(ValueError, match="seed manifest SHA256 differs"):
+            load(other)
+
+
+def test_registered_manifest_field_preserves_uint64_and_rejects_ambiguity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest = tmp_path / "synthetic.json"
+    values = [str(2**64 - 1 - i) for i in range(50)]
+    protocol_path = tmp_path / "protocol.json"
+
+    def register(payload: dict) -> None:
+        manifest.write_text(json.dumps(payload), encoding="utf-8")
+        protocol = _load_protocol()
+        protocol["final_test_seed_manifest"]["sha256"] = sha256(manifest.read_bytes()).hexdigest()
+        protocol_path.write_text(json.dumps(protocol), encoding="utf-8")
+        pin = sha256(protocol_path.read_bytes()).hexdigest()
+        monkeypatch.setattr(cli, "REGISTERED_PROTOCOL_PATH", protocol_path)
+        monkeypatch.setattr(final_protocol, "REGISTERED_PROTOCOL", protocol_path)
+        for module in (cli, final_protocol):
+            monkeypatch.setattr(module, "APPROVED_PROTOCOL_SHA256", pin)
+
+    register({"schema_version": 1, "seeds_uint64_decimal": values})
+    expected = list(map(int, values))
+    assert list(final_protocol.load_final_protocol(manifest).seeds) == expected
+    assert cli._verify_and_load_final_manifest(manifest)[0] == expected
+    assert cli.load_expected_seeds(manifest) == expected
+
+    for bad in ({"seeds": values, "seeds_uint64_decimal": values}, {"wrong": values}):
+        register(bad)
+        for load in (final_protocol.load_final_protocol, cli._verify_and_load_final_manifest):
+            with pytest.raises(ValueError, match="exactly one seed array"):
+                load(manifest)
 
 
 def test_protocol_v1_governance_mismatch_fails() -> None:
