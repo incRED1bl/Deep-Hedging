@@ -96,6 +96,43 @@ P&L between the issue and expiry closes therefore includes the contract cash flo
 carried stock at both boundaries. This supplies every eligible contract row on the validation
 protocol's zero-funding baseline. Daily marked equity also supplies the individual equity diagnostics.
 
+### Сборка отчёта после полного прогона
+
+Проверяющему нужен рабочий каталог завершённого `scripts/run_market_validation.py`
+с `identity.json`, `matrix/` и `cells/`, включая исходные журналы. Получите
+`HANDOFF_SHA256` от автора передачи модели, а `MARKET_SOURCE_SHA256` из записи
+о завершении runner по независимому каналу. Второй хеш относится к индексу
+`matrix/source/market-source.json`. Для `EVIDENCE_DIR` укажите новый каталог
+за пределами входных директорий.
+
+```bash
+uv run --locked --group release python -m finmath.market_handoff report \
+  --handoff "$HANDOFF" --handoff-sha256 "$HANDOFF_SHA256" \
+  --release "$RELEASE" --work "$VALIDATION_WORK" \
+  --market-source-sha256 "$MARKET_SOURCE_SHA256" --output "$EVIDENCE_DIR"
+```
+
+Команда сверяет план, опубликованную матрицу и квитанции всех 1 000 ячеек.
+Хеш исполняемого файла закреплён в индексе. Сведения о компиляторе и профиле
+сборки команда сверяет по локальным записям runner. Она повторно читает
+журналы для проверки SHA256. Проверка
+воспроизводит действия checkpoint на выборке всех 250 DL-ячеек и сверяет
+позиции и сделки на графике из журнала с наблюдениями в закреплённом экспорте.
+После успешной проверки команда публикует три файла одной операцией.
+
+- `interactive-validation.json` содержит все результаты, включая убыточные.
+- `actions.json` содержит исходные контрольные действия на validation.
+- `positions-and-trades.svg` показывает хеджера 160 в `validation-30000-dl-0bps`
+  за закрытия 500–520.
+
+Сохраните `evidence_sha256` из JSON-вывода и передайте его отдельно от каталога
+отчёта как `EVIDENCE_SHA256`. Для последующего `finalize` используйте
+`MARKET_SOURCE_FILE="$VALIDATION_WORK/matrix/source/market-source.json"` с тем же
+независимым `MARKET_SOURCE_SHA256` и соседним каталогом `market-source-cells/`.
+Статус `passed` подтверждает техническую сверку. Команда сохраняет исходный
+выбор модели, не создаёт freeze и не использует финальные test seeds.
+Визуальную проверку и решение команды о заморозке зафиксируйте отдельно.
+
 ### Входы интерактивной проверки
 
 Лев и Даня передают исходный экспорт исследовательского runner #15 и значение его SHA256 из их проверенного канала. Отдельно проверяющий интерактивную validation передаёт файл отчёта, действия, графики и значение SHA256 отчёта. Отчёт и исходный экспорт привязаны к одному плану и исполняемому файлу, а хеши опубликованы независимо от файлов. Эти pins обнаруживают замену полученных байтов. Подлинность запуска и опубликованных commitments подтверждают владельцы runner. Проверка читает экспортированные записи и commitments полных журналов. Полные журналы ячеек остаются у владельцев runner.
@@ -138,12 +175,15 @@ For the chunked journal, indexed source v2 and measured resource usage, see [Mar
 
 ### Приёмка и freeze
 
-Render each declared SVG or PNG from the original journal. Use the exact scenario ID as the label. This command plots agent 160 over closes 500–520 in the zero-fee DL cell.
+To reproduce the report figure independently, use the original journal and the exact scenario ID as the label. This command plots agent 160 over closes 500–520 in the zero-fee DL cell.
 
 ```bash
+JOURNAL="$VALIDATION_WORK/cells/validation-30000-dl-0bps/journal"
+CHECK_DIR=$(mktemp -d)
 uv run --locked --group release python -m finmath.hedge_diagnostics "$JOURNAL" \
   --handoff --agent 160 --start 500 --end 520 --label validation-30000-dl-0bps \
-  --measurements positions trades --output "$EVIDENCE_DIR/positions-and-trades.svg"
+  --measurements positions trades --output "$CHECK_DIR/positions-and-trades.svg"
+cmp "$CHECK_DIR/positions-and-trades.svg" "$EVIDENCE_DIR/positions-and-trades.svg"
 ```
 
 Include a checked observation for every pictured auction, including auctions without fills. Auction `t+1` uses fills and closing holdings from observation `t`. Consecutive holdings must reconcile. At the burn-in boundary, close 500 supplies the opening position and the first observed auction is 501. The example requires observations 500–519. A window of closes 510–520 requires observations 509–519.

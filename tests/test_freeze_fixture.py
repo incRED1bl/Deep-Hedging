@@ -19,9 +19,11 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import pytest
 from validation_fixtures import write_synthetic_calibration
 
+from finmath import market_handoff
 from finmath.data_release import verify_release
 from finmath.freeze_fixture import load_fixture, load_frozen
 from finmath.hedge_diagnostics import HedgeDay, HedgeTrace, render_figure
+from finmath.market_cell_export import _journal_digest
 from finmath.market_evidence import (
     _execution_orders,
     _verify_execution,
@@ -32,6 +34,8 @@ from finmath.market_evidence import (
     verify_market_release_config,
 )
 from finmath.market_handoff import finalize_freeze
+from finmath.market_journal import CHUNK_DAYS
+from finmath.market_matrix import FIGURE_CELL, cell_hashes
 from finmath.market_source import CELL_DIRECTORY, SOURCE_NAME, write_market_source
 from finmath.metrics import DailyMarketRecord, summarize_run
 from finmath.statistics import final_protocol
@@ -863,16 +867,10 @@ def test_freeze_loads_indexed_source_and_detects_per_cell_tampering(research_bun
         _load_research(research_bundle)
 
 
-def test_finalize_stages_indexed_cells_and_retries_after_bad_cell(
-    research_bundle, tmp_path_factory
-):
-    directory, manifest, release = research_bundle
-    work = tmp_path_factory.mktemp("transfer")
+def _write_handoff(work, directory, manifest):
     handoff = work / "handoff"
     candidate = handoff / "candidate"
     candidate.mkdir(parents=True)
-    evidence = work / "evidence"
-    evidence.mkdir()
     files = manifest["files"]
     plan_files = {name: files[name] for name in ("market-plan.json", "market-config.json")}
     for name in plan_files:
@@ -905,6 +903,182 @@ def test_finalize_stages_indexed_cells_and_retries_after_bad_cell(
             "files": plan_files,
         },
     )
+    return handoff, handoff_pin
+
+
+def _write_validation_work(work, directory, handoff_pin, monkeypatch):
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    publish = runpy.run_path(str(scripts / "run_market_validation.py"))["publish"]
+    source = json.loads((directory / SOURCE_NAME).read_bytes())
+    report = json.loads((directory / "interactive-validation.json").read_bytes())
+    actions = json.loads((directory / "actions.json").read_bytes())["records"]
+    identity = {
+        "handoff_sha256": handoff_pin,
+        "plan_sha256": source["plan_sha256"],
+        "provenance": report["provenance"],
+        "source_commit": source["source_commit"],
+        "executable_sha256": source["executable_sha256"],
+        "build": {
+            "rustc_version": "rustc 1.100.1",
+            "target": "aarch64-apple-darwin",
+            "profile": {
+                "base": "release",
+                "opt_level": "3",
+                "debug_info": False,
+                "debug_assertions": False,
+            },
+        },
+    }
+    work.mkdir()
+    _write_json(work / "identity.json", identity)
+    directories = []
+    for row, run in zip(source["runs"], report["runs"], strict=True):
+        identifier = row["scenario_id"]
+        cell = work / "cells" / identifier
+        directories.append(cell)
+        journal = cell / "journal"
+        journal.mkdir(parents=True)
+        if identifier == FIGURE_CELL:
+            # Opening balance 30 lots. The first observed auction buys one lot.
+            for step in range(521):
+                day = {"schema_version": 1, "step": step, "postings": []}
+                if step == 0:
+                    day.update(
+                        row["opening"], postings=[{"type": "opening", "agent": 160, "net_lots": 30}]
+                    )
+                if step == 501:
+                    day["postings"] = row["observations"][0]["fills"]
+                with (journal / f"{step - step % CHUNK_DAYS:010d}.jsonl").open("a") as stream:
+                    stream.write(json.dumps(day) + "\n")
+        else:
+            _write_json(journal / "0000000000.json", row["opening"])
+        if len(directories) == 1:
+            row["ledger_totals"]["hedger_equity_terminal_cash_units"] = -500_000_000
+            run["metrics"].update(net_pnl_observed=-5.0, net_pnl_per_hedger=-0.125)
+        row["journal_sha256"] = run["journal_sha256"] = _journal_digest(journal)
+        (cell / "config.json").write_text(row["effective_config_json"])
+        (cell / "source.json").write_bytes(encode_evidence(row))
+        run["source_record_sha256"] = hashlib.sha256(encode_evidence(row)).hexdigest()
+        records = [action for action in actions if action["scenario_id"] == identifier]
+        (cell / "actions.json").write_bytes(encode_evidence({"records": records}))
+        (cell / "run.json").write_bytes(encode_evidence(run))
+        _write_json(
+            cell / "receipt.json",
+            {
+                "scenario_id": identifier,
+                "journal_sha256": row["journal_sha256"],
+                "files": cell_hashes(cell),
+            },
+        )
+    return publish(work / "matrix", directories, identity)
+
+
+def test_validation_report_checks_runner_output_before_publishing(
+    research_bundle, tmp_path_factory, monkeypatch, capsys
+):
+    directory, manifest, release = research_bundle
+    root = tmp_path_factory.mktemp("report")
+    handoff, handoff_pin = _write_handoff(root, directory, manifest)
+    work, evidence = root / "work", root / "evidence"
+    source_pin = _write_validation_work(work, directory, handoff_pin, monkeypatch)
+
+    def report(pin=source_pin):
+        return market_handoff.report_validation(handoff, handoff_pin, release, work, pin, evidence)
+
+    with pytest.raises(ValueError, match="SHA256 differs from its pin"):
+        report("0" * 64)
+    identity = work / "identity.json"
+    original = identity.read_bytes()
+    _write_json(identity, {"split": "final-test"})
+    with pytest.raises(ValueError, match="expected validation runner output"):
+        report()
+    identity.write_bytes(original)
+
+    index = work / "matrix/source" / SOURCE_NAME
+    original = index.read_bytes()
+    incomplete = json.loads(original)
+    incomplete["runs"].pop()
+    with pytest.raises(ValueError, match="source index differs"):
+        report(_write_json(index, incomplete))
+    index.write_bytes(original)
+
+    for path, error in [
+        (work / "matrix/actions.json", "published actions.json differs"),
+        (work / "matrix/runs.json", "published runs.json differs"),
+        (work / "matrix/provenance.json", "published provenance.json differs"),
+        (work / "cells" / FIGURE_CELL / "journal/0000000000.jsonl", "differs from its receipt"),
+    ]:
+        original = path.read_bytes()
+        path.write_bytes(original + b" ")
+        with pytest.raises(ValueError, match=error):
+            report()
+        path.write_bytes(original)
+        assert not evidence.exists()
+
+    # The synthetic transfer supplies just one observation, so the real runner's
+    # 20-auction figure must fail even though all receipt hashes agree.
+    with pytest.raises(ValueError, match="missing figure observation"):
+        report()
+    assert not evidence.exists()
+    monkeypatch.setattr(market_handoff, "FIGURE_WINDOW", (160, 500, 501))
+    market_handoff.main(
+        [
+            "report",
+            "--handoff",
+            str(handoff),
+            "--handoff-sha256",
+            handoff_pin,
+            "--release",
+            str(release),
+            "--work",
+            str(work),
+            "--market-source-sha256",
+            source_pin,
+            "--output",
+            str(evidence),
+        ]
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert (result["cells"], result["dl_scenarios"], result["actions"]) == (20, 5, 5)
+    assert result["negative_pnl_cells"] == 1
+    assert {p.name for p in evidence.iterdir()} == {
+        "interactive-validation.json",
+        "actions.json",
+        "positions-and-trades.svg",
+    }
+    report_bytes = (evidence / "interactive-validation.json").read_bytes()
+    assert result["evidence_sha256"] == hashlib.sha256(report_bytes).hexdigest()
+    assert json.loads(report_bytes)["runs"][0]["metrics"]["net_pnl_per_hedger"] == -0.125
+    figure = "positions-and-trades.svg"
+    assert (evidence / figure).read_bytes() == (directory / figure).read_bytes()
+    assert json.loads((evidence / "actions.json").read_bytes()) == json.loads(
+        (directory / "actions.json").read_bytes()
+    )
+    with pytest.raises(ValueError, match="destination already exists"):
+        report()
+    freeze = root / "freeze"
+    frozen = finalize_freeze(
+        handoff,
+        handoff_pin,
+        release,
+        evidence,
+        result["evidence_sha256"],
+        freeze,
+        market_source=work / "matrix/source" / SOURCE_NAME,
+        market_source_sha256=source_pin,
+    )
+    assert load_frozen(freeze, frozen["manifest_sha256"], release)
+
+
+def test_finalize_stages_indexed_cells_and_retries_after_bad_cell(
+    research_bundle, tmp_path_factory
+):
+    directory, manifest, release = research_bundle
+    work = tmp_path_factory.mktemp("transfer")
+    handoff, handoff_pin = _write_handoff(work, directory, manifest)
+    evidence = work / "evidence"
+    evidence.mkdir()
     producer = work / "producer"
     source = json.loads((directory / SOURCE_NAME).read_bytes())
     rows = source.pop("runs")
@@ -969,43 +1143,8 @@ def test_finalize_cli_verifies_staged_evidence_without_freeze_cli(
 ):
     directory, manifest, release = research_bundle
     transfer = tmp_path_factory.mktemp("transfer")
-    handoff = transfer / "handoff"
-    candidate = handoff / "candidate"
-    candidate.mkdir(parents=True)
+    handoff, handoff_pin = _write_handoff(transfer, directory, manifest)
     files = manifest["files"]
-    candidate_files = {
-        name: files[name]
-        for name in ("checkpoint.json", "dataset-pin.json", "run.json", "selection.json")
-    }
-    for name in candidate_files:
-        (candidate / name).write_bytes((directory / name).read_bytes())
-    for name in ("provenance.json", "submission.json", "validation-pnl.json"):
-        candidate_files[name] = _write_json(candidate / name, {})
-    preparation_pin = _write_json(
-        candidate / "preparation.json",
-        {
-            "schema_version": 1,
-            "purpose": "validation_selected_candidate",
-            "final_test_included": False,
-            "kaggle": manifest["kaggle"],
-            "normalization_sha256": manifest["normalization_sha256"],
-            "files": candidate_files,
-        },
-    )
-    planned_files = {name: files[name] for name in ("market-config.json", "market-plan.json")}
-    for name in planned_files:
-        (handoff / name).write_bytes((directory / name).read_bytes())
-    handoff_pin = _write_json(
-        handoff / "handoff.json",
-        {
-            "schema_version": 1,
-            "purpose": "selected_candidate_market_handoff",
-            "split": "validation",
-            "final_test_included": False,
-            "candidate_preparation_sha256": preparation_pin,
-            "files": planned_files,
-        },
-    )
     evidence = transfer / "evidence"
     evidence.mkdir()
     evidence_file = evidence / "interactive-validation.json"
