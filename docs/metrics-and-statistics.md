@@ -236,18 +236,17 @@ uv run --locked python -m finmath.statistics \
 
 The API call is `analyze_protocol_matrix(rows, seed_manifest=Path(...))`.
 Both entry points read the ratified `research/protocol-v1.json` bundled with the
-package. When the team accepts #17, record the release of the final seed
-manifest by setting `final_test_seed_manifest.used_for_runs` to true in a
-reviewed protocol update. Update `APPROVED_PROTOCOL_SHA256` in
-`finmath.statistics.final_protocol` and `finmath.statistics.cli` to the SHA256
-of those exact file bytes in the same review. The final runner and analysis
-check the approval, protocol digest and release flag before opening the
-private manifest.
+package. The [#17 freeze](https://github.com/incRED1bl/Deep-Hedging/issues/17#issuecomment-7673045218)
+pins the model for #18. Use the reviewed release commit in main. The runner
+and analysis verify the protocol approval, digest and release flag before
+opening the private manifest. Both statistics entry points pin the same bytes.
 
-The protocol pins the SHA256 of the original manifest bytes, including whitespace.
-The manifest carries 50 unique unsigned decimal strings as an array or a `seeds` array
-in a JSON object. The result records `protocol_sha256` and `seed_manifest_sha256`.
-It uses the registered alpha, CI level, bootstrap resample count and bootstrap seed.
+Transfer the original file unchanged, including whitespace. Its
+`seeds_uint64_decimal` array holds 50 unique unsigned decimal strings. The
+loaders also accept a bare array or an object with a `seeds` array for existing
+fixtures. Objects containing both fields are rejected. The result records
+`protocol_sha256` and `seed_manifest_sha256`. It uses the registered alpha,
+CI level, bootstrap resample count and bootstrap seed.
 For exploratory settings, call `analyze_protocol_matrix(..., mode="fixture", ...)`.
 
 ## Statistics CLI for tabular input and reports

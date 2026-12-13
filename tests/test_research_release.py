@@ -36,6 +36,10 @@ def sha256(path):
 
 @pytest.fixture
 def submission(tmp_path):
+    return make_submission(tmp_path, used_for_runs=True)
+
+
+def make_submission(tmp_path, **manifest_fields):
     # Use a temporary repository so the tests work in shallow PR checkouts and archives.
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     protocol_path = tmp_path / "research" / "protocol-v1.json"
@@ -43,7 +47,9 @@ def submission(tmp_path):
     protocol = json.loads((ROOT / "research" / "protocol-v1.json").read_text())
     # This approval and seed digest belong only to the synthetic publication fixture.
     protocol.update(status="approved", team_review_completed=True)
-    protocol["final_test_seed_manifest"]["sha256"] = "b" * 64
+    manifest = protocol["final_test_seed_manifest"]
+    manifest.pop("used_for_runs", None)
+    manifest.update(sha256="b" * 64, **manifest_fields)
     write_json(protocol_path, protocol)
     subprocess.run(["git", "add", str(protocol_path)], cwd=tmp_path, check=True)
     subprocess.run(
@@ -243,6 +249,24 @@ def test_exports_the_same_table_the_packager_requires(submission):
     result = run_packager(submission, "--export-results", "generated.csv")
     assert result.returncode == 0, result.stderr
     assert (submission.parents[1] / "generated.csv").read_bytes() == RESULTS.encode()
+
+
+@pytest.mark.parametrize(
+    "manifest_fields",
+    [{}, {"used_for_runs": False}, {"used_for_runs": 1}, {"used_for_runs": "true"}],
+    ids=["missing", "closed", "number", "string"],
+)
+@pytest.mark.parametrize(
+    ("option", "output"), [("--export-results", "table.csv"), ("--output", "bundle")]
+)
+def test_requires_seed_release_even_with_matching_digests(
+    tmp_path, manifest_fields, option, output
+):
+    source = make_submission(tmp_path, **manifest_fields)
+    result = run_packager(source, option, output)
+    assert result.returncode != 0
+    assert "final_test_seed_manifest.used_for_runs" in result.stderr
+    assert not (tmp_path / output).exists()
 
 
 @pytest.mark.parametrize(
