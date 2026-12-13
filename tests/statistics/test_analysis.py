@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import random
 from hashlib import sha256
+from itertools import product
 from math import sqrt
 from pathlib import Path
 
@@ -269,6 +270,28 @@ def test_analyze_protocol_matrix_full_4x5x50_synthetic_and_rejects_incomplete(
 
     # 3 comparators * 5 costs * 5 descriptive metrics = 75 rows
     assert len(result.descriptive_contrasts) == 75
+    expected_metrics = (
+        "max_drawdown",
+        "no_trade_day_share",
+        "unfilled_hedge_demand_share",
+        "limit_hit_count",
+        "negative_equity_days",
+        "min_hedger_equity",
+        "mean_open_calls_shares",
+        "hedging_error_tail_loss",
+    )
+    assert len(report["failure_contrasts"]) == 120
+    assert [
+        (row["comparator"], row["cost_bps"], row["metric"]) for row in report["failure_contrasts"]
+    ] == list(product(("bs", "leland", "band"), costs, expected_metrics))
+    for row in report["failure_contrasts"]:
+        assert row["treatment"] == "dl" and row["n_seeds"] == 50
+        if row["metric"] in {"negative_equity_days", "min_hedger_equity"}:
+            assert row["n_missing_pairs"] == 50
+            assert row["bootstrap_ci"] is row["estimate"] is None
+        else:
+            assert row["n_complete_pairs"] == 50
+            assert row["bootstrap_ci"]["level"] == 0.95
     assert set(result.diagnostics) == {"H1", "H2", "H3"}
 
     # Full JSON serialization without NaN/Inf
@@ -282,6 +305,96 @@ def test_analyze_protocol_matrix_full_4x5x50_synthetic_and_rejects_incomplete(
     # Duplicate run key must fail loudly
     with pytest.raises(ValueError, match="duplicate"):
         analyze_protocol_matrix([*rows, rows[0]], **synthetic_final_inputs)
+
+
+def test_failure_contrasts_share_seed_draws_without_changing_inference():
+    from dataclasses import replace
+
+    rows = [
+        _make_row(
+            policy=policy,
+            cost_bps=cost,
+            seed=seed,
+            vol=0.2,
+            turnover=100 + (seed - 1000 if policy == "dl" else 0),
+        )
+        for policy, cost, seed in product(
+            ("bs", "leland", "band", "dl"), (0, 5, 10, 20, 40), range(1000, 1010)
+        )
+    ]
+    settings = dict(mode="fixture", bootstrap_resamples=201, bootstrap_seed=47)
+    baseline = analyze_protocol_matrix(rows, **settings)
+    updated = [
+        replace(
+            row,
+            # At 10 bps DL minus BS equals the turnover difference in H2 seed by seed.
+            limit_hit_count=row.seed - 1000 if row.policy == "dl" else 0,
+            mean_open_calls_shares=400 - row.cost_bps if row.policy == "band" else 400,
+            negative_equity_days=1 if row.policy == "leland" else 0,
+            min_hedger_equity=-2 if row.policy == "leland" else 5,
+            equity_observed_days=2000,
+        )
+        for row in reversed(rows)
+    ]
+    result = analyze_protocol_matrix(updated, **settings)
+    assert replace(result, failure_contrasts=baseline.failure_contrasts) == baseline
+    contrasts = {(r.metric, r.comparator, r.cost_bps): r for r in result.failure_contrasts}
+    hits = contrasts["limit_hit_count", "bs", 10]
+    assert hits.estimate == 4.5 and hits.relative_change is None
+    assert hits.bootstrap_ci == result.hypotheses[1].bootstrap_ci
+    assert not hits.bootstrap_ci.degenerate
+    assert contrasts["negative_equity_days", "leland", 5].estimate == -1
+    assert contrasts["min_hedger_equity", "leland", 5].estimate == 7
+    exposure = contrasts["mean_open_calls_shares", "band", 40]
+    assert exposure.estimate == 40
+    assert exposure.relative_change == pytest.approx(40 / 360)
+    assert exposure.bootstrap_ci.degenerate
+    assert exposure.bootstrap_ci.lower == exposure.bootstrap_ci.upper == 40
+
+
+def test_failure_diagnostics_markdown_distinguishes_missing_pairs_from_points(tmp_path):
+    from finmath.statistics.cli import main
+
+    metrics = tmp_path / "metrics.json"
+    report = tmp_path / "analysis.json"
+    markdown = tmp_path / "analysis.md"
+    rows = [
+        _make_row(
+            policy=policy,
+            cost_bps=cost,
+            seed=seed,
+            vol=0.2,
+            turnover=100,
+            rmse=None if (cost, seed) == (10, 1000) else 0.02,
+        ).to_dict()
+        for policy, cost, seed in product(("bs", "dl"), (0, 5, 10, 20, 40), (1000, 1001))
+    ]
+    metrics.write_text(json.dumps(rows), encoding="utf-8")
+    assert (
+        main(
+            [
+                "--mode",
+                "fixture",
+                "--input",
+                str(metrics),
+                "--output-json",
+                str(report),
+                "--output-markdown",
+                str(markdown),
+            ]
+        )
+        == 0
+    )
+    contrasts = json.loads(report.read_bytes())["failure_contrasts"]
+    tail = next(
+        r for r in contrasts if r["metric"] == "hedging_error_tail_loss" and r["cost_bps"] == 10
+    )
+    assert (tail["n_missing_pairs"], tail["n_complete_pairs"]) == (1, 1)
+    assert tail["estimate"] is tail["relative_change"] is tail["bootstrap_ci"] is None
+    table = markdown.read_text(encoding="utf-8").split("## Failure Diagnostics")[1]
+    assert "worst 5%" in table and "marginal 95%" in table
+    assert "| hedging_error_tail_loss | bs | 10 | 1/2 | NA | NA | NA |" in table
+    assert "| limit_hit_count | bs | 10 | 2/2 | 0 | NA | 0 (degenerate) |" in table
 
 
 def test_decimal_constant_differences_do_not_create_significance():

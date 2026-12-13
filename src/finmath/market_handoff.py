@@ -10,7 +10,8 @@ from zipfile import BadZipFile
 
 from finmath import market_evidence
 from finmath.data_release import read_seeds, verify_release
-from finmath.freeze_evidence import load_frozen
+from finmath.freeze_evidence import load_frozen, verify_payload
+from finmath.hedge_diagnostics import read_hedge_trace, render_figure
 from finmath.market_evidence import (
     ACTIONS_NAME,
     CONFIG_NAME,
@@ -34,7 +35,8 @@ from finmath.market_evidence import (
     verify_interactive_transfer,
     verify_market_release_config,
 )
-from finmath.market_source import stage_market_source
+from finmath.market_matrix import FIGURE_CELL, FIGURE_WINDOW, read_validation_matrix
+from finmath.market_source import CELL_DIRECTORY, stage_market_source
 from finmath.training_artifacts import prepare_freeze
 from finmath.validation_evidence import (
     CHECKPOINT_GRID,
@@ -64,6 +66,7 @@ __all__ = [
     "PROTOCOL_POPULATION",
     "SOURCE_NAME",
     "finalize_freeze",
+    "report_validation",
     "prepare_handoff",
     "verify_interactive_transfer",
 ]
@@ -195,6 +198,128 @@ def prepare_handoff(
     }
 
 
+def _transfer_metadata(
+    preparation: dict, files: dict[str, bytes], market_source_sha256: str
+) -> dict:
+    provenance = parse_evidence_object(files[PLAN_NAME], PLAN_NAME)["provenance"]
+    return {
+        "source_commit": provenance["market_source_commit"],
+        "kaggle": preparation["kaggle"],
+        "normalization_sha256": preparation["normalization_sha256"],
+        "calibration_sha256": provenance["calibration_sha256"],
+        "files": {name: sha256_bytes(data) for name, data in files.items()}
+        | {SOURCE_NAME: market_source_sha256},
+    }
+
+
+def report_validation(
+    handoff: Path,
+    handoff_sha256: str,
+    release: Path,
+    work: Path,
+    market_source_sha256: str,
+    output: Path,
+) -> dict:
+    """Publish a checked validation report without creating a freeze or changing selection."""
+    check_output_destination(output, handoff, release, work)
+    if not matches_pattern(SHA256, market_source_sha256):
+        raise ValueError("supply the independent SHA256 of the producer's market-source.json")
+    preparation, files = read_handoff(handoff, handoff_sha256)
+    plan = parse_evidence_object(files[PLAN_NAME], PLAN_NAME)
+    config = parse_market_config(files[CONFIG_NAME])
+    selection = parse_evidence_object(files["selection.json"], "selection.json")
+    # Use only protocol cell identifiers as input paths.
+    expected = build_market_plan(config, selection, plan["provenance"])
+    if encode_evidence(plan) != encode_evidence(expected):
+        raise ValueError("handoff does not contain the complete protocol validation plan")
+    plan_sha256 = sha256_bytes(files[PLAN_NAME])
+    matrix = read_validation_matrix(work, plan, plan_sha256, handoff_sha256, market_source_sha256)
+    provenance = parse_evidence_object(matrix["provenance.json"], "provenance.json")
+    actions = parse_evidence_object(matrix[ACTIONS_NAME], ACTIONS_NAME)["records"]
+    runs = parse_evidence_object(matrix["runs.json"], "runs.json")["runs"]
+    dl_ids = [cell["scenario_id"] for cell in plan["cells"] if cell["policy"] == "dl"]
+
+    agent, first, last = FIGURE_WINDOW
+    trace = read_hedge_trace(
+        work / "cells" / FIGURE_CELL / "journal", agent=agent, start=first, end=last
+    )
+    figure = "positions-and-trades.svg"
+    measurements = ("positions", "trades")
+    artifacts = {
+        ACTIONS_NAME: encode_evidence(
+            {"schema_version": 1, "split": "validation", "records": actions}
+        ),
+        figure: render_figure(
+            trace,
+            label=FIGURE_CELL,
+            measurements=measurements,
+            opening_anchor=first == config["burn_in_days"],
+            suffix=".svg",
+        ),
+    }
+    report = {
+        "schema_version": 1,
+        "purpose": EVIDENCE_PURPOSE,
+        "split": "validation",
+        "status": "passed",
+        "fixture_only": False,
+        "final_test_included": False,
+        "source_commit": provenance["source_commit"],
+        "executable_sha256": provenance["executable_sha256"],
+        "checkpoint_sha256": sha256_bytes(files["checkpoint.json"]),
+        "plan_sha256": plan_sha256,
+        "source_sha256": market_source_sha256,
+        "provenance": plan["provenance"],
+        "scenario_ids": dl_ids,
+        "runs": runs,
+        "figures": [figure],
+        "figure_windows": {
+            figure: {
+                "scenario_id": FIGURE_CELL,
+                "hedger_id": agent,
+                "first_step": first,
+                "last_step": last,
+                "measurements": list(measurements),
+            }
+        },
+        "artifact_sha256": {name: sha256_bytes(data) for name, data in artifacts.items()},
+        "limitations": (
+            "Replay assumes continuous lots and full fills at the next close. Market orders "
+            "face lot rounding, position limits, partial fills and endogenous prices. "
+            "The figure covers one hedger and one window. Validation checks the selected "
+            "checkpoint and sampled decisions without reselecting it or establishing superiority."
+        ),
+    }
+    artifacts[EVIDENCE_NAME] = encode_evidence(report)
+    pin = sha256_bytes(artifacts[EVIDENCE_NAME])
+    files.update(artifacts)
+    verify_payload(
+        files | {SOURCE_NAME: matrix[SOURCE_NAME]},
+        _transfer_metadata(preparation, files, market_source_sha256),
+        release,
+        candidate=handoff / "candidate",
+        cell_directory=work / "matrix" / "source" / CELL_DIRECTORY,
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent) as temp:
+        staged = Path(temp) / "evidence"
+        staged.mkdir()
+        _write_files(staged, artifacts)
+        if read_interactive_evidence(staged, pin, missing_source=False) != artifacts:
+            raise ValueError("staged validation artifacts differ from the checked report")
+        check_output_destination(output, handoff, release, work)
+        staged.rename(output)
+    return {
+        "output": str(output),
+        "evidence_sha256": pin,
+        "market_source_sha256": market_source_sha256,
+        "cells": len(runs),
+        "dl_scenarios": len(dl_ids),
+        "actions": len(actions),
+        "negative_pnl_cells": provenance["negative_pnl_cells"],
+    }
+
+
 def finalize_freeze(
     handoff: Path,
     handoff_sha256: str,
@@ -216,19 +341,13 @@ def finalize_freeze(
     if not matches_pattern(SHA256, market_source_sha256):
         raise ValueError("supply the independent SHA256 of the producer's market-source.json")
 
-    plan = parse_evidence_object(files[PLAN_NAME], PLAN_NAME)
     manifest = {
         "schema_version": 1,
         "purpose": "research_freeze",
-        "source_commit": plan["provenance"]["market_source_commit"],
         "final_test_included": False,
         "fees_bps": list(FEES_BPS),
-        "kaggle": preparation["kaggle"],
-        "normalization_sha256": preparation["normalization_sha256"],
-        "calibration_sha256": plan["provenance"]["calibration_sha256"],
         "handoff_sha256": handoff_sha256,
-        "files": {name: sha256_bytes(data) for name, data in files.items()}
-        | {SOURCE_NAME: market_source_sha256},
+        **_transfer_metadata(preparation, files, market_source_sha256),
     }
 
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -253,16 +372,20 @@ def main(argv: list[str] | None = None) -> None:
         prepare.add_argument(f"--{name}", type=Path, required=True)
     for name in ("selection-sha256", "classical-sha256", "market-config-sha256", "market-commit"):
         prepare.add_argument(f"--{name}", required=True)
-    finalize = commands.add_parser(
-        "finalize", help="verify future market evidence and prepare freeze"
+    report = commands.add_parser(
+        "report", help="verify the completed validation matrix and report it"
     )
-    for name in ("handoff", "evidence"):
-        finalize.add_argument(f"--{name}", type=Path, required=True)
-    finalize.add_argument("--handoff-sha256", required=True)
+    report.add_argument("--work", type=Path, required=True)
+    report.add_argument("--market-source-sha256", required=True)
+    finalize = commands.add_parser("finalize", help="verify market evidence and prepare freeze")
+    for command in (report, finalize):
+        command.add_argument("--handoff", type=Path, required=True)
+        command.add_argument("--handoff-sha256", required=True)
+    finalize.add_argument("--evidence", type=Path, required=True)
     finalize.add_argument("--evidence-sha256")
     finalize.add_argument("--market-source", type=Path)
     finalize.add_argument("--market-source-sha256")
-    for command in (prepare, finalize):
+    for command in (prepare, report, finalize):
         command.add_argument("--release", type=Path, required=True)
         command.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -279,6 +402,15 @@ def main(argv: list[str] | None = None) -> None:
                 args.output,
                 classical_path=args.classical,
                 classical_sha256=args.classical_sha256,
+            )
+        elif args.command == "report":
+            result = report_validation(
+                args.handoff,
+                args.handoff_sha256,
+                args.release,
+                args.work,
+                args.market_source_sha256,
+                args.output,
             )
         else:
             result = finalize_freeze(
