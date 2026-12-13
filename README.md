@@ -1,5 +1,13 @@
 # Deep Hedging and Market Stability
 
+[Final report (PDF)](docs/defense/report.pdf) · [Slides (PDF)](docs/defense/final-slides.pdf) ·
+[Held-out results](docs/report/final-results/README.md) · [Reproduction](docs/defense/final.md)
+
+In 50 paired markets at 10 bps per side, switching from Black–Scholes to the neural hedge
+reduced daily turnover by 12.54% and increased annualized volatility by 1.65 percentage points.
+Only the predicted reduction in turnover survived Holm correction.
+
+
 What happens to stock volatility when option sellers switch from Black–Scholes to a neural hedge?
 This project compares neural and classical hedging in a simulated market where the hedgers' own orders help set the next closing price.
 

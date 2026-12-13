@@ -104,6 +104,12 @@ def table(block):
         5: (0.19, 0.18, 0.18, 0.27, 0.18),
         6: (0.23, 0.12, 0.12, 0.13, 0.20, 0.20),
     }[len(head)]
+    widths = {
+        ("Параметр", 2): (0.26, 0.74),
+        ("Гипотеза", 6): (0.19, 0.14, 0.13, 0.16, 0.16, 0.22),
+        ("Правило", 5): (0.14, 0.14, 0.23, 0.26, 0.23),
+        ("Эффект", 4): (0.20, 0.22, 0.29, 0.29),
+    }.get((head[0].strip(), len(head)), widths)
     columns = [width * WIDTH for width in widths]
     cells = []
     for i, row in enumerate([head, *rows]):
@@ -255,8 +261,24 @@ def blocks(markdown):
             yield para(body), 7, None
 
 
-def render_page(canvas, raw, page, total, source):
-    content = list(blocks(raw))
+def render_page(
+    canvas,
+    raw,
+    page,
+    total,
+    source,
+    *,
+    header="Предварительный отчёт",
+    footer="Валидация",
+    figures=None,
+):
+    content = []
+    for block in re.split(r"\n\n+", raw.strip()):
+        if figures is not None and block.startswith("!["):
+            name = LINK.fullmatch(block[1:])[2]
+            content.append((figures[name], 10, ("figure", name)))
+        else:
+            content.extend(blocks(block))
     if raw.startswith("### Влияние комиссии"):
         content.insert(0, (Comparison(source), 0, ("figure", "figure1")))
     heights = [flow.wrap(WIDTH, H)[1] for flow, _, _ in content]
@@ -270,12 +292,12 @@ def render_page(canvas, raw, page, total, source):
     canvas.drawString(MARGIN, H - 37, "Deep Hedging and Market Stability")
     canvas.setFillColor(HexColor(MUTED))
     canvas.setFont("A", 9)
-    canvas.drawRightString(W - MARGIN, H - 37, "Предварительный отчёт")
+    canvas.drawRightString(W - MARGIN, H - 37, header)
     canvas.setStrokeColor(HexColor(GRID))
     canvas.setLineWidth(0.55)
     for y in (H - 46, 41):
         canvas.line(MARGIN, y, W - MARGIN, y)
-    canvas.drawString(MARGIN, 25, "Валидация")
+    canvas.drawString(MARGIN, 25, footer)
     canvas.drawRightString(W - MARGIN, 25, f"{page}   /   {total}")
     y = H - TOP
     for i, ((flow, before, tag), height) in enumerate(zip(content, heights, strict=True)):
