@@ -471,17 +471,21 @@ complete-case фильтрация, обрезка returns и удобная и�
 
 ## 9. Проверки до открытия final-test
 
+Отметки ниже относятся к результатам конкретных проверок. Порядок приёмки
+задач задают [зависимости в GitHub](../CONTRIBUTING.md#данные-и-эксперименты).
+Итоговая выборка остаётся закрытой до сверки манифеста и приёмки #17.
+
 - [x] Преподаватель согласовал тему и команду из четырёх — со слов пользователя 27.11.2026.
 - [x] PR #67 согласовал движок Rust и replay-экспортер с конвенцией `rolling_sample_sd_log_returns_20_v1`.
 - [x] Тим/Лев рассмотрели H0/H1, c0, три теста, Holm и CI; Даня принял финансовые конвенции (подтверждено командой в #1: `bani2016up`, `Levonidor`, `incRED1bl`, `Perf0rator4`).
 - [x] #5/#10 дали независимые BS/Leland/P&L эталоны; расхождения Rust/replay устранены.
 - [x] #2/#5 проверили cash precision и округление fees на всей cost-сетке.
-- [ ] #11 закрепила одну калибровку (fit + holdout) и реальные stylized-fact проверки.
+- [x] #11. [Выбрана одна конфигурация из девяти](https://github.com/incRED1bl/Deep-Hedging/issues/11#issuecomment-7457850759) на 50 сценариях. На 50 других сценариях [сопоставлены волатильность, хвосты и автокорреляции с S&P 500](report/data-and-calibration.md#результат-калибровки-и-ограничения).
 - [x] #9 приняла loss, lambda, признаки, ограничения и эпизодную бухгалтерию (`Perf0rator4` sign-off в #9).
-- [ ] #21 закрепила calibrated train/validation release и train-only normalization.
-- [ ] #12/#14 проверили экспорт, batch inference, common shocks и trained checkpoint.
+- [x] #21. [Воспроизведены оба массива релиза v1](https://github.com/incRED1bl/Deep-Hedging/issues/21#issuecomment-7649322522) на 10 000 обучающих и 50 валидационных траекториях. [Нормализация пересчитана только по обучающей выборке](https://github.com/incRED1bl/Deep-Hedging/issues/12#issuecomment-7500668386).
+- [x] #12/#14. [Проверены пакетный расчёт и общие внешние шоки](architecture/strategy-integration.md#checks-and-timing). На обученной модели [воспроизведены экспорт и исполнения для 20 ячеек](https://github.com/incRED1bl/Deep-Hedging/issues/14#issuecomment-7500669392) при четырёх стратегиях и пяти комиссиях.
 - [x] #13 проверила метрики, регрессию seed-slopes, Holm и seed-block bootstrap на fixtures.
-- [ ] #15 сформировала 1000 уникальных run keys и проверила resume.
+- [x] #15. [Завершены 1 000 уникальных запусков валидации](https://github.com/incRED1bl/Deep-Hedging/issues/15#issuecomment-7548950633). При возобновлении проверены все 1 000 ячеек без повторной симуляции.
 - [ ] Федя/Лев сверили закрытый seed manifest и его публичный SHA256.
 - [x] #16/#17 закрепили выбор/хеши модели и параметры band до final-test.
 
