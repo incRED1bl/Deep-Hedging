@@ -12,8 +12,8 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 def test_final_retry_retains_both_failed_attempts_and_ignores_torn_record(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(SCRIPTS))
-    from run_market_final_test import run_final_cell
-    from run_market_validation import encode_evidence, run_matrix
+    from run_market_final_test import prepare_final_cell
+    from run_market_validation import encode_evidence, execute_cell, run_matrix
 
     simulator = tmp_path / "simulator"
     simulator.write_text(
@@ -42,7 +42,8 @@ sys.exit("Accounting overflow")
         "requested": {"method": "bs", "one_way_commission": 0.0},
         "effective_config_sha256": sha256(effective).hexdigest(),
     }
-    run_one = partial(run_final_cell, config=config, checkpoint=b"")
+    prepare = partial(prepare_final_cell, cell=cell, config=config, checkpoint=b"")
+    run_one = partial(execute_cell, prepare=prepare)
     for _ in range(2):
         assert run_matrix(args, [cell], {"split": "final-test"}, run_one) == 1
 
