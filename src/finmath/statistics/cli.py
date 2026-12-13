@@ -28,8 +28,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from finmath.data_release import parse_finite_json, parse_seeds
+from finmath.data_release import parse_finite_json
 from finmath.metrics import RunMetricsRow
+from finmath.statistics._seed_manifest import parse_manifest_seeds
 from finmath.statistics.analysis import (
     DEFAULT_ALPHA,
     DEFAULT_BOOTSTRAP_RESAMPLES,
@@ -46,8 +47,8 @@ _JSONL_SUFFIXES = frozenset({".jsonl", ".ndjson"})
 _JSON_SUFFIXES = frozenset({".json"})
 
 REGISTERED_PROTOCOL_PATH = Path(__file__).resolve().parents[3] / "research" / "protocol-v1.json"
-# Ratified Protocol v1.0 (Issue #1 / Issue #9); pinned to the exact approved bytes.
-APPROVED_PROTOCOL_SHA256 = "75dcf6811b8844885f39701796fefd953ba8fabd21fed16885214391a8d7282e"
+# Protocol v1.0 after the #17 freeze, including the final manifest release for #18.
+APPROVED_PROTOCOL_SHA256 = "dad44f0ed04a05fe91529c1c71c3f22f30a3db8fd182d18e10ac2d18f1008516"
 _FINAL_SEED_COUNT = 50
 
 
@@ -136,14 +137,7 @@ def load_expected_seeds(path: Path) -> list[int]:
         raise ValueError(f"expected-seeds file does not exist or is not a regular file: {path}")
 
     payload = parse_finite_json(path.read_text(encoding="utf-8"), source=str(path))
-    if isinstance(payload, dict):
-        if "seeds" not in payload:
-            raise ValueError(f"{path}: JSON object must contain a 'seeds' array")
-        raw_seeds = payload["seeds"]
-    else:
-        raw_seeds = payload
-
-    return parse_seeds(raw_seeds, source=path.name)
+    return parse_manifest_seeds(payload, source=path.name)
 
 
 def _load_final_protocol_module() -> Any | None:
@@ -224,14 +218,7 @@ def _verify_and_load_final_manifest(
         raise ValueError("seed manifest SHA256 differs from the registered protocol")
 
     payload = parse_finite_json(manifest_bytes.decode("utf-8"), source=str(manifest_path))
-    if isinstance(payload, dict):
-        if "seeds" not in payload:
-            raise ValueError(f"{manifest_path}: JSON object must contain a 'seeds' array")
-        raw_seeds = payload["seeds"]
-    else:
-        raw_seeds = payload
-
-    seeds = parse_seeds(raw_seeds, source=manifest_path.name)
+    seeds = parse_manifest_seeds(payload, source=manifest_path.name)
     if len(seeds) != _FINAL_SEED_COUNT:
         raise ValueError(
             f"{manifest_path}: final seed manifest must contain exactly {_FINAL_SEED_COUNT} seeds"
